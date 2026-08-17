@@ -1,0 +1,42 @@
+# 与 configs/factor_10.toml 完全相同的参数，唯一区别：没有 [risk] 块（风控层关闭）。
+# 存在的唯一目的是给 SPEC-M5-增量.md §4 演示A"风控开 vs 关同参数对比"提供"关"这一侧
+# 的配置——裁量新增文件（超出 SPEC 字面要求的 configs/factor_10.toml 单文件），不修改
+# factor_10.toml 本身去回答"关"的问题，避免每次对比都要手动注释/取消注释一段配置。
+#
+# 运行：cargo run -p qb-cli -- run configs/factor_10_no_risk.toml --out report_risk_off.json
+
+[data]
+files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[strategy]
+kind = "factor_combo"
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+
+[[strategy.factors]]
+name = "momentum"
+lookback = 120
+weight = 0.6
+
+[[strategy.factors]]
+name = "reversal"
+lookback = 10
+weight = 0.4
+
+[benchmark]
+kind = "equal_weight_hold"
+weight = 1.0

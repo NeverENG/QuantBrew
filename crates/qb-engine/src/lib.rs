@@ -7,21 +7,23 @@
 //! 同步事件循环，禁止 async（SPEC §0.1）；全程使用 BTreeMap/排序保证确定性（SPEC §0.2）。
 
 pub mod cost;
+pub mod risk;
 pub mod rules;
 
 pub use cost::AShareCost;
+pub use risk::{ConcentrationConfig, DrawdownConfig, RiskConfig, RiskOverlay, VolTargetConfig};
 pub use rules::{AShareRules, CryptoRules};
 
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use qb_core::{
-    Bar, CorporateEventRecord, Ctx, CostModel, Fill, Order, Portfolio, Position, Rejection, Side,
+    Bar, CorporateEventRecord, Ctx, CostModel, Fill, Order, Portfolio, Position, Rejection, RiskEvent, Side,
     Signal, Strategy, TradingRules, Validated, EPS,
 };
 use qb_data::MarketData;
 
-/// 引擎的输出：权益曲线、逐笔成交、逐笔拒单、公司行为处理记录、期末账户状态。
+/// 引擎的输出：权益曲线、逐笔成交、逐笔拒单、公司行为处理记录、风控干预记录、期末账户状态。
 #[derive(Debug, Clone)]
 pub struct EngineOutput {
     pub equity_curve: Vec<(NaiveDate, f64)>,
@@ -31,6 +33,9 @@ pub struct EngineOutput {
     pub fills: Vec<Fill>,
     pub rejections: Vec<Rejection>,
     pub corporate_events: Vec<CorporateEventRecord>,
+    /// 风控叠加层的干预记录（SPEC-M5-增量.md §3）。不配 `[risk]` 时恒为空
+    /// （`Engine::with_risk_config` 未被调用，`self.risk` 是 `None`，零回归）。
+    pub risk_events: Vec<RiskEvent>,
     pub final_portfolio: Portfolio,
 }
 
@@ -46,6 +51,11 @@ pub struct Engine<'a> {
     /// 预热，不需要策略层特判。权益/持仓曲线也只从 `d` 当天开始记录（`d` 当天必然是
     /// `initial_cash` + 空持仓，因为预热期从未真正交易过）。
     trade_start_date: Option<NaiveDate>,
+    /// SPEC-M5-增量.md §3（风控叠加层）。`None` = 无叠加层，现行为，全部既有测试
+    /// 零回归——见 `with_risk_config`。只存配置（`RiskConfig` 是 `Copy`），真正带
+    /// 跨日状态的 `RiskOverlay` 在每次 `run()` 里现场构造一份局部变量，这样 `run`
+    /// 不需要 `&mut self`，不影响既有调用点的可变性写法。
+    risk: Option<RiskConfig>,
 }
 
 impl<'a> Engine<'a> {
@@ -61,6 +71,7 @@ impl<'a> Engine<'a> {
             cost_model,
             slippage_bps,
             trade_start_date: None,
+            risk: None,
         }
     }
 
@@ -68,6 +79,16 @@ impl<'a> Engine<'a> {
     /// 不调用这个方法的既有调用点（`quantbrew run`、M1~M3 的全部测试）行为不变。
     pub fn with_trade_start_date(mut self, date: NaiveDate) -> Self {
         self.trade_start_date = Some(date);
+        self
+    }
+
+    /// 装配风控叠加层（SPEC-M5-增量.md §3）。建造者式方法，不改 `new` 的签名——不调用
+    /// 这个方法的既有调用点行为完全不变（`self.risk` 恒为 `None`）。传入一个三项皆
+    /// `None` 的 `RiskConfig`（`RiskConfig::is_empty()`）等价于不调用本方法：`run()`
+    /// 里不会构造 `RiskOverlay` 实例，直接走跳过整段风控逻辑的分支，不是"构造了一个
+    /// 恒等变换的 overlay 再跑一遍"——两者最终数值相同，但前者不产生任何多余开销/状态。
+    pub fn with_risk_config(mut self, cfg: RiskConfig) -> Self {
+        self.risk = if cfg.is_empty() { None } else { Some(cfg) };
         self
     }
 
@@ -83,6 +104,8 @@ impl<'a> Engine<'a> {
         let mut fills = Vec::new();
         let mut rejections = Vec::new();
         let mut corporate_events = Vec::new();
+        let mut risk_events = Vec::new();
+        let mut risk_overlay = self.risk.map(RiskOverlay::new);
         let mut equity_curve = Vec::new();
         let mut holdings_curve = Vec::new();
 
@@ -153,6 +176,19 @@ impl<'a> Engine<'a> {
             };
             let signals = strategy.on_session_close(&ctx);
             if !is_warmup {
+                // SPEC-M5-增量.md §3：风控叠加层插在"策略产出信号"之后、"信号转订单"
+                // 之前，策略无关。不配 `[risk]` 时 `risk_overlay` 是 `None`，这一段
+                // 完全跳过，`signals` 原样传给 `signals_to_orders`——零回归。
+                let signals = match &mut risk_overlay {
+                    Some(overlay) => {
+                        // 回撤熔断需要反查当天撮合结束后的账户状态与当日行情（合成
+                        // 全清仓信号，见 risk.rs::force_liquidate_signals 的文档注释）。
+                        let (adjusted, events) = overlay.apply(date, signals, equity, &portfolio, &today_bars);
+                        risk_events.extend(events);
+                        adjusted
+                    }
+                    None => signals,
+                };
                 let mut new_orders = signals_to_orders(&signals, &portfolio, &today_bars, equity, date);
                 new_orders.sort_by(|a, b| a.symbol.cmp(&b.symbol));
                 pending = new_orders;
@@ -179,6 +215,7 @@ impl<'a> Engine<'a> {
             fills,
             rejections,
             corporate_events,
+            risk_events,
             final_portfolio: portfolio,
         }
     }
@@ -413,4 +450,38 @@ fn signals_to_orders(
         });
     }
     orders
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_market_data() -> MarketData {
+        MarketData::from_series(BTreeMap::new())
+    }
+
+    /// `RiskConfig::is_empty()` 真的被 `with_risk_config` 用来跳过构造 `RiskOverlay`
+    /// （见该方法的文档注释）：传入一个三项皆 `None` 的配置，`self.risk` 应该保持
+    /// `None`，跟完全不调用这个方法一样，不是"存了一份空配置"。
+    #[test]
+    fn with_risk_config_empty_leaves_risk_field_none() {
+        let data = empty_market_data();
+        let rules = Box::new(AShareRules::default());
+        let cost = Box::new(AShareCost::default());
+        let engine = Engine::new(&data, rules, cost, 0.0).with_risk_config(RiskConfig::default());
+        assert!(engine.risk.is_none(), "空 RiskConfig 应该让 self.risk 保持 None，而不是 Some(空配置)");
+    }
+
+    #[test]
+    fn with_risk_config_non_empty_sets_risk_field() {
+        let data = empty_market_data();
+        let rules = Box::new(AShareRules::default());
+        let cost = Box::new(AShareCost::default());
+        let cfg = RiskConfig {
+            concentration: Some(ConcentrationConfig { max_position_weight: 0.4 }),
+            ..Default::default()
+        };
+        let engine = Engine::new(&data, rules, cost, 0.0).with_risk_config(cfg);
+        assert!(engine.risk.is_some());
+    }
 }

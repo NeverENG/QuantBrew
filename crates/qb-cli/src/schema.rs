@@ -65,6 +65,10 @@ pub const SCHEMA_JSON: &str = r##"{
     "walkforward": {
       "$ref": "#/definitions/walkForwardConfig",
       "description": "quantbrew walkforward 需要；quantbrew run 不需要"
+    },
+    "risk": {
+      "$ref": "#/definitions/riskConfig",
+      "description": "SPEC-M5-增量.md §3：风控叠加层，整段可选（缺省=无叠加层）。三项各自独立可选，但同一项内部的字段必须成对出现或成对不出现（max_drawdown/cooldown_days 一组，vol_target_annual/vol_lookback 一组）。同时作用于 strategy 与 benchmark。"
     }
   },
   "definitions": {
@@ -74,7 +78,7 @@ pub const SCHEMA_JSON: &str = r##"{
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold"]
+          "enum": ["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold", "factor_combo"]
         },
         "fast": {
           "type": "integer",
@@ -90,7 +94,7 @@ pub const SCHEMA_JSON: &str = r##"{
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 1,
-          "description": "目标仓位权重，(0, 1]（equal_weight_hold 里是总仓位，实际每标的权重=weight/N）"
+          "description": "目标仓位权重，(0, 1]（equal_weight_hold 里是总仓位，实际每标的权重=weight/N；factor_combo 同 cs_momentum 语义）"
         },
         "lookback": {
           "type": "integer",
@@ -100,12 +104,47 @@ pub const SCHEMA_JSON: &str = r##"{
         "top_k": {
           "type": "integer",
           "minimum": 1,
-          "description": "仅 cs_momentum 需要：每次再平衡选取的标的数"
+          "description": "cs_momentum / factor_combo 需要：每次再平衡选取的标的数"
         },
         "rebalance_days": {
           "type": "integer",
           "minimum": 1,
-          "description": "仅 cs_momentum 需要：每隔多少个交易日再平衡一次"
+          "description": "cs_momentum / factor_combo 需要：每隔多少个交易日再平衡一次"
+        },
+        "factors": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/factorEntry" },
+          "description": "仅 factor_combo 需要（SPEC-M5-增量.md §2）：[[strategy.factors]] 数组，每项一个因子（name/lookback/weight）。因子权重不要求归一，只有相对比例有意义。"
+        }
+      }
+    },
+    "factorEntry": {
+      "type": "object",
+      "required": ["name", "lookback", "weight"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": ["momentum", "reversal", "low_volatility"],
+          "description": "因子注册表：momentum/reversal 的 lookback 下界是 2，low_volatility 的下界是 5（各自不同，加载配置时按具体因子校验）"
+        },
+        "lookback": { "type": "integer", "minimum": 2, "description": "该因子自己的回看窗口；low_volatility 实际下界更高（5），schema 里只能表达全部因子共同的最小下界" },
+        "weight": { "type": "number", "description": "该因子在综合分里的线性权重，有限且非零，不要求归一，可以为负（反向贡献）" }
+      }
+    },
+    "riskConfig": {
+      "type": "object",
+      "description": "SPEC-M5-增量.md §3：三项独立可选。",
+      "properties": {
+        "max_drawdown": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "组合回撤熔断阈值（相对权益峰值）；必须与 cooldown_days 一起配置" },
+        "cooldown_days": { "type": "integer", "minimum": 1, "description": "熔断后冷静期（交易日）；必须与 max_drawdown 一起配置" },
+        "vol_target_annual": { "type": "number", "exclusiveMinimum": 0, "description": "年化波动率目标；必须与 vol_lookback 一起配置" },
+        "vol_lookback": { "type": "integer", "minimum": 2, "description": "实现波动率窗口（日）；必须与 vol_target_annual 一起配置" },
+        "max_position_weight": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "单标的目标权重上限，可单独配置" },
+        "apply_to_benchmark": {
+          "type": "boolean",
+          "default": false,
+          "description": "coordinator 裁决（M5 收尾）：默认 false，[risk] 只作用于 [strategy]，不作用于 [benchmark]（基准被熔断后永久空仓会失去作为参照系的可比性）。显式设 true 时两侧同风控，适用于\"同风控条件下策略 vs 等权\"的公平对比场景。"
         }
       }
     },
@@ -242,7 +281,10 @@ mod tests {
             .as_array()
             .unwrap();
         let kind_strs: Vec<&str> = kind_enum.iter().map(|v| v.as_str().unwrap()).collect();
-        assert_eq!(kind_strs, vec!["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold"]);
+        assert_eq!(
+            kind_strs,
+            vec!["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold", "factor_combo"]
+        );
 
         let wf_props = &schema["definitions"]["walkForwardConfig"]["properties"];
         assert_eq!(
@@ -258,5 +300,48 @@ mod tests {
         let metric_enum = wf_props["metric"]["enum"].as_array().unwrap();
         let metric_strs: Vec<&str> = metric_enum.iter().map(|v| v.as_str().unwrap()).collect();
         assert_eq!(metric_strs, crate::validate::VALID_METRICS.to_vec());
+
+        // --- SPEC-M5-增量.md §2/§3：factorEntry / riskConfig 绑定测试 ---
+
+        let factor_name_enum = schema["definitions"]["factorEntry"]["properties"]["name"]["enum"]
+            .as_array()
+            .unwrap();
+        let factor_name_strs: Vec<&str> = factor_name_enum.iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(factor_name_strs, qb_strategies::FactorKind::ALL_NAMES.to_vec());
+
+        let risk_props = &schema["definitions"]["riskConfig"]["properties"];
+        assert_eq!(
+            risk_props["max_drawdown"]["exclusiveMinimum"].as_f64().unwrap(),
+            crate::validate::MAX_DRAWDOWN_MIN_EXCLUSIVE
+        );
+        assert_eq!(
+            risk_props["max_drawdown"]["maximum"].as_f64().unwrap(),
+            crate::validate::MAX_DRAWDOWN_MAX_INCLUSIVE
+        );
+        assert_eq!(
+            risk_props["cooldown_days"]["minimum"].as_u64().unwrap(),
+            crate::validate::MIN_COOLDOWN_DAYS as u64
+        );
+        assert_eq!(
+            risk_props["vol_target_annual"]["exclusiveMinimum"].as_f64().unwrap(),
+            crate::validate::VOL_TARGET_ANNUAL_MIN_EXCLUSIVE
+        );
+        assert_eq!(
+            risk_props["vol_lookback"]["minimum"].as_u64().unwrap(),
+            crate::validate::MIN_VOL_LOOKBACK as u64
+        );
+        assert_eq!(
+            risk_props["max_position_weight"]["exclusiveMinimum"].as_f64().unwrap(),
+            crate::validate::MAX_POSITION_WEIGHT_MIN_EXCLUSIVE
+        );
+        assert_eq!(
+            risk_props["max_position_weight"]["maximum"].as_f64().unwrap(),
+            crate::validate::MAX_POSITION_WEIGHT_MAX_INCLUSIVE
+        );
+        // coordinator 裁决（M5 收尾）："[risk] 默认只作用于 strategy"——schema 里的
+        // default 必须是 false，跟 `qb_cli::config::RiskConfig::apply_to_benchmark`
+        // 的 `#[serde(default)]`（bool 的 `Default` 即 false）保持一致，不是凭空写的。
+        assert_eq!(risk_props["apply_to_benchmark"]["type"].as_str().unwrap(), "boolean");
+        assert!(!risk_props["apply_to_benchmark"]["default"].as_bool().unwrap());
     }
 }

@@ -163,6 +163,20 @@ pub struct CorporateEventRecord {
     pub shares_after: f64,
 }
 
+/// 风控叠加层（qb-engine，SPEC-M5-增量.md §3）的一次干预记录：日期 + 类型 + 人类可读的
+/// 参数/前后权重摘要。放在 qb-core（而不是 qb-engine 自己私有）是因为 qb-report 要把它
+/// 塞进报告 JSON 的 `risk_events` 数组——跟 `CorporateEventRecord`/`Rejection` 是同一种
+/// "引擎产出的结构化记录，报告层直接消费"的模式，`detail` 用自由文本承载"参数 + 干预
+/// 前后权重摘要"（跟 `Rejection.reason: String` 同样的裁量：不为每种风控类型单独定义
+/// 强类型 payload，保持这三项风控互相独立、新增第四项时不用改这个结构体）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RiskEvent {
+    pub date: NaiveDate,
+    /// "concentration_clamp" | "vol_target_scale" | "drawdown_breaker" | "drawdown_cooldown"。
+    pub kind: String,
+    pub detail: String,
+}
+
 /// 策略上下文：只读视图。策略拿不到未来数据——引擎只喂到当前 bar，这是架构级防前视保证。
 pub struct Ctx<'a> {
     pub date: NaiveDate,

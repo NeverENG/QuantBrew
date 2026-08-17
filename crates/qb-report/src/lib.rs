@@ -4,7 +4,7 @@
 //! `EngineOutput` 等价数据（这里用 `RunResult`），不重新触碰 qb-data/qb-engine。
 
 use chrono::NaiveDate;
-use qb_core::{CorporateEventRecord, Fill, Rejection, Symbol};
+use qb_core::{CorporateEventRecord, Fill, Rejection, RiskEvent, Symbol};
 use serde::{Deserialize, Serialize};
 
 /// 单次回测（策略或基准）跑完之后，qb-cli 组装出来喂给本 crate 的数据。
@@ -18,6 +18,8 @@ pub struct RunResult {
     pub fills: Vec<Fill>,
     pub rejections: Vec<Rejection>,
     pub corporate_events: Vec<CorporateEventRecord>,
+    /// 风控叠加层干预记录（SPEC-M5-增量.md §3）。不配 `[risk]` 时恒为空 `Vec`。
+    pub risk_events: Vec<RiskEvent>,
     pub initial_cash: f64,
 }
 
@@ -253,6 +255,15 @@ pub struct Report {
     pub benchmark_fills: Vec<Fill>,
     pub benchmark_rejections: Vec<Rejection>,
     pub benchmark_corporate_events: Vec<CorporateEventRecord>,
+    /// SPEC-M5-增量.md §3："进报告 JSON 的 risk_events 数组"。`skip_serializing_if`
+    /// 是刻意的裁量决定（不是 SPEC 字面要求）：不配 `[risk]` 时这两个字段恒为空
+    /// `Vec`，序列化后完全不出现在 JSON 里——保证"不配 `[risk]` 时 report.json
+    /// 逐字节不变"这条零回归红线（SPEC-M5 §4 第 1 条），而不是让所有既有配置的
+    /// report.json 都多出两个空数组字段。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub strategy_risk_events: Vec<RiskEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub benchmark_risk_events: Vec<RiskEvent>,
 }
 
 pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
@@ -269,6 +280,8 @@ pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
         benchmark_fills: benchmark.fills.clone(),
         benchmark_rejections: benchmark.rejections.clone(),
         benchmark_corporate_events: benchmark.corporate_events.clone(),
+        strategy_risk_events: strategy.risk_events.clone(),
+        benchmark_risk_events: benchmark.risk_events.clone(),
     }
 }
 
@@ -355,6 +368,19 @@ pub fn render_table(report: &Report) -> String {
         ),
     ];
 
+    // SPEC-M5-增量.md §3："终端表格加'风控干预次数'一行"。裁量决定（超出 SPEC 字面
+    // 要求）：只有当至少一侧真的发生过风控干预时才加这一行——无条件加会让所有既有
+    // 配置（不配 `[risk]`）的终端输出也多一行，破坏"不配 [risk] 时行为逐字节一致"
+    // 这条零回归红线（这里比 JSON 报告体更严格：stdout 表格也纳入零回归检查范围）。
+    let mut rows = rows;
+    if !report.strategy_risk_events.is_empty() || !report.benchmark_risk_events.is_empty() {
+        rows.push((
+            "风控干预次数",
+            report.strategy_risk_events.len().to_string(),
+            report.benchmark_risk_events.len().to_string(),
+        ));
+    }
+
     let label_w = 18usize;
     let col_w = [&report.strategy_name, &report.benchmark_name]
         .iter()
@@ -415,6 +441,7 @@ mod tests {
             fills: vec![],
             rejections: vec![],
             corporate_events: vec![],
+            risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
         };
@@ -434,6 +461,7 @@ mod tests {
             fills: vec![],
             rejections: vec![],
             corporate_events: vec![],
+            risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
         };
@@ -468,6 +496,7 @@ mod tests {
             ],
             rejections: vec![],
             corporate_events: vec![],
+            risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
         };
@@ -502,6 +531,7 @@ mod tests {
             ],
             rejections: vec![],
             corporate_events: vec![],
+            risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
         };
@@ -518,6 +548,7 @@ mod tests {
             fills: vec![],
             rejections: vec![],
             corporate_events: vec![],
+            risk_events: vec![],
             holdings_curve: vec![(d(1), 1), (d(2), 2), (d(3), 3)],
             initial_cash: 100.0,
         };
@@ -539,6 +570,7 @@ mod tests {
             ],
             rejections: vec![],
             corporate_events: vec![],
+            risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
         };
@@ -555,6 +587,7 @@ mod tests {
             fills: vec![],
             rejections: vec![],
             corporate_events: vec![],
+            risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
         };
@@ -592,10 +625,71 @@ mod tests {
                 },
             ],
             corporate_events: vec![],
+            risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
         };
         let m = compute_metrics(&result);
         assert_eq!(m.halt_rejections, 1, "只有含“停牌”字样的那一条才算停牌拒单");
+    }
+
+    fn minimal_result(name: &str, risk_events: Vec<qb_core::RiskEvent>) -> RunResult {
+        RunResult {
+            name: name.to_string(),
+            equity_curve: vec![(d(1), 100.0)],
+            fills: vec![],
+            rejections: vec![],
+            corporate_events: vec![],
+            risk_events,
+            holdings_curve: vec![],
+            initial_cash: 100.0,
+        }
+    }
+
+    // --- SPEC-M5-增量.md §3：risk_events 报告接线 + 零回归（不配 [risk] 时字段不出现）---
+
+    #[test]
+    fn report_json_omits_risk_events_fields_when_both_empty() {
+        let report = build_report(&minimal_result("strategy", vec![]), &minimal_result("benchmark", vec![]));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(
+            !json.contains("risk_events"),
+            "不配 [risk] 时 risk_events 字段不应出现在 JSON 里（零回归红线）: {json}"
+        );
+    }
+
+    #[test]
+    fn report_json_includes_risk_events_when_present() {
+        let ev = qb_core::RiskEvent {
+            date: d(1),
+            kind: "drawdown_breaker".to_string(),
+            detail: "test".to_string(),
+        };
+        let report = build_report(&minimal_result("strategy", vec![ev]), &minimal_result("benchmark", vec![]));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains("strategy_risk_events"));
+        assert!(json.contains("drawdown_breaker"));
+        assert!(!json.contains("benchmark_risk_events"), "基准侧仍为空，字段应被跳过");
+    }
+
+    #[test]
+    fn render_table_omits_risk_row_when_no_risk_events() {
+        let report = build_report(&minimal_result("strategy", vec![]), &minimal_result("benchmark", vec![]));
+        let table = render_table(&report);
+        assert!(!table.contains("风控干预次数"), "不配 [risk] 时终端表格不应多出这一行（零回归）");
+    }
+
+    #[test]
+    fn render_table_includes_risk_row_when_risk_events_present() {
+        let ev = qb_core::RiskEvent {
+            date: d(1),
+            kind: "concentration_clamp".to_string(),
+            detail: "test".to_string(),
+        };
+        let report = build_report(&minimal_result("strategy", vec![ev.clone(), ev]), &minimal_result("benchmark", vec![]));
+        let table = render_table(&report);
+        assert!(table.contains("风控干预次数"));
+        let row = table.lines().find(|l| l.contains("风控干预次数")).unwrap();
+        assert!(row.contains('2'), "策略侧应显示 2 次干预: {row}");
     }
 }

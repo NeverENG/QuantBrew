@@ -77,7 +77,7 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use qb_core::{Bar, CorporateEvent, Side, Symbol};
-use qb_engine::{AShareCost, AShareRules, Engine};
+use qb_engine::{AShareCost, AShareRules, DrawdownConfig, Engine, RiskConfig};
 use qb_testkit::ScriptedStrategy;
 
 fn d(day: u32) -> NaiveDate {
@@ -841,4 +841,224 @@ fn golden_warmup_discards_pre_trade_start_signals_and_snapshots_from_trade_start
     );
     let pos = out.final_portfolio.positions.get(&symbol).expect("应持有 AAA");
     assert!((pos.shares - 1000.0).abs() < EPS);
+}
+
+/// SPEC-M5-增量.md §3：风控叠加层——回撤熔断黄金测试。7 根 bar，手算熔断触发日、
+/// 冷静期两天、恢复日的持仓与权益（`RiskOverlay` 本身的状态机已经在
+/// `crates/qb-engine/src/risk.rs` 的单测里独立验证过，这里是"过完整引擎一遍"的
+/// 端到端交叉验证：真实撮合/费用/T+1 都参与，不是绕过引擎直接调 `apply`）。
+///
+/// **coordinator 裁决要点**（本场景刻意验证这一点）：熔断触发日 d3，策略脚本**没有**
+/// 安排任何信号（`d3` 不在下面的 schedule 里）——模拟 `FactorCombo` 这类只在再平衡日
+/// 才广播信号的策略在非再平衡日撞上熔断线的真实场景。风控层必须依然从 `Portfolio`
+/// 里把 900 股 AAA 持仓合成清零信号并在 d4 开盘真正卖出，不能因为策略这天沉默就让
+/// 裸仓继续裸奔——这是本次修正前"只过滤策略已有信号"那版实现会漏掉的行为，本测试
+/// 专门堵住这个洞。T+1 的固有时滞依然存在：熔断信号在 d3 收盘产生，d4 开盘才成交，
+/// 这是引擎既有语义（T+1），不是本次修正要消除的东西。
+///
+/// ============================== 手算过程 ==============================
+///
+/// 参数：initial_cash = 100,000.00；AShareRules::default()；AShareCost::default()
+/// {commission_bps=2.5, min_commission=5.0, stamp_bps=5.0}；slippage_bps=0。单品种
+/// "AAA"。风控：`max_drawdown=0.20, cooldown_days=3`（集中度/波动率目标均未配置）。
+/// 固定信号序列（脚本回放策略）：
+///   d1 收盘 -> Signal{weight=0.90}
+///   d6 收盘 -> Signal{weight=0.50}
+///   d2/d3/d4/d5/d7 收盘 -> 无信号（d3 故意留空——见上面的裁决要点说明）
+///
+/// bar 数据（O=H=L=C，全程无滑点，简化手算）：
+///   d1: 100.00   d2: 100.00   d3: 70.00（单日"跌破"，模拟组合遭受重大回撤的行情缺口；
+///     当天没有任何挂单要在这个价位撮合，只是用来做权益 mark-to-market，不涉及
+///     涨跌停校验——那只在有订单要成交时才检查）
+///   d4: 70.00   d5: 70.00   d6: 70.00   d7: 70.00
+///
+/// --- Day d1 ---
+/// equity = cash(100,000.00) = 100,000.00。风控层：peak 初始化为 100,000.00，dd=0，
+///   不触发。Signal{weight=0.90} 原样放行：目标市值=90,000.00；目标股数(按d1收盘
+///   100.00估算)=900.00；差额=900.00 -> Buy 900 股，入队 d2 开盘。
+/// equity_curve[d1] = 100,000.00。无风控事件。
+///
+/// --- Day d2 ---
+/// 开盘撮合 Buy 900：prev_close=100.00, open=100.00, 涨幅0%；900股已整手，Pass。
+///   成交价=100.00，notional=900×100.00=90,000.00。
+///   佣金=max(90,000.00×0.00025, 5.00)=max(22.50,5.00)=22.50（买入不收印花税）。
+///   cash = 100,000.00 − 90,000.00 − 22.50 = 9,977.50。
+///   position(AAA): shares=900, avg_cost=100.00, sellable=0（T+1）。
+/// 日终解锁：sellable=900。
+/// 收盘 equity = cash(9,977.50) + 900×close(d2=100.00) = 9,977.50+90,000.00=99,977.50。
+/// 风控层：peak=max(100,000.00, 99,977.50)=100,000.00（不变）；
+///   dd=(100,000.00−99,977.50)/100,000.00=0.0225% < 20%，不触发。无信号（脚本在
+///   d2 未安排），无事发生。
+/// equity_curve[d2] = 99,977.50。无风控事件。
+///
+/// --- Day d3（"跌破"日，策略本身沉默）---
+/// 无挂单（d2 未产生新订单）。日终解锁：sellable 仍为 900（不变）。
+/// 收盘 equity = cash(9,977.50) + 900×close(d3=70.00) = 9,977.50+63,000.00=72,977.50。
+/// 策略这天没有发任何信号（脚本没有安排 d3）——`signals=[]`。
+/// 风控层：peak 仍是 100,000.00（72,977.50 < 100,000.00，不刷新）；
+///   dd=(100,000.00−72,977.50)/100,000.00=27,022.50/100,000.00=27.0225% > 20% -> 触发！
+///   `force_liquidate_signals([], portfolio{AAA:900股}, bars{AAA close=70.00}, equity)`：
+///   持仓侧市值权重 = 900×70.00/72,977.50 = 63,000.00/72,977.50 ≈ 0.8636；策略信号为空，
+///   union 只有 AAA 这一个标的，合成 Signal{AAA, target_weight=0}（**不是过滤脚本的
+///   信号——脚本压根没发，这条信号是风控层凭 `Portfolio` 状态凭空合成的**）；
+///   记录 RiskEvent{kind="drawdown_breaker", detail含"AAA: 0.8636->0"}；进入冷静期，
+///   cooldown_left=3−1=2（触发日本身算冷静期第一天）。
+///   合成信号 target_weight=0：目标股数=0；当前持仓900；差额=0−900=−900 -> Sell 900股
+///   （清仓），入队 d4 开盘。
+/// equity_curve[d3] = 72,977.50。风控事件：1 条（drawdown_breaker）。
+///
+/// --- Day d4（冷静期第 2 天）---
+/// 开盘撮合 Sell 900：prev_close=d3.close=70.00, open=70.00, 跌幅0%，不触发跌停；
+///   sellable(900)>=900 且等于全部持仓 -> 清仓，Pass。
+///   成交价=70.00，notional=900×70.00=63,000.00。
+///   佣金=max(63,000.00×0.00025,5.00)=max(15.75,5.00)=15.75。
+///   印花税(仅卖出)=63,000.00×0.0005=31.50。fee=15.75+31.50=47.25。
+///   cash += 63,000.00−47.25=62,952.75。cash=9,977.50+62,952.75=72,930.25。
+///   position(AAA) 清空，从 map 移除。
+/// 日终解锁：无持仓。
+/// 收盘 equity = cash(72,930.25) + 0 = 72,930.25。
+/// 风控层：仍在冷静期（cooldown_left=2>0）；脚本在 d4 未安排信号（空列表），此时
+///   `Portfolio` 也已经没有持仓（d4 开盘的清仓单刚成交）——`force_liquidate_signals`
+///   的持仓侧和信号侧都是空，union 为空，没有可清零的对象，不产生新的 RiskEvent
+///   （裁量决定，见 risk.rs 文档注释：只有"确实清零了什么"才记录，避免空转日虚增
+///   风控干预次数计数）；cooldown_left递减为1。
+/// equity_curve[d4] = 72,930.25。无新增风控事件。
+///
+/// --- Day d5（冷静期第 3 天，冷静期结束）---
+/// 无挂单、无持仓。equity = 72,930.25（不变）。
+/// 风控层：cooldown_left=1>0，仍无持仓/信号可清零，不产生事件；cooldown_left递减为0，
+///   设置"恢复标记"（下一天恢复放行并重置峰值）。
+/// equity_curve[d5] = 72,930.25。
+///
+/// --- Day d6（恢复日）---
+/// 无挂单、无持仓。equity = 72,930.25（不变）。
+/// 风控层：cooldown_left=0 且带着"恢复标记" -> 峰值基准重置为**恢复日权益**
+///   72,930.25（不是沿用旧峰值100,000.00——SPEC §3 第 3 条"防止立即二次触发"）；
+///   dd=(72,930.25−72,930.25)/72,930.25=0，不触发，正常放行（不再合成清仓信号，
+///   走正常的集中度钳制/波动率缩放路径——本场景两者都未配置，原样通过）。
+///   Signal{weight=0.50}（脚本在 d6 安排）原样通过：目标市值=72,930.25×0.50=
+///   36,465.125；目标股数(按d6收盘70.00估算)=36,465.125/70.00=521.216071428571...；
+///   当前持仓0；差额=521.216071... -> Buy 订单（取整前），入队 d7 开盘。
+/// equity_curve[d6] = 72,930.25。无风控事件（恢复放行不算"干预"）。
+///
+/// --- Day d7 ---
+/// 开盘撮合 Buy（取整前521.216071...股）：prev_close=d6.close=70.00, open=70.00,
+///   涨幅0%，不触发涨停。手数取整：floor(521.216071.../100)×100=500 ->
+///   Adjusted(521.216... -> 500)。成交价=70.00，notional=500×70.00=35,000.00。
+///   佣金=max(35,000.00×0.00025,5.00)=max(8.75,5.00)=8.75（买入不收印花税）。
+///   cash = 72,930.25 − 35,000.00 − 8.75 = 37,921.50。
+///   position(AAA): shares=500, avg_cost=70.00, sellable=0（T+1）。
+/// 日终解锁：sellable=500。
+/// 收盘 equity = cash(37,921.50) + 500×close(d7=70.00) = 37,921.50+35,000.00=72,921.50。
+/// 风控层：peak仍是72,930.25（72,921.50<72,930.25，不刷新）；
+///   dd=(72,930.25−72,921.50)/72,930.25=8.75/72,930.25=0.011998%<20%，不触发。
+///   脚本在 d7 未安排信号，无事发生。
+/// equity_curve[d7] = 72,921.50。
+///
+/// 汇总：fills=[Buy 900股@100.00 fee22.50(d2), Sell 900股@70.00 fee47.25(d4),
+///   Buy 500股@70.00 fee8.75(d7)]；risk_events=[{date:d3, kind:"drawdown_breaker"}]
+///   （恰好 1 条——冷静期内两天都没有持仓/信号可清零，恢复日没有触发，都不产生事件）；
+/// 期末持仓：AAA{shares=500, avg_cost=70.00, sellable=500}；期末cash=37,921.50；
+/// holdings_curve=[(d1,0),(d2,1),(d3,1),(d4,0),(d5,0),(d6,0),(d7,1)]。
+///
+/// 与本次修正前的版本对照：数值结果**完全相同**（因为旧脚本恰好在 d3 也安排了一笔
+/// {weight=0.90} 的信号，凑巧跟持仓方向一致，掩盖了"策略沉默时旧实现不会真正清仓"
+/// 这个洞）；本次把 d3 的信号删掉后，同样的数值结果现在是从 `Portfolio` 状态反查
+/// 合成出来的，不再依赖"策略当天恰好说了什么"——这才是本测试真正要证明的地方。
+/// ======================================================================
+#[test]
+fn golden_drawdown_breaker_triggers_cooldown_and_recovers_with_peak_reset() {
+    let symbol = Symbol::from("AAA");
+
+    let bars = vec![
+        bar(d(1), 100.00, 100.00, 100.00, 100.00),
+        bar(d(2), 100.00, 100.00, 100.00, 100.00),
+        bar(d(3), 70.00, 70.00, 70.00, 70.00),
+        bar(d(4), 70.00, 70.00, 70.00, 70.00),
+        bar(d(5), 70.00, 70.00, 70.00, 70.00),
+        bar(d(6), 70.00, 70.00, 70.00, 70.00),
+        bar(d(7), 70.00, 70.00, 70.00, 70.00),
+    ];
+    let mut raw = BTreeMap::new();
+    raw.insert(symbol.clone(), bars);
+    let market_data = qb_data::MarketData::from_series(raw);
+
+    // d3 故意不安排信号（对照旧版本：旧脚本在 d3 也发了一笔 weight=0.90 的信号）——
+    // 策略在熔断触发日保持沉默，验证风控层依然会从 Portfolio 反查持仓、真正砍仓。
+    let mut strategy = ScriptedStrategy::new(
+        "drawdown-script",
+        vec![
+            (d(1), vec![qb_core::Signal { symbol: symbol.clone(), target_weight: 0.90 }]),
+            (d(6), vec![qb_core::Signal { symbol: symbol.clone(), target_weight: 0.50 }]),
+        ],
+    );
+
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    let risk_cfg = RiskConfig {
+        drawdown: Some(DrawdownConfig {
+            max_drawdown: 0.20,
+            cooldown_days: 3,
+        }),
+        ..Default::default()
+    };
+    let engine = Engine::new(&market_data, rules, cost, 0.0).with_risk_config(risk_cfg);
+    let out = engine.run(&mut strategy, 100_000.00);
+
+    let expected_equity = [
+        (d(1), 100_000.00),
+        (d(2), 99_977.50),
+        (d(3), 72_977.50),
+        (d(4), 72_930.25),
+        (d(5), 72_930.25),
+        (d(6), 72_930.25),
+        (d(7), 72_921.50),
+    ];
+    assert_eq!(out.equity_curve.len(), expected_equity.len());
+    for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
+        assert_eq!(date, edate);
+        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+    }
+
+    let expected_holdings = [(d(1), 0usize), (d(2), 1), (d(3), 1), (d(4), 0), (d(5), 0), (d(6), 0), (d(7), 1)];
+    for ((date, n), (edate, en)) in out.holdings_curve.iter().zip(expected_holdings.iter()) {
+        assert_eq!(date, edate);
+        assert_eq!(n, en, "holdings on {date}: got {n}, want {en}");
+    }
+
+    assert_eq!(out.fills.len(), 3, "应恰好三笔成交: {:?}", out.fills);
+    let buy1 = &out.fills[0];
+    assert_eq!(buy1.date, d(2));
+    assert_eq!(buy1.side, Side::Buy);
+    assert!((buy1.shares - 900.0).abs() < EPS);
+    assert!((buy1.fee - 22.50).abs() < EPS);
+
+    let sell = &out.fills[1];
+    assert_eq!(sell.date, d(4), "熔断触发后的清仓单应在 d4 开盘成交（T+1）");
+    assert_eq!(sell.side, Side::Sell);
+    assert!((sell.shares - 900.0).abs() < EPS);
+    assert!((sell.fee - 47.25).abs() < EPS, "佣金15.75+印花税31.50=47.25，got {}", sell.fee);
+
+    let buy2 = &out.fills[2];
+    assert_eq!(buy2.date, d(7), "恢复日信号应在 d7 开盘成交（T+1）");
+    assert_eq!(buy2.side, Side::Buy);
+    assert!((buy2.shares - 500.0).abs() < EPS, "手数取整：521.216...->500，got {}", buy2.shares);
+    assert!((buy2.fee - 8.75).abs() < EPS);
+
+    assert!(out.rejections.is_empty(), "本场景不应产生任何拒单: {:?}", out.rejections);
+
+    assert_eq!(out.risk_events.len(), 1, "应恰好一条风控事件（只有触发日有信号可清零): {:?}", out.risk_events);
+    let ev = &out.risk_events[0];
+    assert_eq!(ev.date, d(3));
+    assert_eq!(ev.kind, "drawdown_breaker");
+
+    let pos = out.final_portfolio.positions.get(&symbol).expect("恢复日买回后应持有 AAA");
+    assert!((pos.shares - 500.0).abs() < EPS);
+    assert!((pos.avg_cost - 70.00).abs() < EPS);
+    assert!((pos.sellable - 500.0).abs() < EPS);
+    assert!(
+        (out.final_portfolio.cash - 37_921.50).abs() < EPS,
+        "期末现金应为 37,921.50，got {}",
+        out.final_portfolio.cash
+    );
 }

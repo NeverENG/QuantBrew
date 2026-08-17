@@ -40,6 +40,7 @@ fn run_pipeline() -> String {
         fills: strat_out.fills,
         rejections: strat_out.rejections,
         corporate_events: strat_out.corporate_events,
+        risk_events: strat_out.risk_events,
         initial_cash,
     };
 
@@ -55,6 +56,7 @@ fn run_pipeline() -> String {
         fills: bench_out.fills,
         rejections: bench_out.rejections,
         corporate_events: bench_out.corporate_events,
+        risk_events: bench_out.risk_events,
         initial_cash,
     };
 

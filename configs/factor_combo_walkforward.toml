@@ -1,0 +1,109 @@
+# Walk-forward 样本外验证（SPEC-M5-增量.md §4 演示B）：FactorCombo 混合网格——
+# 3 组纯 momentum 单因子 + 3 组 momentum+reversal 双因子组合，共 6 组，
+# train_days=504、test_days=126。跟 momentum_10_walkforward.toml 的关系：数据/成本/
+# 规则完全一样，区别是把 cs_momentum 网格换成 factor_combo 网格（验证 factor_combo
+# 作为网格候选时的预热/选参跟 cs_momentum 一样正常工作）。运行：
+#   cargo run -p qb-cli -- walkforward configs/factor_combo_walkforward.toml --out wf_factor.json
+
+[data]
+files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[benchmark]
+kind = "equal_weight_hold"
+weight = 1.0
+
+[walkforward]
+train_days = 504
+test_days = 126
+# 网格里最大 lookback=250（grid[2]/grid[5] 的 momentum 因子），下界=250+5=255。
+warmup_days = 255
+metric = "sharpe"
+
+# --- 纯 momentum 单因子（3组，lookback 递增） ---
+
+[[walkforward.grid]]
+kind = "factor_combo"
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+[[walkforward.grid.factors]]
+name = "momentum"
+lookback = 60
+weight = 1.0
+
+[[walkforward.grid]]
+kind = "factor_combo"
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+[[walkforward.grid.factors]]
+name = "momentum"
+lookback = 120
+weight = 1.0
+
+[[walkforward.grid]]
+kind = "factor_combo"
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+[[walkforward.grid.factors]]
+name = "momentum"
+lookback = 250
+weight = 1.0
+
+# --- momentum + reversal 双因子组合（3组，不同 lookback/权重搭配） ---
+
+[[walkforward.grid]]
+kind = "factor_combo"
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+[[walkforward.grid.factors]]
+name = "momentum"
+lookback = 60
+weight = 0.7
+[[walkforward.grid.factors]]
+name = "reversal"
+lookback = 10
+weight = 0.3
+
+[[walkforward.grid]]
+kind = "factor_combo"
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+[[walkforward.grid.factors]]
+name = "momentum"
+lookback = 120
+weight = 0.6
+[[walkforward.grid.factors]]
+name = "reversal"
+lookback = 10
+weight = 0.4
+
+[[walkforward.grid]]
+kind = "factor_combo"
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+[[walkforward.grid.factors]]
+name = "momentum"
+lookback = 250
+weight = 0.5
+[[walkforward.grid.factors]]
+name = "reversal"
+lookback = 20
+weight = 0.5

@@ -1,0 +1,11 @@
+# 确定性纪律的工具化保险（CLAUDE.md："内核代码里禁止用 HashMap（用 BTreeMap）"；
+# SPEC-M5-增量.md §4 第 4 条："新增 clippy.toml disallowed-types 禁用 std
+# HashMap/HashSet"）。这条规则之前只是人（和写代码的 Agent）自己守着的约定，现在
+# 变成 clippy 会主动拒绝编译的硬约束——qb-* 各 crate 的 `cargo clippy` 都会检查。
+#
+# 用法：/opt/homebrew/bin/cargo-clippy --workspace --all-targets -- -D warnings
+# （homebrew 版 cargo-clippy，见 CLAUDE.md——本机 rustup 版本不兼容）。
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "确定性纪律：内核禁止使用迭代序不确定的 HashMap，一律用 std::collections::BTreeMap（见 CLAUDE.md/SPEC §0.2）" },
+    { path = "std::collections::HashSet", reason = "确定性纪律：内核禁止使用迭代序不确定的 HashSet，一律用 std::collections::BTreeSet（见 CLAUDE.md/SPEC §0.2）" },
+]

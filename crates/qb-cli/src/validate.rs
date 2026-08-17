@@ -7,7 +7,7 @@
 //! 调用 `build_strategy` 顺带触发那边的校验，不重复定义边界值。
 
 use qb_core::{ConfigError, Strategy};
-use qb_strategies::{BuyAndHold, CsMomentum, EqualWeightHold, SmaCross};
+use qb_strategies::{BuyAndHold, CsMomentum, EqualWeightHold, FactorCombo, FactorSpec, SmaCross};
 
 use crate::config::{Config, StrategyConfig};
 
@@ -60,8 +60,95 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
     check_nonnegative("cost.min_commission", cfg.cost.min_commission)?;
     check_nonnegative("cost.stamp_bps", cfg.cost.stamp_bps)?;
 
+    if let Some(risk) = &cfg.risk {
+        validate_risk_config(risk)?;
+    }
+
     let symbol_count = cfg.data.files.len();
     build_strategy(&cfg.benchmark, "benchmark", symbol_count)?;
+
+    Ok(())
+}
+
+/// `[risk]` 的三项各自独立可选，但每项内部若有多个字段，要求成对出现（SPEC-M5-增量.md
+/// §3 的例子里 `max_drawdown`/`cooldown_days` 总是一起出现，`vol_target_annual`/
+/// `vol_lookback` 也是——单独给一半没有意义，无法算出该项的行为，所以在"该项到底要不要
+/// 启用"这件事上，要求要么两个都写、要么都不写）。`max_position_weight` 只有一个字段，
+/// 没有"成对"问题。
+pub const MAX_DRAWDOWN_MIN_EXCLUSIVE: f64 = 0.0;
+pub const MAX_DRAWDOWN_MAX_INCLUSIVE: f64 = 1.0;
+pub const MIN_COOLDOWN_DAYS: usize = 1;
+pub const VOL_TARGET_ANNUAL_MIN_EXCLUSIVE: f64 = 0.0;
+/// `vol_lookback` 下界是 2，不是 1——样本标准差(ddof=1)在 n=1 时除以 (n-1)=0，
+/// 会产生除零；至少要 2 个收益率样本才有定义。
+pub const MIN_VOL_LOOKBACK: usize = 2;
+pub const MAX_POSITION_WEIGHT_MIN_EXCLUSIVE: f64 = 0.0;
+pub const MAX_POSITION_WEIGHT_MAX_INCLUSIVE: f64 = 1.0;
+
+pub fn validate_risk_config(risk: &crate::config::RiskConfig) -> Result<(), ConfigError> {
+    match (risk.max_drawdown, risk.cooldown_days) {
+        (Some(max_drawdown), Some(cooldown_days)) => {
+            if !(max_drawdown > MAX_DRAWDOWN_MIN_EXCLUSIVE && max_drawdown <= MAX_DRAWDOWN_MAX_INCLUSIVE) {
+                return Err(ConfigError {
+                    field: "risk.max_drawdown".to_string(),
+                    value: max_drawdown.to_string(),
+                    expected: format!("({MAX_DRAWDOWN_MIN_EXCLUSIVE}, {MAX_DRAWDOWN_MAX_INCLUSIVE}]"),
+                });
+            }
+            if cooldown_days < MIN_COOLDOWN_DAYS {
+                return Err(ConfigError {
+                    field: "risk.cooldown_days".to_string(),
+                    value: cooldown_days.to_string(),
+                    expected: format!(">= {MIN_COOLDOWN_DAYS}"),
+                });
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return Err(ConfigError {
+                field: "risk.max_drawdown/cooldown_days".to_string(),
+                value: format!("max_drawdown={:?}, cooldown_days={:?}", risk.max_drawdown, risk.cooldown_days),
+                expected: "两者必须同时配置或同时不配置（回撤熔断需要两者才能确定行为）".to_string(),
+            });
+        }
+    }
+
+    match (risk.vol_target_annual, risk.vol_lookback) {
+        (Some(vol_target_annual), Some(vol_lookback)) => {
+            if vol_target_annual <= VOL_TARGET_ANNUAL_MIN_EXCLUSIVE {
+                return Err(ConfigError {
+                    field: "risk.vol_target_annual".to_string(),
+                    value: vol_target_annual.to_string(),
+                    expected: format!("> {VOL_TARGET_ANNUAL_MIN_EXCLUSIVE}"),
+                });
+            }
+            if vol_lookback < MIN_VOL_LOOKBACK {
+                return Err(ConfigError {
+                    field: "risk.vol_lookback".to_string(),
+                    value: vol_lookback.to_string(),
+                    expected: format!(">= {MIN_VOL_LOOKBACK}"),
+                });
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return Err(ConfigError {
+                field: "risk.vol_target_annual/vol_lookback".to_string(),
+                value: format!("vol_target_annual={:?}, vol_lookback={:?}", risk.vol_target_annual, risk.vol_lookback),
+                expected: "两者必须同时配置或同时不配置（波动率目标缩放需要两者才能确定行为）".to_string(),
+            });
+        }
+    }
+
+    if let Some(max_position_weight) = risk.max_position_weight
+        && !(max_position_weight > MAX_POSITION_WEIGHT_MIN_EXCLUSIVE && max_position_weight <= MAX_POSITION_WEIGHT_MAX_INCLUSIVE)
+    {
+        return Err(ConfigError {
+            field: "risk.max_position_weight".to_string(),
+            value: max_position_weight.to_string(),
+            expected: format!("({MAX_POSITION_WEIGHT_MIN_EXCLUSIVE}, {MAX_POSITION_WEIGHT_MAX_INCLUSIVE}]"),
+        });
+    }
 
     Ok(())
 }
@@ -158,13 +245,20 @@ const WARMUP_SAFETY_MARGIN: usize = 5;
 /// 一份策略参数需要多少天历史才能产出第一个有效值——用来算 `warmup_days` 的下界。
 /// 裁量决定（见回报里的裁量决定清单）：`cs_momentum` 是 `lookback`；`sma_cross` 是
 /// `slow`（慢线窗口填满前 SMA 无定义，是它真正的"热身"门槛，不是 `fast`）；
-/// `buy_and_hold`/`equal_weight_hold` 不需要历史（首次调用即可决策），记 0——但
-/// `WARMUP_SAFETY_MARGIN` 仍然无条件生效，所以纯 buy_and_hold/equal_weight_hold 网格
-/// 的 `warmup_days` 下界也至少是 5，不是 0（详见回报里对这一点的讨论）。
+/// `factor_combo`（SPEC-M5-增量.md §2 第 4 条："required_history = 各因子 lookback
+/// 的最大值"）是 `factors` 列表里 lookback 的最大值；`buy_and_hold`/`equal_weight_hold`
+/// 不需要历史（首次调用即可决策），记 0——但 `WARMUP_SAFETY_MARGIN` 仍然无条件生效，
+/// 所以纯 buy_and_hold/equal_weight_hold 网格的 `warmup_days` 下界也至少是 5，不是 0
+/// （详见回报里对这一点的讨论）。
 pub(crate) fn required_history(cfg: &StrategyConfig) -> usize {
     match cfg.kind.as_str() {
         "cs_momentum" => cfg.lookback.unwrap_or(0),
         "sma_cross" => cfg.slow.unwrap_or(0),
+        "factor_combo" => cfg
+            .factors
+            .as_ref()
+            .map(|fs| fs.iter().map(|f| f.lookback).max().unwrap_or(0))
+            .unwrap_or(0),
         _ => 0,
     }
 }
@@ -220,10 +314,32 @@ pub fn build_strategy(cfg: &StrategyConfig, role: &str, symbol_count: usize) -> 
             let strat = EqualWeightHold::new(weight, symbol_count).map_err(|e| e.prefixed(role))?;
             Ok(Box::new(strat))
         }
+        "factor_combo" => {
+            let factors_cfg = cfg
+                .factors
+                .as_ref()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| missing("factors", "factor_combo 需要至少一个 [[strategy.factors]] 条目"))?;
+            let factors: Vec<FactorSpec> = factors_cfg
+                .iter()
+                .map(|f| FactorSpec {
+                    name: f.name.clone(),
+                    lookback: f.lookback,
+                    weight: f.weight,
+                })
+                .collect();
+            let top_k = cfg.top_k.ok_or_else(|| missing("top_k", "factor_combo 需要 top_k 字段"))?;
+            let rebalance_days = cfg
+                .rebalance_days
+                .ok_or_else(|| missing("rebalance_days", "factor_combo 需要 rebalance_days 字段"))?;
+            let weight = cfg.weight.ok_or_else(|| missing("weight", "factor_combo 需要 weight 字段"))?;
+            let strat = FactorCombo::new(factors, top_k, rebalance_days, weight).map_err(|e| e.prefixed(role))?;
+            Ok(Box::new(strat))
+        }
         other => Err(ConfigError {
             field: format!("{role}.kind"),
             value: other.to_string(),
-            expected: "sma_cross | buy_and_hold | cs_momentum | equal_weight_hold".to_string(),
+            expected: "sma_cross | buy_and_hold | cs_momentum | equal_weight_hold | factor_combo".to_string(),
         }),
     }
 }
@@ -258,6 +374,7 @@ mod tests {
                 lookback: None,
                 top_k: None,
                 rebalance_days: None,
+                factors: None,
             }),
             benchmark: StrategyConfig {
                 kind: "buy_and_hold".to_string(),
@@ -267,8 +384,10 @@ mod tests {
                 lookback: None,
                 top_k: None,
                 rebalance_days: None,
+                factors: None,
             },
             walkforward: None,
+            risk: None,
         }
     }
 
@@ -387,6 +506,7 @@ mod tests {
             lookback,
             top_k,
             rebalance_days,
+            factors: None,
         }
     }
 
@@ -430,6 +550,7 @@ mod tests {
             lookback: None,
             top_k: None,
             rebalance_days: None,
+            factors: None,
         }
     }
 
@@ -514,6 +635,7 @@ mod tests {
             lookback: None,
             top_k: None,
             rebalance_days: None,
+            factors: None,
         };
         cfg.walkforward = Some(walkforward_config(0, vec![bah.clone()]));
         let err = validate_walkforward_config(&cfg).unwrap_err();
@@ -521,5 +643,211 @@ mod tests {
 
         cfg.walkforward = Some(walkforward_config(5, vec![bah]));
         assert!(validate_walkforward_config(&cfg).is_ok());
+    }
+
+    // --- SPEC-M5-增量.md §2：factor_combo 在 qb-cli 配置层的接线 ---
+
+    fn factor_combo_config(top_k: Option<usize>, rebalance_days: Option<usize>, weight: Option<f64>, factors: Option<Vec<crate::config::FactorEntryConfig>>) -> StrategyConfig {
+        StrategyConfig {
+            kind: "factor_combo".to_string(),
+            fast: None,
+            slow: None,
+            weight,
+            lookback: None,
+            top_k,
+            rebalance_days,
+            factors,
+        }
+    }
+
+    fn factor_entry(name: &str, lookback: usize, weight: f64) -> crate::config::FactorEntryConfig {
+        crate::config::FactorEntryConfig {
+            name: name.to_string(),
+            lookback,
+            weight,
+        }
+    }
+
+    #[test]
+    fn factor_combo_missing_factors_is_rejected_at_config_level() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(factor_combo_config(Some(3), Some(20), Some(0.95), None));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy.factors");
+    }
+
+    #[test]
+    fn factor_combo_empty_factors_list_is_rejected_at_config_level() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(factor_combo_config(Some(3), Some(20), Some(0.95), Some(vec![])));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy.factors");
+    }
+
+    #[test]
+    fn factor_combo_unknown_factor_name_is_rejected_at_config_level_with_role_prefix() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(factor_combo_config(
+            Some(3),
+            Some(20),
+            Some(0.95),
+            Some(vec![factor_entry("macd", 20, 1.0)]),
+        ));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy.factors[0].name");
+    }
+
+    #[test]
+    fn valid_factor_combo_config_passes() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(factor_combo_config(
+            Some(3),
+            Some(20),
+            Some(0.95),
+            Some(vec![factor_entry("momentum", 120, 0.6), factor_entry("reversal", 10, 0.4)]),
+        ));
+        assert!(validate_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn required_history_for_factor_combo_takes_max_factor_lookback() {
+        let cfg = factor_combo_config(
+            Some(3),
+            Some(20),
+            Some(0.95),
+            Some(vec![factor_entry("momentum", 60, 0.6), factor_entry("reversal", 200, 0.4)]),
+        );
+        assert_eq!(required_history(&cfg), 200, "应取因子列表里最大的 lookback，不是任意一项");
+    }
+
+    #[test]
+    fn required_history_for_factor_combo_without_factors_is_zero() {
+        let cfg = factor_combo_config(Some(3), Some(20), Some(0.95), None);
+        assert_eq!(required_history(&cfg), 0);
+    }
+
+    #[test]
+    fn factor_combo_warmup_days_bound_uses_max_factor_lookback_in_grid() {
+        let mut cfg = base_config();
+        cfg.walkforward = Some(walkforward_config(
+            10,
+            vec![factor_combo_config(
+                Some(3),
+                Some(20),
+                Some(0.95),
+                Some(vec![factor_entry("momentum", 120, 0.6), factor_entry("reversal", 250, 0.4)]),
+            )],
+        ));
+        let err = validate_walkforward_config(&cfg).unwrap_err();
+        assert!(err.expected.contains("255"), "应取 250+5=255: {}", err.expected);
+    }
+
+    // --- SPEC-M5-增量.md §3：[risk] 配置校验 ---
+
+    fn risk_config(
+        max_drawdown: Option<f64>,
+        cooldown_days: Option<usize>,
+        vol_target_annual: Option<f64>,
+        vol_lookback: Option<usize>,
+        max_position_weight: Option<f64>,
+    ) -> crate::config::RiskConfig {
+        risk_config_with_benchmark(max_drawdown, cooldown_days, vol_target_annual, vol_lookback, max_position_weight, false)
+    }
+
+    /// `apply_to_benchmark` 显式可控的版本，供 coordinator 裁决新增字段的测试用。
+    fn risk_config_with_benchmark(
+        max_drawdown: Option<f64>,
+        cooldown_days: Option<usize>,
+        vol_target_annual: Option<f64>,
+        vol_lookback: Option<usize>,
+        max_position_weight: Option<f64>,
+        apply_to_benchmark: bool,
+    ) -> crate::config::RiskConfig {
+        crate::config::RiskConfig {
+            max_drawdown,
+            cooldown_days,
+            vol_target_annual,
+            vol_lookback,
+            max_position_weight,
+            apply_to_benchmark,
+        }
+    }
+
+    #[test]
+    fn risk_config_absent_is_zero_regression() {
+        let cfg = base_config();
+        assert!(cfg.risk.is_none());
+        assert!(validate_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn risk_max_drawdown_without_cooldown_days_is_rejected() {
+        let mut cfg = base_config();
+        cfg.risk = Some(risk_config(Some(0.20), None, None, None, None));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "risk.max_drawdown/cooldown_days");
+    }
+
+    #[test]
+    fn risk_cooldown_days_without_max_drawdown_is_rejected() {
+        let mut cfg = base_config();
+        cfg.risk = Some(risk_config(None, Some(20), None, None, None));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "risk.max_drawdown/cooldown_days");
+    }
+
+    #[test]
+    fn risk_max_drawdown_out_of_range_is_rejected() {
+        let mut cfg = base_config();
+        cfg.risk = Some(risk_config(Some(1.5), Some(20), None, None, None));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "risk.max_drawdown");
+    }
+
+    #[test]
+    fn risk_cooldown_days_zero_is_rejected() {
+        let mut cfg = base_config();
+        cfg.risk = Some(risk_config(Some(0.20), Some(0), None, None, None));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "risk.cooldown_days");
+    }
+
+    #[test]
+    fn risk_vol_target_annual_without_vol_lookback_is_rejected() {
+        let mut cfg = base_config();
+        cfg.risk = Some(risk_config(None, None, Some(0.15), None, None));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "risk.vol_target_annual/vol_lookback");
+    }
+
+    #[test]
+    fn risk_vol_lookback_below_min_is_rejected() {
+        let mut cfg = base_config();
+        cfg.risk = Some(risk_config(None, None, Some(0.15), Some(1), None));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "risk.vol_lookback");
+    }
+
+    #[test]
+    fn risk_max_position_weight_zero_is_rejected() {
+        let mut cfg = base_config();
+        cfg.risk = Some(risk_config(None, None, None, None, Some(0.0)));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "risk.max_position_weight");
+    }
+
+    #[test]
+    fn risk_all_three_items_together_pass() {
+        let mut cfg = base_config();
+        cfg.risk = Some(risk_config(Some(0.20), Some(20), Some(0.15), Some(20), Some(0.40)));
+        assert!(validate_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn risk_single_item_max_position_weight_only_is_valid() {
+        // SPEC §3："三项全部独立可选（只配其中一项也合法）"。
+        let mut cfg = base_config();
+        cfg.risk = Some(risk_config(None, None, None, None, Some(0.40)));
+        assert!(validate_config(&cfg).is_ok());
     }
 }

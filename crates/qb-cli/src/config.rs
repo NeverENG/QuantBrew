@@ -16,6 +16,12 @@ pub struct Config {
     /// `quantbrew walkforward` 需要；`quantbrew run` 不需要。
     #[serde(default)]
     pub walkforward: Option<WalkForwardConfig>,
+    /// 风控叠加层（SPEC-M5-增量.md §3）：整段可选，缺省 = 无叠加层（零回归）。同时
+    /// 作用于 `[strategy]` 与 `[benchmark]`（乃至 walk-forward 的网格候选/对照）——
+    /// "策略无关"是这一层的设计原则，不挂在某个具体策略配置块下面，而是跟
+    /// `[strategy]`/`[benchmark]` 同级的独立配置段。
+    #[serde(default)]
+    pub risk: Option<RiskConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,13 +62,52 @@ pub struct StrategyConfig {
     pub slow: Option<usize>,
     #[serde(default)]
     pub weight: Option<f64>,
-    /// 仅 `cs_momentum` 需要（SPEC-M3-增量.md §3.1）。
+    /// 仅 `cs_momentum` 需要（SPEC-M3-增量.md §3.1）；`factor_combo` 复用同一个字段名
+    /// （SPEC-M5-增量.md §2 的示例配置：`kind="factor_combo"` 也有顶层的
+    /// `top_k`/`rebalance_days`/`weight`，跟 `cs_momentum` 共用字段，不重复定义）。
     #[serde(default)]
     pub lookback: Option<usize>,
     #[serde(default)]
     pub top_k: Option<usize>,
     #[serde(default)]
     pub rebalance_days: Option<usize>,
+    /// 仅 `factor_combo` 需要（SPEC-M5-增量.md §2）：`[[strategy.factors]]` 数组。
+    #[serde(default)]
+    pub factors: Option<Vec<FactorEntryConfig>>,
+}
+
+/// `[[strategy.factors]]` 的一项（SPEC-M5-增量.md §2）：`name` ∈ 因子注册表
+/// （momentum/reversal/low_volatility）、`lookback` 该因子自己的回看窗口、`weight`
+/// 该因子在综合分里的线性权重（不要求归一，见 `qb_strategies::validate_factor_combo`
+/// 文档注释）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct FactorEntryConfig {
+    pub name: String,
+    pub lookback: usize,
+    pub weight: f64,
+}
+
+/// `[risk]` 配置段（SPEC-M5-增量.md §3）：三项独立可选。`Option` 字段之间没有强制
+/// 关联的 serde 结构（如"必须成对出现"），成对校验放在 `qb-cli::validate`。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RiskConfig {
+    #[serde(default)]
+    pub max_drawdown: Option<f64>,
+    #[serde(default)]
+    pub cooldown_days: Option<usize>,
+    #[serde(default)]
+    pub vol_target_annual: Option<f64>,
+    #[serde(default)]
+    pub vol_lookback: Option<usize>,
+    #[serde(default)]
+    pub max_position_weight: Option<f64>,
+    /// coordinator 裁决（M5 收尾）：`[risk]` 默认只作用于 `[strategy]`，不作用于
+    /// `[benchmark]`——基准的存在意义是"什么都不做的参照系"，被熔断后永久空仓
+    /// （`equal_weight_hold`/`buy_and_hold` 这类一次性策略清仓后再也不会重新入场）
+    /// 会让基准失去可比性。显式设 `true` 时恢复"两侧同风控"（适用于"同风控条件下
+    /// 策略 vs 等权"的公平对比场景）。默认 `false`，不改变默认行为即为零回归。
+    #[serde(default)]
+    pub apply_to_benchmark: bool,
 }
 
 /// `[walkforward]` 配置段（SPEC-M4-增量.md §1）。`grid` 里每一项复用 [`StrategyConfig`]

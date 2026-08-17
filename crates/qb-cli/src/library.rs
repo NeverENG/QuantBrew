@@ -207,6 +207,27 @@ pub(crate) fn summarize_params(p: &StrategyConfig) -> String {
             opt(p.weight)
         ),
         "equal_weight_hold" => format!("weight={}", opt(p.weight)),
+        // SPEC-M5-增量.md §2：factor_combo 的参数差异全在 `factors` 列表里
+        // （不同因子组合、不同 lookback/weight），同样不能落回 "kind=xxx"。
+        "factor_combo" => {
+            let factors_str = p
+                .factors
+                .as_ref()
+                .map(|fs| {
+                    fs.iter()
+                        .map(|f| format!("{}(lb={},w={})", f.name, f.lookback, f.weight))
+                        .collect::<Vec<_>>()
+                        .join("+")
+                })
+                .unwrap_or_default();
+            format!(
+                "factors=[{}],top_k={},rebalance_days={},weight={}",
+                factors_str,
+                opt_u(p.top_k),
+                opt_u(p.rebalance_days),
+                opt(p.weight)
+            )
+        }
         other => format!("kind={other}"),
     }
 }
@@ -293,6 +314,7 @@ mod tests {
                 lookback: None,
                 top_k: None,
                 rebalance_days: None,
+                factors: None,
             },
             data: DataSummary {
                 files: symbols
@@ -365,6 +387,7 @@ mod tests {
             lookback: Some(120),
             top_k: Some(3),
             rebalance_days: Some(20),
+            factors: None,
         };
         let summary = summarize_params(&p);
         assert!(!summary.starts_with("kind="), "应该展开真实参数，不是回落成 kind=xxx: {summary}");
@@ -384,6 +407,7 @@ mod tests {
             lookback: None,
             top_k: None,
             rebalance_days: None,
+            factors: None,
         };
         assert_eq!(summarize_params(&p), "weight=1");
     }
