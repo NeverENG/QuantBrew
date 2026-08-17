@@ -12,7 +12,7 @@ pub const SCHEMA_JSON: &str = r##"{
   "title": "QuantBrew Config",
   "description": "quantbrew run <config.toml> 的配置契约（TOML 文件的逻辑结构，用 JSON Schema 描述字段/类型/范围）",
   "type": "object",
-  "required": ["data", "engine", "cost", "strategy", "benchmark"],
+  "required": ["data", "engine", "cost", "benchmark"],
   "properties": {
     "data": {
       "type": "object",
@@ -57,8 +57,15 @@ pub const SCHEMA_JSON: &str = r##"{
         "stamp_bps": { "type": "number", "minimum": 0, "default": 0 }
       }
     },
-    "strategy": { "$ref": "#/definitions/strategyConfig" },
-    "benchmark": { "$ref": "#/definitions/strategyConfig" }
+    "strategy": {
+      "$ref": "#/definitions/strategyConfig",
+      "description": "quantbrew run 需要；quantbrew walkforward 不需要（候选参数全在 walkforward.grid 里）"
+    },
+    "benchmark": { "$ref": "#/definitions/strategyConfig" },
+    "walkforward": {
+      "$ref": "#/definitions/walkForwardConfig",
+      "description": "quantbrew walkforward 需要；quantbrew run 不需要"
+    }
   },
   "definitions": {
     "strategyConfig": {
@@ -99,6 +106,31 @@ pub const SCHEMA_JSON: &str = r##"{
           "type": "integer",
           "minimum": 1,
           "description": "仅 cs_momentum 需要：每隔多少个交易日再平衡一次"
+        }
+      }
+    },
+    "walkForwardConfig": {
+      "type": "object",
+      "description": "walk-forward 样本外验证配置（SPEC-M4-增量.md）",
+      "required": ["train_days", "test_days", "warmup_days", "metric", "grid"],
+      "properties": {
+        "train_days": { "type": "integer", "minimum": 126, "description": "训练窗长度（交易日）" },
+        "test_days": { "type": "integer", "minimum": 21, "description": "测试窗长度（交易日）" },
+        "warmup_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "SPEC-M4-增量.md §5：每个训练/测试窗预热的天数，让指标（如 lookback=250 的动量）在窗口内正常积累历史，不从零冷启动。真正的下界是动态的（网格中最大 lookback + 5），无法在 JSON Schema 里静态表达为一个固定数字——加载配置时若不足会报错并直接给出这次网格所需的建议值。"
+        },
+        "metric": {
+          "type": "string",
+          "enum": ["sharpe", "calmar", "total_return"],
+          "description": "训练窗内选参依据"
+        },
+        "grid": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/strategyConfig" },
+          "description": "参数网格：每项是一份完整策略参数（同一个 strategyConfig 形状）"
         }
       }
     }
@@ -211,5 +243,20 @@ mod tests {
             .unwrap();
         let kind_strs: Vec<&str> = kind_enum.iter().map(|v| v.as_str().unwrap()).collect();
         assert_eq!(kind_strs, vec!["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold"]);
+
+        let wf_props = &schema["definitions"]["walkForwardConfig"]["properties"];
+        assert_eq!(
+            wf_props["train_days"]["minimum"].as_u64().unwrap(),
+            crate::validate::MIN_TRAIN_DAYS as u64
+        );
+        assert_eq!(
+            wf_props["test_days"]["minimum"].as_u64().unwrap(),
+            crate::validate::MIN_TEST_DAYS as u64
+        );
+        assert_eq!(wf_props["grid"]["minItems"].as_u64().unwrap(), 1);
+
+        let metric_enum = wf_props["metric"]["enum"].as_array().unwrap();
+        let metric_strs: Vec<&str> = metric_enum.iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(metric_strs, crate::validate::VALID_METRICS.to_vec());
     }
 }

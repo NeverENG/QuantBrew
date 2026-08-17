@@ -8,8 +8,14 @@ pub struct Config {
     pub data: DataConfig,
     pub engine: EngineConfig,
     pub cost: CostConfig,
-    pub strategy: StrategyConfig,
+    /// `quantbrew run` 需要；`quantbrew walkforward` 不需要（候选参数全部来自
+    /// `[[walkforward.grid]]`），所以是可选的（SPEC-M4-增量.md）。
+    #[serde(default)]
+    pub strategy: Option<StrategyConfig>,
     pub benchmark: StrategyConfig,
+    /// `quantbrew walkforward` 需要；`quantbrew run` 不需要。
+    #[serde(default)]
+    pub walkforward: Option<WalkForwardConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,6 +63,23 @@ pub struct StrategyConfig {
     pub top_k: Option<usize>,
     #[serde(default)]
     pub rebalance_days: Option<usize>,
+}
+
+/// `[walkforward]` 配置段（SPEC-M4-增量.md §1）。`grid` 里每一项复用 [`StrategyConfig`]
+/// 的形状——"每项是一份完整策略参数"，跟 `[strategy]`/`[benchmark]` 用的是同一个类型，
+/// 不为网格单独定义新类型。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WalkForwardConfig {
+    pub train_days: usize,
+    pub test_days: usize,
+    /// "sharpe" | "calmar" | "total_return"：训练窗内选参依据。
+    pub metric: String,
+    pub grid: Vec<StrategyConfig>,
+    /// 指标预热天数（SPEC-M4-增量.md §5）：每个训练/测试窗的切片向前多取这么多根 bar
+    /// 只喂策略/算子、不产生交易，让长 lookback 的候选在窗口"正式开始"时已经有足够
+    /// 历史可以打分。必须 `>= 网格中最大 lookback + 5`（校验见 `validate.rs`，错误信息
+    /// 会给出这个建议值）。
+    pub warmup_days: usize,
 }
 
 pub fn load_config(path: &std::path::Path) -> anyhow::Result<Config> {

@@ -94,6 +94,40 @@ impl MarketData {
             .and_then(|m| m.range(..=date).next_back())
             .map(|(_, bar)| bar)
     }
+
+    /// 按闭区间 `[start, end_inclusive]` 切出一个子集（SPEC-M4-增量.md：walk-forward 每个
+    /// 训练/测试窗独立跑一次回测，需要把全量数据切成窗口子集喂给既有引擎装配路径——
+    /// 引擎本身零改动，这是纯数据层的读切片）。切片只保留该区间内的交易日、各品种在该
+    /// 区间内的 bar、以及该区间内的公司行为事件。
+    ///
+    /// 裁量决定：切片不为窗口起点"借用"区间外的前一条 bar 来算昨收——窗口第一天因此
+    /// 会退化成"无昨收"（等价于 M1 起就有的"数据集第一天"行为，见 qb-engine 的
+    /// `prev_close` 兜底逻辑），不是新引入的边界情况，只是每个窗口都会重新经历一次。
+    pub fn slice_by_date_range(&self, start: NaiveDate, end_inclusive: NaiveDate) -> MarketData {
+        let dates: Vec<NaiveDate> = self
+            .dates
+            .iter()
+            .copied()
+            .filter(|d| *d >= start && *d <= end_inclusive)
+            .collect();
+
+        let mut series: BTreeMap<Symbol, BTreeMap<NaiveDate, Bar>> = BTreeMap::new();
+        for (symbol, per_symbol) in &self.series {
+            let sliced: BTreeMap<NaiveDate, Bar> = per_symbol.range(start..=end_inclusive).map(|(d, b)| (*d, *b)).collect();
+            series.insert(symbol.clone(), sliced);
+        }
+
+        let mut corporate_events: BTreeMap<NaiveDate, Vec<CorporateEvent>> = BTreeMap::new();
+        for (date, evs) in self.corporate_events.range(start..=end_inclusive) {
+            corporate_events.insert(*date, evs.clone());
+        }
+
+        MarketData {
+            dates,
+            series,
+            corporate_events,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -131,5 +165,48 @@ mod tests {
         assert_eq!(md.bars_on(d(2020, 1, 2)).len(), 2);
         assert_eq!(md.prev_close(&Symbol::from("A"), d(2020, 1, 2)), Some(1.0));
         assert_eq!(md.prev_close(&Symbol::from("A"), d(2020, 1, 1)), None);
+    }
+
+    #[test]
+    fn slice_by_date_range_keeps_only_dates_within_range() {
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            Symbol::from("A"),
+            vec![
+                bar(d(2020, 1, 1), 1.0),
+                bar(d(2020, 1, 2), 2.0),
+                bar(d(2020, 1, 3), 3.0),
+                bar(d(2020, 1, 4), 4.0),
+            ],
+        );
+        let md = MarketData::from_series(raw);
+        let sliced = md.slice_by_date_range(d(2020, 1, 2), d(2020, 1, 3));
+
+        assert_eq!(sliced.dates(), &[d(2020, 1, 2), d(2020, 1, 3)]);
+        assert!(sliced.bar_on(&Symbol::from("A"), d(2020, 1, 1)).is_none());
+        assert!(sliced.bar_on(&Symbol::from("A"), d(2020, 1, 2)).is_some());
+        assert!(sliced.bar_on(&Symbol::from("A"), d(2020, 1, 3)).is_some());
+        assert!(sliced.bar_on(&Symbol::from("A"), d(2020, 1, 4)).is_none());
+        // 切片第一天没有"区间外"的昨收可用——这是设计如此，不是 bug。
+        assert_eq!(sliced.prev_close(&Symbol::from("A"), d(2020, 1, 2)), None);
+    }
+
+    #[test]
+    fn slice_by_date_range_keeps_corporate_events_within_range() {
+        let mut raw = BTreeMap::new();
+        raw.insert(Symbol::from("A"), vec![bar(d(2020, 1, 1), 1.0), bar(d(2020, 1, 2), 2.0)]);
+        let events = vec![qb_core::CorporateEvent {
+            symbol: Symbol::from("A"),
+            ex_date: d(2020, 1, 2),
+            cash_per_share: 0.1,
+            share_ratio: 1.0,
+        }];
+        let md = MarketData::from_series(raw).with_corporate_events(events);
+
+        let sliced_out = md.slice_by_date_range(d(2020, 1, 1), d(2020, 1, 1));
+        assert!(sliced_out.corporate_events_on(d(2020, 1, 2)).is_empty());
+
+        let sliced_in = md.slice_by_date_range(d(2020, 1, 1), d(2020, 1, 2));
+        assert_eq!(sliced_in.corporate_events_on(d(2020, 1, 2)).len(), 1);
     }
 }

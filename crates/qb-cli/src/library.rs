@@ -184,7 +184,8 @@ fn render_library_table(records: &[IndexRecord]) -> String {
     out
 }
 
-fn summarize_params(p: &StrategyConfig) -> String {
+/// 供 `walkforward.rs` 复用（同一套"参数摘要"逻辑，网格里每一项也是 `StrategyConfig`）。
+pub(crate) fn summarize_params(p: &StrategyConfig) -> String {
     let opt = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
     let opt_u = |v: Option<usize>| v.map(|v| v.to_string()).unwrap_or_default();
     match p.kind.as_str() {

@@ -717,3 +717,128 @@ fn golden_halt_gap_rejects_orders_and_falls_back_equity_snapshot() {
     assert!((bbb_pos.shares - 1500.0).abs() < EPS);
     assert!((bbb_pos.sellable - 1500.0).abs() < EPS, "停牌不影响 sellable 本身的数值");
 }
+
+/// SPEC-M4-增量.md §5（"指标预热期"）：黄金测试。5 bar，`trade_start_date = d3`
+/// （d1/d2 是预热期，d3/d4/d5 是可交易期）。手算：预热期内的信号被丢弃、
+/// trade_start 当日起可交易、权益曲线起点正确（第一条记录必须恰好等于 initial_cash）。
+///
+/// ============================== 手算过程 ==============================
+///
+/// 参数：initial_cash = 20,000.00；AShareRules::default()；AShareCost::default()
+/// {commission_bps=2.5, min_commission=5.0, stamp_bps=5.0}；slippage_bps=0；单品种
+/// "AAA"；`trade_start_date = d3`。固定信号序列：
+///   d1 收盘 -> Signal{weight=0.5}（预热期内，必须被引擎丢弃，不生成任何订单）
+///   d3 收盘 -> Signal{weight=0.5}（可交易期，正常生成 d4 开盘的 Buy 单）
+/// bar 数据：d1..d5 全部 O=H=L=C=10.00（价格不变，只测预热开关本身，不引入涨跌停/
+/// 手数取整之类的额外变量——那些已经在别的黄金测试里验证过）。
+///
+/// --- Day d1（预热期，is_warmup=true，因为 d1 < d3）---
+/// 策略正常被调用（算子/策略"正常喂"），发出 Signal{weight=0.5}；但引擎在这里直接丢弃
+/// 这个信号——不调用 signals_to_orders，`pending` 保持空。
+/// 不快照：equity_curve 不记录 d1 这一行。
+///
+/// --- Day d2（预热期，is_warmup=true）---
+/// 脚本没有安排信号，`pending` 仍然是空（d1 的信号从未变成挂单）。不快照。
+///
+/// --- Day d3（trade_start_date 当天，is_warmup=false，因为 d3 < d3 不成立）---
+/// 开盘撮合：`pending` 为空（d1/d2 都没有产生真正的挂单），无事发生。
+/// 收盘：equity = cash(20,000.00) + 0 = 20,000.00（预热期从未交易，账户原封未动）。
+/// Signal{weight=0.5}：目标市值=20,000.00×0.5=10,000.00；目标股数(按d3收盘10.00估算)
+///   =10,000.00/10.00=1,000.00；当前持仓0；差额=1,000.00 -> Buy 1,000股，入队 d4 开盘。
+/// 快照（trade_start_date 当天起记录，这是 equity_curve 的第一条）：
+///   equity_curve[0] = (d3, 20,000.00) —— 恰好等于 initial_cash，验证"以初始资金开始
+///   记录"这条要求。
+///
+/// --- Day d4 ---
+/// 开盘撮合 Buy 1,000：prev_close=d3.close=10.00，open=10.00，涨幅0%，1000股整手，Pass。
+///   成交价=10.00，notional=1,000×10.00=10,000.00。
+///   佣金=max(10,000.00×0.00025, 5.00)=max(2.50,5.00)=5.00（走最低佣金）。
+///   cash = 20,000.00 − 10,000.00 − 5.00 = 9,995.00。
+///   position(AAA): shares=1000, avg_cost=10.00, sellable=0（T+1）。
+/// 日终解锁：sellable=1000。
+/// 收盘 equity = cash(9,995.00) + 1000×close(d4=10.00) = 9,995.00 + 10,000.00 = 19,995.00。
+/// 无新信号。equity_curve[1] = (d4, 19,995.00)。
+///
+/// --- Day d5 ---
+/// 无挂单、无信号。equity 不变 = 19,995.00。equity_curve[2] = (d5, 19,995.00)。
+///
+/// 汇总：equity_curve 恰好 3 条（d1/d2 预热期不记录）；holdings_curve 同步 3 条
+/// [(d3,0),(d4,1),(d5,1)]；fills=[Buy 1000股@10.00 fee5.00(d4)]（d1 的信号被丢弃，
+/// 从未产生订单，也就没有对应的 Rejection 记录——不是"被拒"，是"根本没被尝试"）。
+/// ======================================================================
+#[test]
+fn golden_warmup_discards_pre_trade_start_signals_and_snapshots_from_trade_start() {
+    let symbol = Symbol::from("AAA");
+
+    let bars = vec![
+        bar(d(1), 10.00, 10.00, 10.00, 10.00),
+        bar(d(2), 10.00, 10.00, 10.00, 10.00),
+        bar(d(3), 10.00, 10.00, 10.00, 10.00),
+        bar(d(4), 10.00, 10.00, 10.00, 10.00),
+        bar(d(5), 10.00, 10.00, 10.00, 10.00),
+    ];
+    let mut raw = BTreeMap::new();
+    raw.insert(symbol.clone(), bars);
+    let market_data = qb_data::MarketData::from_series(raw);
+
+    let mut strategy = ScriptedStrategy::new(
+        "warmup-script",
+        vec![
+            (
+                d(1),
+                vec![qb_core::Signal {
+                    symbol: symbol.clone(),
+                    target_weight: 0.5,
+                }],
+            ),
+            (
+                d(3),
+                vec![qb_core::Signal {
+                    symbol: symbol.clone(),
+                    target_weight: 0.5,
+                }],
+            ),
+        ],
+    );
+
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    let engine = Engine::new(&market_data, rules, cost, 0.0).with_trade_start_date(d(3));
+    let out = engine.run(&mut strategy, 20_000.00);
+
+    let expected_equity = [(d(3), 20_000.00), (d(4), 19_995.00), (d(5), 19_995.00)];
+    assert_eq!(out.equity_curve.len(), 3, "d1/d2 是预热期，不应该出现在权益曲线里");
+    for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
+        assert_eq!(date, edate);
+        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+    }
+    assert!(
+        (out.equity_curve[0].1 - 20_000.00).abs() < EPS,
+        "权益曲线第一条必须恰好等于 initial_cash"
+    );
+
+    let expected_holdings = [(d(3), 0usize), (d(4), 1), (d(5), 1)];
+    for ((date, n), (edate, en)) in out.holdings_curve.iter().zip(expected_holdings.iter()) {
+        assert_eq!(date, edate);
+        assert_eq!(n, en);
+    }
+
+    assert_eq!(out.fills.len(), 1, "预热期的信号被丢弃，只有 d3 那笔信号真正成交");
+    let fill = &out.fills[0];
+    assert_eq!(fill.date, d(4), "T+1：d3 收盘信号在 d4 开盘成交");
+    assert!((fill.shares - 1000.0).abs() < EPS);
+    assert!((fill.fee - 5.00).abs() < EPS);
+
+    assert!(
+        out.rejections.is_empty(),
+        "预热期的信号是被丢弃、根本没生成订单，不是被拒单，不应该有 Rejection 记录"
+    );
+
+    assert!(
+        (out.final_portfolio.cash - 9_995.00).abs() < EPS,
+        "期末现金应为 20,000.00-10,000.00-5.00=9,995.00，got {}",
+        out.final_portfolio.cash
+    );
+    let pos = out.final_portfolio.positions.get(&symbol).expect("应持有 AAA");
+    assert!((pos.shares - 1000.0).abs() < EPS);
+}

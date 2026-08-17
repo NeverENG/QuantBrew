@@ -39,6 +39,13 @@ pub struct Engine<'a> {
     rules: Box<dyn TradingRules>,
     cost_model: Box<dyn CostModel>,
     slippage_bps: f64,
+    /// SPEC-M4-增量.md §5（"指标预热期"）：可选预热截止日。`None` = 现行为，全部既有
+    /// 测试零回归。`Some(d)` 时，严格早于 `d` 的 bar 仍然正常喂给策略/算子（策略照常
+    /// 被调用、内部状态照常更新），但当天产生的信号在**引擎层**被丢弃——不转换成订单、
+    /// 不生成成交——而不是要求每个策略自己实现"忽略预热期"；这样任何策略都天然享受
+    /// 预热，不需要策略层特判。权益/持仓曲线也只从 `d` 当天开始记录（`d` 当天必然是
+    /// `initial_cash` + 空持仓，因为预热期从未真正交易过）。
+    trade_start_date: Option<NaiveDate>,
 }
 
 impl<'a> Engine<'a> {
@@ -53,13 +60,23 @@ impl<'a> Engine<'a> {
             rules,
             cost_model,
             slippage_bps,
+            trade_start_date: None,
         }
     }
 
-    /// 按日推进的同步循环（SPEC §4，SPEC-M2-增量.md v2 §3 新增第 0 步）：
+    /// 设置预热截止日（SPEC-M4-增量.md §5）。建造者式方法，不改 `new` 的签名，保证
+    /// 不调用这个方法的既有调用点（`quantbrew run`、M1~M3 的全部测试）行为不变。
+    pub fn with_trade_start_date(mut self, date: NaiveDate) -> Self {
+        self.trade_start_date = Some(date);
+        self
+    }
+
+    /// 按日推进的同步循环（SPEC §4，SPEC-M2-增量.md v2 §3 新增第 0 步，
+    /// SPEC-M4-增量.md §5 新增预热期语义）：
     /// 0. 开盘撮合之前处理当日公司行为事件（按开盘前持仓：现金分红入账 + 送转调整股数）；
-    /// 1. 开盘撮合昨日挂单；2. 日终隔夜解锁；3. 收盘问策略要信号、生成 d+1 的挂单；
-    /// 4. 快照权益曲线。
+    /// 1. 开盘撮合昨日挂单；2. 日终隔夜解锁；3. 收盘问策略要信号——若当日仍在预热期
+    ///    （`date < trade_start_date`），信号在这里被丢弃，不生成 d+1 的挂单；
+    /// 4. 快照权益曲线——预热期内的天不快照，曲线从 `trade_start_date` 当天开始。
     pub fn run(&self, strategy: &mut dyn Strategy, initial_cash: f64) -> EngineOutput {
         let mut portfolio = Portfolio::new(initial_cash);
         let mut pending: Vec<Order> = Vec::new();
@@ -70,6 +87,7 @@ impl<'a> Engine<'a> {
         let mut holdings_curve = Vec::new();
 
         for &date in self.data.dates() {
+            let is_warmup = self.trade_start_date.is_some_and(|tsd| date < tsd);
             let today_bars = self.data.bars_on(date);
 
             // --- 0. 公司行为：在开盘撮合之前，按"今日开盘前持仓"（即昨日收盘时的持仓，
@@ -122,7 +140,10 @@ impl<'a> Engine<'a> {
                 pos.sellable = pos.shares;
             }
 
-            // --- 3. 收盘：构造 Ctx，问策略要信号，生成 d+1 的挂单 ---
+            // --- 3. 收盘：构造 Ctx，问策略要信号——策略/算子无论是否在预热期都正常调用
+            //     （SPEC-M4 §5 第 1 条："之前的 bar 正常喂策略/算子"），只是预热期内
+            //     产出的信号在这里被丢弃，不转换成订单——丢在引擎层，策略本身不需要
+            //     知道"预热"这回事。
             let equity = compute_equity(&portfolio, &today_bars, self.data, date);
             let ctx = Ctx {
                 date,
@@ -131,16 +152,25 @@ impl<'a> Engine<'a> {
                 equity,
             };
             let signals = strategy.on_session_close(&ctx);
-            let mut new_orders = signals_to_orders(&signals, &portfolio, &today_bars, equity, date);
-            new_orders.sort_by(|a, b| a.symbol.cmp(&b.symbol));
-            pending = new_orders;
+            if !is_warmup {
+                let mut new_orders = signals_to_orders(&signals, &portfolio, &today_bars, equity, date);
+                new_orders.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+                pending = new_orders;
+            }
+            // is_warmup 时刻意不碰 `pending`：预热期从未进过这个分支，pending 全程为空，
+            // 不需要显式清空。
 
-            // --- 4. 快照 ---
-            equity_curve.push((date, equity));
-            // positions 只保留 shares>0 的持仓（M1 起就有的不变量：卖光即从 map 移除，
-            // 见 process_order 的 Sell 分支），所以这里直接数 map 长度即可，不需要再
-            // 过滤一遍。
-            holdings_curve.push((date, portfolio.positions.len()));
+            // --- 4. 快照：预热期内不记录，曲线从 trade_start_date 当天开始
+            //     （SPEC-M4 §5 第 1 条："权益曲线自 trade_start_date 起以初始资金开始
+            //     记录"——第一条记录必然是 initial_cash + 空持仓，因为预热期从未真正
+            //     交易过，这里不需要特殊赋值，自然成立）。
+            if !is_warmup {
+                equity_curve.push((date, equity));
+                // positions 只保留 shares>0 的持仓（M1 起就有的不变量：卖光即从 map 移除，
+                // 见 process_order 的 Sell 分支），所以这里直接数 map 长度即可，不需要再
+                // 过滤一遍。
+                holdings_curve.push((date, portfolio.positions.len()));
+            }
         }
 
         EngineOutput {

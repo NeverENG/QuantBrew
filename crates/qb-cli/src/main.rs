@@ -1,10 +1,12 @@
-//! qb-cli：`quantbrew` 二进制薄壳（SPEC §7，SPEC-M3-增量.md §3.5 增量：策略库 + 配置校验）。
-//! CLI 无交互、幂等，错误信息清晰可定位。
+//! qb-cli：`quantbrew` 二进制薄壳（SPEC §7，SPEC-M3-增量.md §3.5 策略库+配置校验，
+//! SPEC-M4-增量.md walk-forward 样本外验证）。CLI 无交互、幂等，错误信息清晰可定位。
 
+mod backtest;
 mod config;
 mod library;
 mod schema;
 mod validate;
+mod walkforward;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -14,10 +16,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use qb_core::Symbol;
 use qb_data::CheckMode;
-use qb_engine::{AShareCost, AShareRules, CryptoRules, Engine};
-use qb_report::RunResult;
 
-use config::{Config, StrategyConfig};
 use library::DataSummary;
 
 #[derive(Parser)]
@@ -48,6 +47,13 @@ enum Command {
     Schema,
     /// 读策略库索引，按策略分组输出对比表（SPEC-M3-增量.md §3.5-A）。
     Library { dir: PathBuf },
+    /// walk-forward 样本外验证（SPEC-M4-增量.md）：滚动训练窗选参、测试窗验证，
+    /// 报告过拟合缺口与参数稳定性。
+    Walkforward {
+        config: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -57,6 +63,7 @@ fn main() -> ExitCode {
         Command::Check { csv_path, lenient } => check_cmd(&csv_path, lenient),
         Command::Schema => schema_cmd(),
         Command::Library { dir } => library::library_cmd(&dir),
+        Command::Walkforward { config, out } => walkforward::walkforward_cmd(&config, out.as_deref()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -111,8 +118,14 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library
         anyhow::bail!("行情数据为空（配置 {} 未产出任何交易日）", config_path.display());
     }
 
-    let strategy_result = run_one(&cfg, &market_data, &cfg.strategy, "strategy")?;
-    let benchmark_result = run_one(&cfg, &market_data, &cfg.benchmark, "benchmark")?;
+    // 已经在 validate_config 里确认过 cfg.strategy.is_some()，这里 expect 不是新增的
+    // 失败面，只是把"肯定存在"这件事在类型上表达出来。
+    let strat_cfg = cfg
+        .strategy
+        .as_ref()
+        .expect("validate_config 已确认 [strategy] 存在");
+    let strategy_result = backtest::run_backtest(&cfg, &market_data, strat_cfg, "strategy", None)?;
+    let benchmark_result = backtest::run_backtest(&cfg, &market_data, &cfg.benchmark, "benchmark", None)?;
 
     let report = qb_report::build_report(&strategy_result, &benchmark_result);
     println!("{}", qb_report::render_table(&report));
@@ -135,51 +148,8 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library
             first_date: dates.first().copied(),
             last_date: dates.last().copied(),
         };
-        library::write_to_library(
-            lib_dir,
-            &cfg.strategy,
-            data_summary,
-            report.strategy_metrics.clone(),
-            &report_json,
-        )?;
+        library::write_to_library(lib_dir, strat_cfg, data_summary, report.strategy_metrics.clone(), &report_json)?;
     }
 
     Ok(())
-}
-
-fn run_one(
-    cfg: &Config,
-    market_data: &qb_data::MarketData,
-    strat_cfg: &StrategyConfig,
-    role: &str,
-) -> anyhow::Result<RunResult> {
-    let rules: Box<dyn qb_core::TradingRules> = match cfg.engine.rules.as_str() {
-        "ashare" => Box::new(AShareRules::default()),
-        "crypto" => Box::new(CryptoRules),
-        // 已经在 validate_config 里校验过，这里理论上不可达；保留是防御性的，不依赖
-        // "validate 一定先被调用"这个调用顺序假设。
-        other => anyhow::bail!("未知 rules: `{other}`（仅支持 ashare|crypto）"),
-    };
-    let cost = Box::new(AShareCost {
-        commission_bps: cfg.cost.commission_bps,
-        min_commission: cfg.cost.min_commission,
-        stamp_bps: cfg.cost.stamp_bps,
-    });
-
-    let symbol_count = cfg.data.files.len();
-    let mut strategy = validate::build_strategy(strat_cfg, role, symbol_count)
-        .with_context(|| format!("构造 {role} 策略失败（kind={}）", strat_cfg.kind))?;
-
-    let engine = Engine::new(market_data, rules, cost, cfg.engine.slippage_bps);
-    let out = engine.run(strategy.as_mut(), cfg.engine.initial_cash);
-
-    Ok(RunResult {
-        name: format!("{}({})", role, strategy.name()),
-        equity_curve: out.equity_curve,
-        holdings_curve: out.holdings_curve,
-        fills: out.fills,
-        rejections: out.rejections,
-        corporate_events: out.corporate_events,
-        initial_cash: cfg.engine.initial_cash,
-    })
 }

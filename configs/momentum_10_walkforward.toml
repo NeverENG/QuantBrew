@@ -1,0 +1,101 @@
+# Walk-forward 样本外验证（SPEC-M4-增量.md）：CsMomentum 在 SPEC-M3-增量.md §1 的全部
+# 10 个标的上，跑 lookback ∈ {60,120,250} × top_k ∈ {2,3,5} 的 9 组参数网格，
+# train_days=504、test_days=126。回答的问题：动量溢价是历史真规律，还是"挑参数"挑出来
+# 的历史巧合？运行：
+#   cargo run -p qb-cli -- walkforward configs/momentum_10_walkforward.toml --out wf.json
+#
+# 跟 momentum_10.toml 的关系：数据/成本/规则完全一样，区别是这里没有单一的 [strategy]
+# 块（walkforward 不需要——候选参数全部来自 [[walkforward.grid]]），换成了
+# [walkforward] 配置段。
+
+[data]
+files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[benchmark]
+kind = "equal_weight_hold"
+weight = 1.0
+
+[walkforward]
+train_days = 504
+test_days = 126
+# SPEC-M4-增量.md §5（预热期修订）：网格里最大 lookback=250，下界 = 250+5=255。
+# 直接取建议下界，让预热期尽量短、窗口数尽量多，同时刚好让 lookback=250 组在
+# 训练/测试窗内不再冷启动。
+warmup_days = 255
+metric = "sharpe"
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 60
+top_k = 2
+rebalance_days = 20
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 60
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 60
+top_k = 5
+rebalance_days = 20
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 120
+top_k = 2
+rebalance_days = 20
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 120
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 120
+top_k = 5
+rebalance_days = 20
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 250
+top_k = 2
+rebalance_days = 20
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 250
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 250
+top_k = 5
+rebalance_days = 20
+weight = 0.95
