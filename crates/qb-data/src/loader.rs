@@ -14,10 +14,15 @@ pub enum CheckMode {
     Lenient,
 }
 
-/// 读取单个品种的 CSV 行情文件并执行质检（SPEC §2）。
+/// 读取单个品种的 CSV 行情文件并执行质检（SPEC §2，SPEC-M2-增量.md v2 §1.1 §2）。
 ///
-/// CSV 表头：`date,open,high,low,close,volume,amount`。行号约定：表头是第 1 行，
-/// 第一条数据行是第 2 行（与常见编辑器/`less -N` 的行号一致，便于用户定位报错行）。
+/// CSV 表头（v2）：`date,open,high,low,close,volume,amount,adj_close`。行号约定：
+/// 表头是第 1 行，第一条数据行是第 2 行（与常见编辑器/`less -N` 的行号一致，便于用户
+/// 定位报错行）。注意：v2 不再对 `adj_close` 做"单调不减"检查——v1 草案曾经假设
+/// adj_close 是"原始价 × 单调不减的因子"，但数据侦查证明腾讯复权是仿射口径
+/// `adj = α×raw + β`，对应的 adj_close 序列本身并不保证单调关系，那个检查已随
+/// factor 方案一起作废（见 SPEC-M2-增量.md v2 §0 引言）。公司行为事件改由独立的
+/// `{symbol}_events.csv` 提供，见 [`crate::events`]。
 pub fn load_bars_csv(path: &Path, mode: CheckMode) -> Result<Vec<Bar>, DataError> {
     let mut rdr = csv::ReaderBuilder::new()
         .has_headers(true)
@@ -29,7 +34,7 @@ pub fn load_bars_csv(path: &Path, mode: CheckMode) -> Result<Vec<Bar>, DataError
 
     let mut bars = Vec::new();
     // 上一条"通过质检"的行的日期，用于严格递增判断。裁量决定：lenient 模式跳过坏行时，
-    // 该游标不前移，避免坏行污染后续行的单调性判断（见项目说明第 12 条）。
+    // 该游标不前移，避免坏行污染后续行的判断（见项目说明第 12 条）。
     let mut prev_date: Option<NaiveDate> = None;
 
     for (idx, result) in rdr.records().enumerate() {
@@ -105,6 +110,10 @@ fn parse_row(record: &csv::StringRecord) -> Result<Bar, String> {
     let close = parse_f64(4, "close")?;
     let volume = parse_f64(5, "volume")?;
     let amount = parse_f64(6, "amount")?;
+    // v2 新增列：SPEC-M2-增量.md v2 §1.1 明确表头新增 adj_close，作为必需列（无缺省值
+    // 兜底）——数据侧应始终产出 v2 格式；旧版 7 列 CSV 在这里会因缺字段而报 Parse 错误，
+    // 报错信息清晰指向"缺少字段 adj_close"，不会被静默按 close 处理掉。
+    let adj_close = parse_f64(7, "adj_close")?;
 
     Ok(Bar {
         date,
@@ -114,6 +123,7 @@ fn parse_row(record: &csv::StringRecord) -> Result<Bar, String> {
         close,
         volume,
         amount,
+        adj_close,
     })
 }
 
@@ -126,9 +136,8 @@ fn check_bar(bar: &Bar, prev_date: Option<NaiveDate>) -> Result<(), String> {
             bar.date, pd
         ));
     }
-    // 前复权价必须 > 0。真实数据源（腾讯 qfq 前复权）对高分红股可能产生负价格
-    // （见 docs/PROCESSING.md D5），一串内部自洽的负价（low<=open<=high 全为负）
-    // 能穿透下面的 OHLC 一致性检查，所以价格符号必须单独检查。
+    // 原始价（bfq）必须 > 0。一串内部自洽的负价（low<=open<=high 全为负）能穿透下面的
+    // OHLC 一致性检查，所以价格符号必须单独检查。
     let mut bad_fields = Vec::new();
     if bar.open <= 0.0 {
         bad_fields.push(format!("open={}", bar.open));
@@ -144,7 +153,7 @@ fn check_bar(bar: &Bar, prev_date: Option<NaiveDate>) -> Result<(), String> {
     }
     if !bad_fields.is_empty() {
         return Err(format!(
-            "价格非正（前复权价必须 > 0）：{}",
+            "价格非正（原始价必须 > 0）：{}",
             bad_fields.join(", ")
         ));
     }
@@ -162,6 +171,10 @@ fn check_bar(bar: &Bar, prev_date: Option<NaiveDate>) -> Result<(), String> {
     }
     if bar.volume <= 0.0 {
         return Err(format!("成交量非正：volume={}", bar.volume));
+    }
+    // SPEC-M2-增量.md v2 §2：adj_close > 0。
+    if bar.adj_close <= 0.0 {
+        return Err(format!("adj_close 非正：adj_close={}", bar.adj_close));
     }
     Ok(())
 }
@@ -192,9 +205,9 @@ mod tests {
     fn strict_mode_reports_out_of_order_dates_with_line_number() {
         let path = tmp_path("unordered.csv");
         let mut f = std::fs::File::create(&path).unwrap();
-        writeln!(f, "date,open,high,low,close,volume,amount").unwrap();
-        writeln!(f, "2020-01-02,10,10,10,10,100,1000").unwrap();
-        writeln!(f, "2020-01-01,10,10,10,10,100,1000").unwrap(); // 乱序：line 3
+        writeln!(f, "date,open,high,low,close,volume,amount,adj_close").unwrap();
+        writeln!(f, "2020-01-02,10,10,10,10,100,1000,10").unwrap();
+        writeln!(f, "2020-01-01,10,10,10,10,100,1000,10").unwrap(); // 乱序：line 3
         drop(f);
 
         let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
@@ -208,10 +221,10 @@ mod tests {
     fn strict_mode_reports_ohlc_contradiction_with_line_number() {
         let path = tmp_path("bad_ohlc.csv");
         let mut f = std::fs::File::create(&path).unwrap();
-        writeln!(f, "date,open,high,low,close,volume,amount").unwrap();
-        writeln!(f, "2020-01-01,10,10,10,10,100,1000").unwrap();
+        writeln!(f, "date,open,high,low,close,volume,amount,adj_close").unwrap();
+        writeln!(f, "2020-01-01,10,10,10,10,100,1000,10").unwrap();
         // high(9) < open(10)：line 3
-        writeln!(f, "2020-01-02,10,9,8,9,100,1000").unwrap();
+        writeln!(f, "2020-01-02,10,9,8,9,100,1000,9").unwrap();
         drop(f);
 
         let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
@@ -225,10 +238,10 @@ mod tests {
     fn lenient_mode_skips_bad_rows_without_poisoning_cursor() {
         let path = tmp_path("lenient.csv");
         let mut f = std::fs::File::create(&path).unwrap();
-        writeln!(f, "date,open,high,low,close,volume,amount").unwrap();
-        writeln!(f, "2020-01-01,10,10,10,10,100,1000").unwrap();
-        writeln!(f, "2020-01-02,10,9,8,9,100,1000").unwrap(); // 坏行：OHLC 矛盾，应跳过
-        writeln!(f, "2020-01-03,10,10,10,10,100,1000").unwrap(); // 相对 01-01 仍是递增的
+        writeln!(f, "date,open,high,low,close,volume,amount,adj_close").unwrap();
+        writeln!(f, "2020-01-01,10,10,10,10,100,1000,10").unwrap();
+        writeln!(f, "2020-01-02,10,9,8,9,100,1000,9").unwrap(); // 坏行：OHLC 矛盾，应跳过
+        writeln!(f, "2020-01-03,10,10,10,10,100,1000,10").unwrap(); // 相对 01-01 仍是递增的
         drop(f);
 
         let bars = load_bars_csv(&path, CheckMode::Lenient).unwrap();
@@ -242,10 +255,10 @@ mod tests {
     fn negative_price_is_rejected_with_line_number() {
         let path = tmp_path("negative_price.csv");
         let mut f = std::fs::File::create(&path).unwrap();
-        writeln!(f, "date,open,high,low,close,volume,amount").unwrap();
-        writeln!(f, "2020-01-01,10,10,10,10,100,1000").unwrap();
-        // 前复权价出现负数（高分红股 qfq 复权可能产生，见 docs/PROCESSING.md D5）：line 3
-        writeln!(f, "2020-01-02,-1,-0.5,-2,-1,100,1000").unwrap();
+        writeln!(f, "date,open,high,low,close,volume,amount,adj_close").unwrap();
+        writeln!(f, "2020-01-01,10,10,10,10,100,1000,10").unwrap();
+        // 原始价出现负数：line 3
+        writeln!(f, "2020-01-02,-1,-0.5,-2,-1,100,1000,-1").unwrap();
         drop(f);
 
         let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
@@ -260,12 +273,40 @@ mod tests {
     fn zero_volume_is_rejected() {
         let path = tmp_path("zero_volume.csv");
         let mut f = std::fs::File::create(&path).unwrap();
-        writeln!(f, "date,open,high,low,close,volume,amount").unwrap();
-        writeln!(f, "2020-01-01,10,10,10,10,0,0").unwrap();
+        writeln!(f, "date,open,high,low,close,volume,amount,adj_close").unwrap();
+        writeln!(f, "2020-01-01,10,10,10,10,0,0,10").unwrap();
         drop(f);
 
         let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
         assert!(err.to_string().contains("成交量非正"));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn missing_adj_close_column_is_a_clear_parse_error() {
+        // 旧版 v1 (7 列) CSV：adj_close 缺失应该报清晰的"缺少字段"错误，而不是静默当作 close。
+        let path = tmp_path("v1_no_adj_close.csv");
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(f, "date,open,high,low,close,volume,amount").unwrap();
+        writeln!(f, "2020-01-01,10,10,10,10,100,1000").unwrap();
+        drop(f);
+
+        let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("adj_close"), "错误信息应指出缺少 adj_close 字段，实际: {msg}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn non_positive_adj_close_is_rejected() {
+        let path = tmp_path("bad_adj_close.csv");
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(f, "date,open,high,low,close,volume,amount,adj_close").unwrap();
+        writeln!(f, "2020-01-01,10,10,10,10,100,1000,0.0").unwrap();
+        drop(f);
+
+        let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
+        assert!(err.to_string().contains("adj_close 非正"));
         std::fs::remove_file(&path).ok();
     }
 }

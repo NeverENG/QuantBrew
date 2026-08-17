@@ -74,7 +74,7 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>) -> anyh
         .map(|(sym, path)| (Symbol::from(sym.clone()), path.clone()))
         .collect();
 
-    let market_data = qb_data::load_market_data(&files, CheckMode::Strict).with_context(|| {
+    let market_data = qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref()).with_context(|| {
         let paths: Vec<String> = files.values().map(|p| p.display().to_string()).collect();
         format!(
             "加载行情数据失败（配置 {} 中声明的数据文件: {}）",
@@ -132,6 +132,7 @@ fn run_one(
         equity_curve: out.equity_curve,
         fills: out.fills,
         rejections: out.rejections,
+        corporate_events: out.corporate_events,
         initial_cash: cfg.engine.initial_cash,
     })
 }

@@ -1,11 +1,16 @@
 # SMA 双均线交叉 vs 买入持有基准，标的：沪深300 ETF（510300）。
-# 示例配置，来自 SPEC-M1-调度内核.md §7。运行：
+# 示例配置，来自 SPEC-M1-调度内核.md §7，[data.sanity] 锚点见 SPEC-M2-增量.md v2 §2。运行：
 #   cargo run -p qb-cli -- run configs/sma_510300.toml --out report.json
-# 真实数据由另一任务准备到 data/ashare/510300_daily.csv（格式见 SPEC §2）；
+# 真实数据（v2 schema，含 adj_close 列）由另一任务准备到 data/ashare/510300_daily.csv，
+# 公司行为事件按约定放在同目录 data/ashare/510300_events.csv（可缺省，无事件即无该文件）。
 # 数据文件缺失时会给出清晰的报错（含具体路径），不会 panic。
 
 [data]
 files = { "510300" = "data/ashare/510300_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.21
+last_close_range = [3, 6]
 
 [engine]
 initial_cash = 1_000_000.0

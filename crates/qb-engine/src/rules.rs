@@ -164,6 +164,7 @@ mod tests {
             close,
             volume: 100.0,
             amount: 1000.0,
+            adj_close: close,
         }
     }
 

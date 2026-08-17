@@ -4,7 +4,7 @@
 //! `EngineOutput` 等价数据（这里用 `RunResult`），不重新触碰 qb-data/qb-engine。
 
 use chrono::NaiveDate;
-use qb_core::{Fill, Rejection, Symbol};
+use qb_core::{CorporateEventRecord, Fill, Rejection, Symbol};
 use serde::Serialize;
 
 /// 单次回测（策略或基准）跑完之后，qb-cli 组装出来喂给本 crate 的数据。
@@ -14,6 +14,7 @@ pub struct RunResult {
     pub equity_curve: Vec<(NaiveDate, f64)>,
     pub fills: Vec<Fill>,
     pub rejections: Vec<Rejection>,
+    pub corporate_events: Vec<CorporateEventRecord>,
     pub initial_cash: f64,
 }
 
@@ -197,8 +198,11 @@ pub struct Report {
     pub benchmark_equity_curve: Vec<(NaiveDate, f64)>,
     pub strategy_fills: Vec<Fill>,
     pub strategy_rejections: Vec<Rejection>,
+    /// SPEC-M2-增量.md v2 §3："产生显式记录（报告新增 corporate_events 数组...）"。
+    pub strategy_corporate_events: Vec<CorporateEventRecord>,
     pub benchmark_fills: Vec<Fill>,
     pub benchmark_rejections: Vec<Rejection>,
+    pub benchmark_corporate_events: Vec<CorporateEventRecord>,
 }
 
 pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
@@ -211,8 +215,10 @@ pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
         benchmark_equity_curve: benchmark.equity_curve.clone(),
         strategy_fills: strategy.fills.clone(),
         strategy_rejections: strategy.rejections.clone(),
+        strategy_corporate_events: strategy.corporate_events.clone(),
         benchmark_fills: benchmark.fills.clone(),
         benchmark_rejections: benchmark.rejections.clone(),
+        benchmark_corporate_events: benchmark.corporate_events.clone(),
     }
 }
 
@@ -269,6 +275,13 @@ pub fn render_table(report: &Report) -> String {
             "胜率",
             fmt_opt_pct(report.strategy_metrics.win_rate),
             fmt_opt_pct(report.benchmark_metrics.win_rate),
+        ),
+        (
+            // SPEC-M2 增量：分红/送转现金流在报告里必须可见，不能只藏在 JSON 的 corporate_events
+            // 数组里（裁量决定：终端表格新增这一行，不在契约强制要求之内）。
+            "分红现金合计",
+            fmt_money(report.strategy_corporate_events.iter().map(|d| d.cash).sum()),
+            fmt_money(report.benchmark_corporate_events.iter().map(|d| d.cash).sum()),
         ),
     ];
 
@@ -331,6 +344,7 @@ mod tests {
             equity_curve: vec![(d(1), 100.0), (d(2), 120.0), (d(3), 90.0), (d(4), 108.0)],
             fills: vec![],
             rejections: vec![],
+            corporate_events: vec![],
             initial_cash: 100.0,
         };
         let m = compute_metrics(&result);
@@ -348,6 +362,7 @@ mod tests {
             equity_curve: vec![(d(1), 100.0), (d(2), 100.0), (d(3), 100.0)],
             fills: vec![],
             rejections: vec![],
+            corporate_events: vec![],
             initial_cash: 100.0,
         };
         let m = compute_metrics(&result);
@@ -380,6 +395,7 @@ mod tests {
                 },
             ],
             rejections: vec![],
+            corporate_events: vec![],
             initial_cash: 100.0,
         };
         let m = compute_metrics(&result);

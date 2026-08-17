@@ -36,7 +36,13 @@ impl From<String> for Symbol {
     }
 }
 
-/// 一根日线 bar。价格为前复权价（复权在数据侧完成，内核不再复权，见 SPEC §2）。
+/// 一根日线 bar。SPEC-M2 v2 增量：OHLC 改为**不复权原始价**（腾讯 fqkline 空复权参数，
+/// 真实世界发生的价格），新增 `adj_close`（后复权收盘价，腾讯 hfq 序列直存）承载
+/// "分析用复权价"这条信息，二者语义分离：规则（涨跌停/整手/撮合）用本结构体自身的
+/// open/close 等原始价字段；指标/信号用 `adj_close` 字段本身（不是方法——v1 草案
+/// 曾经是"原始价 × 单一乘法因子"的 `Bar::adj_close()` 方法，但数据侦查证明腾讯复权是
+/// 仿射口径 `adj = α×raw + β`，单一乘法因子表达不了，SPEC-M2 v2 改为直接存储复权价，
+/// 见 docs/PROCESSING.md D5/D6/D8 与 SPEC-M2-增量.md v2）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Bar {
     pub date: NaiveDate,
@@ -46,6 +52,8 @@ pub struct Bar {
     pub close: f64,
     pub volume: f64,
     pub amount: f64,
+    /// 后复权收盘价（腾讯 hfq 直存），仅供指标/信号使用，不参与账务/撮合。
+    pub adj_close: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,13 +132,51 @@ pub struct Signal {
     pub target_weight: f64,
 }
 
+/// 数据层产出的公司行为事件（SPEC-M2 v2：从独立的 `{symbol}_events.csv` 加载，不再从
+/// adj_factor 跳变反推——腾讯复权是仿射口径，单一乘法因子合成法已作废，见 qb-core 顶部
+/// Bar 文档与 SPEC-M2-增量.md v2）。`ex_date` 是除权除息/送转日，引擎在该日开盘撮合之前，
+/// 按当日开盘前持仓处理：现金分红入账 + 送转比例调整股数。纯分红事件 `share_ratio == 1.0`；
+/// 纯送转事件 `cash_per_share == 0.0`；两者可以同时发生。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CorporateEvent {
+    pub symbol: Symbol,
+    pub ex_date: NaiveDate,
+    /// 每股现金分红（元/股，除权前股数口径）。
+    pub cash_per_share: f64,
+    /// 送转/拆分比：除权后股数 = 除权前股数 × share_ratio。纯分红事件为 1.0。
+    pub share_ratio: f64,
+}
+
+/// 引擎实际执行的公司行为处理记录（报告用，见项目说明：SPEC-M2 只定义了 `CorporateEvent`
+/// 这个数据层事件，本结构体是裁量新增的"引擎已处理"回执，比原始事件多了处理前后的
+/// 股数与实际入账现金，供报告 JSON 的 `corporate_events` 数组使用）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CorporateEventRecord {
+    pub symbol: Symbol,
+    pub date: NaiveDate,
+    pub shares_before: f64,
+    pub cash_per_share: f64,
+    /// 实际入账现金 = shares_before × cash_per_share。
+    pub cash: f64,
+    pub share_ratio: f64,
+    /// 送转调整后的股数 = shares_before × share_ratio。
+    pub shares_after: f64,
+}
+
 /// 策略上下文：只读视图。策略拿不到未来数据——引擎只喂到当前 bar，这是架构级防前视保证。
 pub struct Ctx<'a> {
     pub date: NaiveDate,
-    /// 当日各品种 bar（只包含今天有行情的品种）。
+    /// 当日各品种 bar（只包含今天有行情的品种）。原始价，规则/账务用。
     pub bars: &'a BTreeMap<Symbol, Bar>,
     pub portfolio: &'a Portfolio,
     pub equity: f64,
+}
+
+impl<'a> Ctx<'a> {
+    /// 复权收盘价（SPEC-M2 §3）：指标/信号只应该看这个，不应该直接看 `bars[symbol].close`。
+    pub fn adj_close(&self, symbol: &Symbol) -> Option<f64> {
+        self.bars.get(symbol).map(|b| b.adj_close)
+    }
 }
 
 pub trait Strategy {

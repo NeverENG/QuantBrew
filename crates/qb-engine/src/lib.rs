@@ -16,17 +16,18 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use qb_core::{
-    Bar, Ctx, CostModel, Fill, Order, Portfolio, Position, Rejection, Side, Signal, Strategy,
-    TradingRules, Validated, EPS,
+    Bar, CorporateEventRecord, Ctx, CostModel, Fill, Order, Portfolio, Position, Rejection, Side,
+    Signal, Strategy, TradingRules, Validated, EPS,
 };
 use qb_data::MarketData;
 
-/// 引擎的输出：权益曲线、逐笔成交、逐笔拒单、期末账户状态。
+/// 引擎的输出：权益曲线、逐笔成交、逐笔拒单、公司行为处理记录、期末账户状态。
 #[derive(Debug, Clone)]
 pub struct EngineOutput {
     pub equity_curve: Vec<(NaiveDate, f64)>,
     pub fills: Vec<Fill>,
     pub rejections: Vec<Rejection>,
+    pub corporate_events: Vec<CorporateEventRecord>,
     pub final_portfolio: Portfolio,
 }
 
@@ -52,7 +53,8 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// 按日推进的同步循环（SPEC §4）：
+    /// 按日推进的同步循环（SPEC §4，SPEC-M2-增量.md v2 §3 新增第 0 步）：
+    /// 0. 开盘撮合之前处理当日公司行为事件（按开盘前持仓：现金分红入账 + 送转调整股数）；
     /// 1. 开盘撮合昨日挂单；2. 日终隔夜解锁；3. 收盘问策略要信号、生成 d+1 的挂单；
     /// 4. 快照权益曲线。
     pub fn run(&self, strategy: &mut dyn Strategy, initial_cash: f64) -> EngineOutput {
@@ -60,10 +62,49 @@ impl<'a> Engine<'a> {
         let mut pending: Vec<Order> = Vec::new();
         let mut fills = Vec::new();
         let mut rejections = Vec::new();
+        let mut corporate_events = Vec::new();
         let mut equity_curve = Vec::new();
 
         for &date in self.data.dates() {
             let today_bars = self.data.bars_on(date);
+
+            // --- 0. 公司行为：在开盘撮合之前，按"今日开盘前持仓"（即昨日收盘时的持仓，
+            //     此刻还没有被本日任何挂单改动过）处理现金分红 + 送转（SPEC-M2 §3）。
+            //     按品种排序处理，保证确定性；顺序对结果没有影响（互不干扰的现金加法/
+            //     股数缩放），排序只是为了让报告里的 corporate_events 列表顺序也是确定的。
+            let mut today_events = self.data.corporate_events_on(date).to_vec();
+            today_events.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+            for ev in today_events {
+                let Some(pos) = portfolio.positions.get_mut(&ev.symbol) else {
+                    continue; // 没有持仓，现金分红为 0、送转也无股数可调；不产生记录。
+                };
+                let shares_before = pos.shares;
+                if shares_before <= EPS {
+                    continue;
+                }
+                let cash = shares_before * ev.cash_per_share;
+                portfolio.cash += cash;
+
+                let pos = portfolio.positions.get_mut(&ev.symbol).expect("持仓刚刚检查过存在");
+                // 送转：股数按 share_ratio 放大，均价按同比例缩小（成本基础不变：
+                // shares_before*avg_cost_before == shares_after*avg_cost_after），
+                // sellable 同比例缩放——已经"昨日及以前买入、今日可卖"的份额，
+                // 送转前后代表的仍是同一笔已持有权益，缩放后依旧全额可卖。
+                let shares_after = shares_before * ev.share_ratio;
+                pos.avg_cost /= ev.share_ratio;
+                pos.shares = shares_after;
+                pos.sellable *= ev.share_ratio;
+
+                corporate_events.push(CorporateEventRecord {
+                    symbol: ev.symbol,
+                    date,
+                    shares_before,
+                    cash_per_share: ev.cash_per_share,
+                    cash,
+                    share_ratio: ev.share_ratio,
+                    shares_after,
+                });
+            }
 
             // --- 1. 开盘撮合：处理昨日信号生成的挂单队列（按品种排序，保证确定性） ---
             let mut orders = std::mem::take(&mut pending);
@@ -98,6 +139,7 @@ impl<'a> Engine<'a> {
             equity_curve,
             fills,
             rejections,
+            corporate_events,
             final_portfolio: portfolio,
         }
     }
@@ -264,9 +306,11 @@ fn fill_price(open: f64, side: Side, slippage_bps: f64) -> f64 {
     }
 }
 
-/// equity = cash + Σ(shares × 当日收盘)。若某持仓当日无 bar（数据缺口），退化用该品种
-/// 最近一次已知收盘价填充，避免权益出现无意义跳变（裁量决定，见项目说明第 6 条；
-/// M1 的真实/合成测试数据都无缺口，不会触发这个分支）。
+/// equity = cash + Σ(shares × 当日**原始**收盘价)（SPEC-M2 §3：分红已经在步骤 0 显式
+/// 计入 cash，不需要也不应该再用复权价"隐含"分红——公式形式与 M1 完全一样，只是
+/// Bar.close 的语义从"前复权价"变成了"原始价"）。若某持仓当日无 bar（数据缺口），
+/// 退化用该品种最近一次已知收盘价填充，避免权益出现无意义跳变（裁量决定，见项目
+/// 说明第 6 条；M1/M2 的真实与合成测试数据都无缺口，不会触发这个分支）。
 fn compute_equity(
     portfolio: &Portfolio,
     today_bars: &BTreeMap<qb_core::Symbol, Bar>,

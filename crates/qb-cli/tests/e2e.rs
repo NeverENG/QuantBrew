@@ -24,7 +24,7 @@ fn run_pipeline() -> String {
     let symbol = Symbol::from("SYN");
     let mut files = BTreeMap::new();
     files.insert(symbol.clone(), csv_path.clone());
-    let market_data = load_market_data(&files, CheckMode::Strict).unwrap();
+    let market_data = load_market_data(&files, CheckMode::Strict, None).unwrap();
 
     let initial_cash = 100_000.0;
 
@@ -38,6 +38,7 @@ fn run_pipeline() -> String {
         equity_curve: strat_out.equity_curve,
         fills: strat_out.fills,
         rejections: strat_out.rejections,
+        corporate_events: strat_out.corporate_events,
         initial_cash,
     };
 
@@ -51,6 +52,7 @@ fn run_pipeline() -> String {
         equity_curve: bench_out.equity_curve,
         fills: bench_out.fills,
         rejections: bench_out.rejections,
+        corporate_events: bench_out.corporate_events,
         initial_cash,
     };
 

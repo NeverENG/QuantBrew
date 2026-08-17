@@ -76,7 +76,7 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
-use qb_core::{Bar, Side, Symbol};
+use qb_core::{Bar, CorporateEvent, Side, Symbol};
 use qb_engine::{AShareCost, AShareRules, Engine};
 use qb_testkit::ScriptedStrategy;
 
@@ -84,6 +84,10 @@ fn d(day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(2024, 1, day).unwrap()
 }
 
+/// SPEC-M2-增量.md v2：Bar 新增 adj_close 字段（复权收盘价直存）。这个既有黄金测试
+/// 场景全程不涉及公司行为，adj_close 就设成等于 close（两者语义上确实相等——没有
+/// 公司行为时复权价就是原始价），因此原有手算数字**完全不用重新推导**：现金/持仓/
+/// 费用计算只依赖 open/high/low/close/volume/amount，这些一个没变。
 fn bar(date: NaiveDate, open: f64, high: f64, low: f64, close: f64) -> Bar {
     Bar {
         date,
@@ -93,6 +97,7 @@ fn bar(date: NaiveDate, open: f64, high: f64, low: f64, close: f64) -> Bar {
         close,
         volume: 100_000.0,
         amount: 1_000_000.0,
+        adj_close: close,
     }
 }
 
@@ -228,4 +233,285 @@ fn full_weight_buy_shrinks_to_fit_cash_instead_of_rejecting() {
     assert!((fill.shares - 1900.0).abs() < EPS, "应缩量到 1900 股，got {}", fill.shares);
     let notional = fill.shares * fill.price;
     assert!(notional + fill.fee <= 20_000.00 + EPS, "缩量后总成本不应超过现金");
+}
+
+/// SPEC-M2-增量.md v2 §5 第 1 条 a)：黄金测试新增"现金分红"场景。手算含"除息日现金
+/// 入账 + 原始价撮合"的 4 bar 样例。
+///
+/// ============================== 手算过程 ==============================
+///
+/// 参数：initial_cash = 10,000.00；AShareRules::default()；AShareCost::default()
+/// {commission_bps=2.5, min_commission=5.0, stamp_bps=5.0}；slippage_bps=0。单品种 "DDD"。
+/// 固定信号序列：d1 收盘 -> Signal{weight=0.5}；d3 收盘 -> Signal{weight=0.0}。
+/// 公司行为事件（v2：从独立事件文件加载，这里直接手工构造，不再从任何价格因子反推）：
+///   CorporateEvent{symbol:DDD, ex_date:d3, cash_per_share:0.48, share_ratio:1.0}
+///   （share_ratio=1.0 表示纯分红，不涉及送转）。
+///
+/// bar 数据（原始价）：
+///   d1: O=H=L=C=10.00
+///   d2: O=H=L=C=10.00   （买单 T+1 成交日）
+///   d3: O=H=L=C=9.60    （除息日，ex_date；原始价的除息缺口不影响任何计算——
+///                          现金分红金额是独立输入 0.48，不需要从价格反推）
+///   d4: O=H=L=C=9.60    （卖单 T+1 成交日）
+///
+/// --- Day d1 ---
+/// 无挂单、无持仓、无事件。equity = cash(10,000.00) = 10,000.00。
+/// Signal{weight=0.5}：目标市值=10,000.00×0.5=5,000.00；目标股数(按 d1 收盘10.00估算)
+///   =5,000.00/10.00=500.00；差额=500.00 -> Buy 500 股，入队 d2 开盘处理。
+/// equity_curve[d1] = 10,000.00。
+///
+/// --- Day d2 ---
+/// 无事件（d2 不是 ex_date）。开盘撮合 Buy 500：prev_close=d1.close=10.00，
+///   today_bar.open=10.00，涨幅 0%，不触发涨跌停；500 股已整手，Pass。
+///   成交价=10.00，notional=500×10.00=5,000.00。
+///   佣金=max(5,000.00×0.00025, 5.00)=max(1.25, 5.00)=5.00（买入不收印花税）。
+///   cash = 10,000.00 − 5,000.00 − 5.00 = 4,995.00。
+///   position(DDD): shares=500, avg_cost=10.00, sellable=0（T+1，今日买入今日不可卖）。
+/// 日终解锁：sellable = shares = 500。
+/// 收盘 equity = cash(4,995.00) + 500×close(d2=10.00) = 4,995.00 + 5,000.00 = 9,995.00。
+/// 无信号（脚本在 d2 未安排信号）。
+/// equity_curve[d2] = 9,995.00。
+///
+/// --- Day d3（除息日）---
+/// 步骤 0（公司行为，在开盘撮合之前）：DDD 在 d3 有事件，cash_per_share=0.48,
+///   share_ratio=1.0。开盘前持仓 = 500 股（d2 收盘时的持仓，本日任何挂单尚未处理）。
+///   cash += 500×0.48 = 240.00。cash = 4,995.00 + 240.00 = 5,235.00。
+///   share_ratio=1.0 -> shares/avg_cost/sellable 都不变（500/10.00/500）。
+/// 步骤 1（开盘撮合）：无挂单（d2 未生成订单）。
+/// 日终解锁：sellable = shares = 500（不变）。
+/// 收盘 equity = cash(5,235.00) + 500×close(d3=9.60) = 5,235.00 + 4,800.00 = 10,035.00。
+/// Signal{weight=0.0}：目标股数=0；差额=0−500=−500 -> Sell 500股（清仓），入队 d4 开盘。
+/// equity_curve[d3] = 10,035.00。
+///
+/// --- Day d4 ---
+/// 无事件。开盘撮合 Sell 500：prev_close=d3.close=9.60，today_bar.open=9.60，跌幅 0%，
+///   不触发跌停；sellable(500)>=500 且等于全部持仓 -> 清仓，Pass。
+///   成交价=9.60，notional=500×9.60=4,800.00。
+///   佣金=max(4,800.00×0.00025, 5.00)=max(1.20, 5.00)=5.00。
+///   印花税(仅卖出)=4,800.00×0.0005=2.40。fee=5.00+2.40=7.40。
+///   cash += 4,800.00 − 7.40 = 4,792.60。cash = 5,235.00 + 4,792.60 = 10,027.60。
+///   position(DDD) 清空，从 map 移除。
+/// 日终解锁：无持仓。收盘 equity = cash(10,027.60) + 0 = 10,027.60。无信号。
+/// equity_curve[d4] = 10,027.60。
+///
+/// 汇总：fills=[Buy 500股@10.00 fee5.00(d2), Sell 500股@9.60 fee7.40(d4)]；
+/// corporate_events=[DDD date=d3 shares_before=500 cash_per_share=0.48 cash=240.00
+///   share_ratio=1.0 shares_after=500]；
+/// 期末 cash=10,027.60，无持仓；总收益率=(10,027.60−10,000.00)/10,000.00=0.276%。
+///
+/// 现金流独立核对（不依赖上面逐日推演，从三笔现金流直接相加验证同一个期末现金）：
+///
+/// - 起始 10,000.00
+/// - 买入 notional 5,000.00、买入佣金 5.00（d2，减项）
+/// - 分红 240.00（d3，加项）
+/// - 卖出 notional 4,800.00、卖出费用 7.40（d4，卖出净得 4,792.60，加项）
+///
+/// 合计：10,000.00 − 5,005.00 + 240.00 + 4,792.60 = 10,027.60，与逐日推演一致。
+/// ======================================================================
+#[test]
+fn golden_cash_dividend_credited_before_open_auction() {
+    let symbol = Symbol::from("DDD");
+
+    let bars = vec![
+        bar(d(1), 10.00, 10.00, 10.00, 10.00),
+        bar(d(2), 10.00, 10.00, 10.00, 10.00),
+        bar(d(3), 9.60, 9.60, 9.60, 9.60),
+        bar(d(4), 9.60, 9.60, 9.60, 9.60),
+    ];
+    let mut raw = BTreeMap::new();
+    raw.insert(symbol.clone(), bars);
+    let events = vec![CorporateEvent {
+        symbol: symbol.clone(),
+        ex_date: d(3),
+        cash_per_share: 0.48,
+        share_ratio: 1.0,
+    }];
+    let market_data = qb_data::MarketData::from_series(raw).with_corporate_events(events);
+
+    let mut strategy = ScriptedStrategy::new(
+        "dividend-script",
+        vec![
+            (
+                d(1),
+                vec![qb_core::Signal {
+                    symbol: symbol.clone(),
+                    target_weight: 0.5,
+                }],
+            ),
+            (
+                d(3),
+                vec![qb_core::Signal {
+                    symbol: symbol.clone(),
+                    target_weight: 0.0,
+                }],
+            ),
+        ],
+    );
+
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    let engine = Engine::new(&market_data, rules, cost, 0.0);
+    let out = engine.run(&mut strategy, 10_000.00);
+
+    let expected_equity = [
+        (d(1), 10_000.00),
+        (d(2), 9_995.00),
+        (d(3), 10_035.00),
+        (d(4), 10_027.60),
+    ];
+    assert_eq!(out.equity_curve.len(), expected_equity.len());
+    for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
+        assert_eq!(date, edate);
+        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+    }
+
+    assert_eq!(
+        out.corporate_events.len(),
+        1,
+        "应恰好一笔公司行为处理记录: {:?}",
+        out.corporate_events
+    );
+    let ev = &out.corporate_events[0];
+    assert_eq!(ev.symbol, symbol);
+    assert_eq!(ev.date, d(3), "应在除息日当天、开盘撮合之前处理");
+    assert!((ev.shares_before - 500.0).abs() < EPS, "应按开盘前持仓 500 股计算");
+    assert!((ev.cash_per_share - 0.48).abs() < EPS);
+    assert!((ev.cash - 240.00).abs() < EPS);
+    assert!((ev.share_ratio - 1.0).abs() < EPS);
+    assert!((ev.shares_after - 500.0).abs() < EPS, "纯分红不改变股数");
+
+    assert_eq!(out.fills.len(), 2);
+    let buy = &out.fills[0];
+    assert_eq!(buy.date, d(2));
+    assert_eq!(buy.side, Side::Buy);
+    assert!((buy.shares - 500.0).abs() < EPS);
+    assert!((buy.fee - 5.00).abs() < EPS);
+
+    let sell = &out.fills[1];
+    assert_eq!(sell.date, d(4));
+    assert_eq!(sell.side, Side::Sell);
+    assert!((sell.price - 9.60).abs() < EPS);
+    assert!((sell.fee - 7.40).abs() < EPS, "佣金5.00+印花税2.40=7.40，got {}", sell.fee);
+
+    assert!(out.final_portfolio.positions.is_empty());
+    assert!(
+        (out.final_portfolio.cash - 10_027.60).abs() < EPS,
+        "期末现金应为 10,027.60，got {}",
+        out.final_portfolio.cash
+    );
+}
+
+/// SPEC-M2-增量.md v2 §5 第 1 条 b)：黄金测试新增"送转"场景。手算股数与均价的调整
+/// （share_ratio=1.5）。刻意在送转当日结束场景（不再安排后续卖出信号），这样可以
+/// 直接从 `final_portfolio` 读出送转后的持仓字段做断言，不需要额外的报告通道。
+///
+/// ============================== 手算过程 ==============================
+///
+/// 参数：initial_cash = 10,000.00；AShareRules::default()；AShareCost::default()；
+/// slippage_bps=0。单品种 "EEE"。固定信号序列：仅 d1 收盘 -> Signal{weight=0.5}。
+/// 公司行为事件：CorporateEvent{symbol:EEE, ex_date:d3, cash_per_share:0.0, share_ratio:1.5}
+/// （纯送转：每 10 股送转后变 15 股，不涉及现金）。
+///
+/// bar 数据（原始价）：
+///   d1: O=H=L=C=10.00
+///   d2: O=H=L=C=10.00   （买单 T+1 成交日）
+///   d3: O=H=L=C=8.00    （送转日；价格数值与 1.5 的比例没有强制的数学关系——
+///                          送转对价格的影响是市场行为，不是本测试要验证的对象，
+///                          这里只是取一个"看起来像送转后价格"的干净数字）
+///
+/// --- Day d1 ---
+/// 无挂单、无持仓、无事件。equity = cash(10,000.00) = 10,000.00。
+/// Signal{weight=0.5}：目标市值=5,000.00；目标股数(按d1收盘10.00估算)=500.00；
+///   差额=500.00 -> Buy 500 股，入队 d2 开盘处理。
+/// equity_curve[d1] = 10,000.00。
+///
+/// --- Day d2 ---
+/// 无事件。开盘撮合 Buy 500：prev_close=10.00，open=10.00，涨幅0%，500股整手，Pass。
+///   成交价=10.00，notional=5,000.00，佣金=max(1.25,5.00)=5.00。
+///   cash = 10,000.00 − 5,000.00 − 5.00 = 4,995.00。
+///   position(EEE): shares=500, avg_cost=10.00, sellable=0。
+/// 日终解锁：sellable=500。
+/// 收盘 equity = 4,995.00 + 500×10.00 = 9,995.00。无信号。
+/// equity_curve[d2] = 9,995.00。
+///
+/// --- Day d3（送转日）---
+/// 步骤 0（公司行为，在开盘撮合之前）：EEE 在 d3 有事件，cash_per_share=0.0,
+///   share_ratio=1.5。开盘前持仓 shares_before = 500（d2 收盘时的持仓）。
+///   cash += 500×0.0 = 0（不变，仍为 4,995.00）。
+///   shares_after = 500×1.5 = 750。
+///   avg_cost_after = avg_cost_before / share_ratio = 10.00 / 1.5 = 6.666666666666667
+///     （成本基础不变的验证：shares_before×avg_cost_before = 500×10.00 = 5,000.00；
+///      shares_after×avg_cost_after = 750×6.666666666666667 = 5,000.00 ✓）。
+///   sellable_after = sellable_before(500，来自 d2 日终解锁) × 1.5 = 750
+///     （送转前已经可卖的仓位，送转后依旧是同一笔持仓，理应全额可卖）。
+/// 步骤 1（开盘撮合）：无挂单。
+/// 日终解锁：sellable = shares = 750（不变，已经是 750）。
+/// 收盘 equity = cash(4,995.00) + 750×close(d3=8.00) = 4,995.00 + 6,000.00 = 10,995.00。
+/// 无信号（脚本未在 d3 安排信号，场景到此结束）。
+/// equity_curve[d3] = 10,995.00。
+///
+/// 汇总：fills=[Buy 500股@10.00 fee5.00(d2)]；corporate_events=[EEE date=d3
+///   shares_before=500 cash_per_share=0.0 cash=0.0 share_ratio=1.5 shares_after=750]；
+/// 期末持仓：shares=750, avg_cost=6.666666666666667, sellable=750；cash=4,995.00。
+/// ======================================================================
+#[test]
+fn golden_share_split_adjusts_shares_and_avg_cost() {
+    let symbol = Symbol::from("EEE");
+
+    let bars = vec![
+        bar(d(1), 10.00, 10.00, 10.00, 10.00),
+        bar(d(2), 10.00, 10.00, 10.00, 10.00),
+        bar(d(3), 8.00, 8.00, 8.00, 8.00),
+    ];
+    let mut raw = BTreeMap::new();
+    raw.insert(symbol.clone(), bars);
+    let events = vec![CorporateEvent {
+        symbol: symbol.clone(),
+        ex_date: d(3),
+        cash_per_share: 0.0,
+        share_ratio: 1.5,
+    }];
+    let market_data = qb_data::MarketData::from_series(raw).with_corporate_events(events);
+
+    let mut strategy = ScriptedStrategy::single("split-script", d(1), symbol.clone(), 0.5);
+
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    let engine = Engine::new(&market_data, rules, cost, 0.0);
+    let out = engine.run(&mut strategy, 10_000.00);
+
+    let expected_equity = [(d(1), 10_000.00), (d(2), 9_995.00), (d(3), 10_995.00)];
+    assert_eq!(out.equity_curve.len(), expected_equity.len());
+    for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
+        assert_eq!(date, edate);
+        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+    }
+
+    assert_eq!(out.corporate_events.len(), 1, "应恰好一笔送转处理记录: {:?}", out.corporate_events);
+    let ev = &out.corporate_events[0];
+    assert_eq!(ev.date, d(3));
+    assert!((ev.shares_before - 500.0).abs() < EPS);
+    assert!((ev.cash - 0.0).abs() < EPS, "纯送转不涉及现金");
+    assert!((ev.share_ratio - 1.5).abs() < EPS);
+    assert!((ev.shares_after - 750.0).abs() < EPS);
+
+    let pos = out
+        .final_portfolio
+        .positions
+        .get(&symbol)
+        .expect("送转后仍持有 EEE");
+    assert!((pos.shares - 750.0).abs() < EPS, "股数应放大到 750");
+    let expected_avg_cost = 10.00_f64 / 1.5;
+    assert!(
+        (pos.avg_cost - expected_avg_cost).abs() < EPS,
+        "均价应缩小到 10.00/1.5={expected_avg_cost}，got {}",
+        pos.avg_cost
+    );
+    assert!(
+        (pos.shares * pos.avg_cost - 500.0 * 10.00).abs() < 1e-6,
+        "成本基础应守恒：750*avg_cost 应等于 500*10.00"
+    );
+    assert!((pos.sellable - 750.0).abs() < EPS, "sellable 应同比例缩放到 750（全额可卖）");
+
+    assert!((out.final_portfolio.cash - 4_995.00).abs() < EPS);
 }

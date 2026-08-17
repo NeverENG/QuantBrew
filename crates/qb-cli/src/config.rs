@@ -16,6 +16,9 @@ pub struct Config {
 pub struct DataConfig {
     /// symbol -> csv 路径。
     pub files: BTreeMap<String, PathBuf>,
+    /// SPEC-M2 §2 锚点质检，`[data.sanity]`，可选（不写则跳过锚点质检）。
+    #[serde(default)]
+    pub sanity: Option<qb_data::SanityConfig>,
 }
 
 #[derive(Debug, Deserialize)]

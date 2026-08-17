@@ -1,15 +1,18 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
-use qb_core::{Bar, Symbol};
+use qb_core::{Bar, CorporateEvent, Symbol};
 
-/// 多品种归并后的行情视图：既提供全局交易日轴，也保留按品种索引的序列以便查询"昨收"。
+/// 多品种归并后的行情视图：既提供全局交易日轴，也保留按品种索引的序列以便查询"昨收"，
+/// SPEC-M2-增量.md v2 新增按日期索引的公司行为事件表。
 #[derive(Debug, Clone, Default)]
 pub struct MarketData {
     /// 全局交易日轴：所有品种出现过的日期的并集，升序排列。
     dates: Vec<NaiveDate>,
     /// 按品种索引：`symbol -> (date -> bar)`，用 BTreeMap 保证确定性遍历序。
     series: BTreeMap<Symbol, BTreeMap<NaiveDate, Bar>>,
+    /// 按除权除息/送转日索引的公司行为事件（SPEC-M2 §3：引擎在开盘撮合之前按 ex_date 消费）。
+    corporate_events: BTreeMap<NaiveDate, Vec<CorporateEvent>>,
 }
 
 impl MarketData {
@@ -25,7 +28,25 @@ impl MarketData {
             series.insert(symbol, per_symbol);
         }
         let dates: Vec<NaiveDate> = date_set.into_keys().collect();
-        MarketData { dates, series }
+        MarketData {
+            dates,
+            series,
+            corporate_events: BTreeMap::new(),
+        }
+    }
+
+    /// 附加公司行为事件（按 `ex_date` 建索引）。裁量决定：不并入 `from_series` 的签名，
+    /// 保持 M1 时期已有调用点（黄金测试等，不涉及公司行为）不必改动。
+    pub fn with_corporate_events(mut self, events: Vec<CorporateEvent>) -> Self {
+        for ev in events {
+            self.corporate_events.entry(ev.ex_date).or_default().push(ev);
+        }
+        self
+    }
+
+    /// 某日待处理的公司行为事件（只读视图，引擎在开盘撮合之前消费）。
+    pub fn corporate_events_on(&self, date: NaiveDate) -> &[CorporateEvent] {
+        self.corporate_events.get(&date).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
     /// 全局交易日轴（升序）。
@@ -92,6 +113,7 @@ mod tests {
             close,
             volume: 100.0,
             amount: 1000.0,
+            adj_close: close,
         }
     }
 

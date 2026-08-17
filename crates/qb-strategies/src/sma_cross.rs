@@ -13,8 +13,9 @@ struct SymbolState {
     above: bool,
 }
 
-/// 双均线交叉：收盘价 SMA（增量实现），快线上穿慢线 -> target_weight=weight；
-/// 快线不在慢线上方 -> target_weight=0.0。仅在状态翻转时发信号（SPEC §5）。
+/// 双均线交叉：**复权**收盘价 SMA（增量实现，SPEC-M2 §4：喂 `ctx.adj_close()` 而不是
+/// 原始收盘价，消除除权除息造成的价格跳空产生的假交叉信号），快线上穿慢线 ->
+/// target_weight=weight；快线不在慢线上方 -> target_weight=0.0。仅在状态翻转时发信号。
 pub struct SmaCross {
     fast_window: usize,
     slow_window: usize,
@@ -37,14 +38,16 @@ impl SmaCross {
 impl Strategy for SmaCross {
     fn on_session_close(&mut self, ctx: &Ctx) -> Vec<Signal> {
         let mut signals = Vec::new();
-        for (symbol, bar) in ctx.bars {
+        for symbol in ctx.bars.keys() {
+            // ctx.bars 里存在这个 symbol，adj_close 必然是 Some；用 unwrap_or 只是防御性写法。
+            let adj_close = ctx.adj_close(symbol).unwrap_or(0.0);
             let st = self.state.entry(symbol.clone()).or_insert_with(|| SymbolState {
                 fast: RingSma::new(self.fast_window),
                 slow: RingSma::new(self.slow_window),
                 above: false,
             });
-            let fast_val = st.fast.push(bar.close);
-            let slow_val = st.slow.push(bar.close);
+            let fast_val = st.fast.push(adj_close);
+            let slow_val = st.slow.push(adj_close);
             let (Some(f), Some(s)) = (fast_val, slow_val) else {
                 continue;
             };
@@ -72,6 +75,10 @@ mod tests {
     use qb_core::{Bar, Portfolio};
 
     fn bar(date: NaiveDate, close: f64) -> Bar {
+        bar_adj(date, close, close)
+    }
+
+    fn bar_adj(date: NaiveDate, close: f64, adj_close: f64) -> Bar {
         Bar {
             date,
             open: close,
@@ -80,6 +87,7 @@ mod tests {
             close,
             volume: 100.0,
             amount: 1000.0,
+            adj_close,
         }
     }
 
@@ -108,5 +116,54 @@ mod tests {
             assert!(sigs.len() <= 1);
         }
         assert!(total_signals >= 1, "整个序列里至少应该翻转过一次");
+    }
+
+    /// SPEC-M2-增量.md v2 §4：SmaCross 必须喂 `ctx.adj_close()`（v2 是直存字段，不再是
+    /// 原始价乘因子），不是原始收盘价。构造一组"原始价下跌但复权价上涨"的数据
+    /// （除权除息典型形态）：若代码曾经手滑喂了原始价，这个用例会因为方向完全相反而
+    /// 失败——比"看代码里写的是 adj_close"更硬的证据。
+    ///
+    /// fast=1（窗口填满即等于最新值），slow=2。
+    /// d1: raw=10.0, adj_close=10.0（无公司行为时两者相等）。slow 尚未填满(需要2点)，无信号。
+    /// d2: raw=8.0,  adj_close=10.4（构造一次分红/送转造成的复权价与原始价背离）。
+    ///   fast(d2) = adj_close(d2) = 10.4。
+    ///   slow(d2) = mean(adj_close(d1), adj_close(d2)) = mean(10.0, 10.4) = 10.2。
+    ///   fast(10.4) > slow(10.2) -> now_above=true，与初始 above=false 不同 -> 应该发出
+    ///   target_weight=weight 的信号（建仓）。
+    ///   如果错误地喂了原始价：fast(raw d2)=8.0，slow(raw)=mean(10.0,8.0)=9.0，
+    ///   8.0 < 9.0 -> now_above=false，不会翻转，不会发信号——两种实现在这组数据上
+    ///   产生完全相反的可观察结果，足以证明代码确实在用复权价。
+    #[test]
+    fn uses_adj_close_not_raw_close() {
+        let symbol = Symbol::from("AAA");
+        let portfolio = Portfolio::new(1000.0);
+        let mut strat = SmaCross::new(1, 2, 0.5);
+
+        let d1 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let d2 = d1 + chrono::Days::new(1);
+
+        let mut bars1 = BTreeMap::new();
+        bars1.insert(symbol.clone(), bar_adj(d1, 10.0, 10.0));
+        let ctx1 = Ctx {
+            date: d1,
+            bars: &bars1,
+            portfolio: &portfolio,
+            equity: 1000.0,
+        };
+        let sigs1 = strat.on_session_close(&ctx1);
+        assert!(sigs1.is_empty(), "slow 窗口未填满，不应发信号");
+
+        let mut bars2 = BTreeMap::new();
+        bars2.insert(symbol.clone(), bar_adj(d2, 8.0, 10.4));
+        let ctx2 = Ctx {
+            date: d2,
+            bars: &bars2,
+            portfolio: &portfolio,
+            equity: 1000.0,
+        };
+        let sigs2 = strat.on_session_close(&ctx2);
+        assert_eq!(sigs2.len(), 1, "复权价应触发一次上穿信号");
+        assert_eq!(sigs2[0].symbol, symbol);
+        assert!((sigs2[0].target_weight - 0.5).abs() < 1e-9);
     }
 }

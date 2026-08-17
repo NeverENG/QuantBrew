@@ -1,5 +1,8 @@
 use std::path::PathBuf;
 
+use chrono::NaiveDate;
+use qb_core::Symbol;
+
 /// 数据层错误。行号约定：CSV 表头为第 1 行，第一条数据行为第 2 行（裁量决定，见项目说明）。
 #[derive(Debug, thiserror::Error)]
 pub enum DataError {
@@ -25,4 +28,17 @@ pub enum DataError {
         line: usize,
         message: String,
     },
+
+    /// SPEC-M2 §2：分红合成时检测到疑似拆分/份额折算（cash_per_share 为负或超过昨收
+    /// 30%），M2 明确不支持自动处理，必须显式拒绝而不是静默按分红公式算错。
+    #[error("{symbol} 于 {ex_date} 分红合成失败（疑似拆分/份额折算，M2 不支持）: {message}")]
+    Dividend {
+        symbol: Symbol,
+        ex_date: NaiveDate,
+        message: String,
+    },
+
+    /// SPEC-M2 §2 锚点质检（D1 内核化）：`max_daily_move` / `last_close_range` 违反。
+    #[error("{symbol} 锚点质检失败: {message}")]
+    Sanity { symbol: Symbol, message: String },
 }

@@ -88,6 +88,10 @@ pub fn random_walk_bars(n: usize, seed: u64, start_date: NaiveDate, start_price:
             close,
             volume,
             amount,
+            // SPEC-M2 v2 schema：adj_close 直存复权收盘价。这个通用随机游走生成器不模拟
+            // 公司行为（adj_close 恒等于 close），需要分红/送转场景的测试自行构造
+            // Bar/CorporateEvent（见 qb-engine 的黄金测试与 qb-data 的事件加载单测）。
+            adj_close: close,
         });
         price = close;
         if i + 1 < n {
@@ -97,10 +101,13 @@ pub fn random_walk_bars(n: usize, seed: u64, start_date: NaiveDate, start_price:
     bars
 }
 
-/// 把 bar 序列写成 qb-data 契约的 CSV 文件（表头 `date,open,high,low,close,volume,amount`）。
+/// 把 bar 序列写成 qb-data v2 契约的 CSV 文件
+/// （表头 `date,open,high,low,close,volume,amount,adj_close`，SPEC-M2-增量.md v2 §1.1）。
 pub fn write_bars_csv(path: &Path, bars: &[Bar]) -> std::io::Result<()> {
     let mut wtr = csv::Writer::from_path(path)?;
-    wtr.write_record(["date", "open", "high", "low", "close", "volume", "amount"])?;
+    wtr.write_record([
+        "date", "open", "high", "low", "close", "volume", "amount", "adj_close",
+    ])?;
     for b in bars {
         wtr.write_record([
             b.date.format("%Y-%m-%d").to_string(),
@@ -110,6 +117,24 @@ pub fn write_bars_csv(path: &Path, bars: &[Bar]) -> std::io::Result<()> {
             format!("{}", b.close),
             format!("{}", b.volume),
             format!("{}", b.amount),
+            format!("{}", b.adj_close),
+        ])?;
+    }
+    wtr.flush()?;
+    Ok(())
+}
+
+/// 把公司行为事件写成 qb-data v2 契约的事件 CSV 文件
+/// （表头 `ex_date,cash_per_share,share_ratio`，SPEC-M2-增量.md v2 §1.2）。
+/// 空事件列表也会写出只有表头的文件（契约要求"无事件的品种给只有表头的空文件"）。
+pub fn write_events_csv(path: &Path, events: &[qb_core::CorporateEvent]) -> std::io::Result<()> {
+    let mut wtr = csv::Writer::from_path(path)?;
+    wtr.write_record(["ex_date", "cash_per_share", "share_ratio"])?;
+    for ev in events {
+        wtr.write_record([
+            ev.ex_date.format("%Y-%m-%d").to_string(),
+            format!("{}", ev.cash_per_share),
+            format!("{}", ev.share_ratio),
         ])?;
     }
     wtr.flush()?;
