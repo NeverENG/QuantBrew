@@ -1,0 +1,109 @@
+# Walk-forward 样本外验证（SPEC-M8-增量.md 演示B）：MeanReversion 在 SPEC-M3-增量.md §1
+# 的全部 10 个标的上，跑 lookback ∈ {10,20,40} × entry_z ∈ {-1.5,-2.0,-2.5} 的 9 组
+# 参数网格（exit_z 固定 0.0，回归即离场），train_days=504、test_days=126。回答的问题：
+# 均值回归溢价是历史真规律，还是"挑参数"挑出来的历史巧合？运行：
+#   cargo run -p qb-cli -- walkforward configs/meanrev_walkforward.toml --out wf.json
+#
+# 跟 meanrev_10.toml 的关系：数据/成本/规则完全一样，区别是这里没有单一的 [strategy]
+# 块，换成了 [walkforward] 配置段。
+#
+# 完整字段清单+每个字段的取值范围/含义，见 configs/TEMPLATE-注释版.toml。
+
+[data]
+files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[benchmark]
+kind = "equal_weight_hold"
+weight = 1.0
+
+[walkforward]
+train_days = 504
+test_days = 126
+# SPEC-M8-增量.md §2：required_history(mean_reversion) = lookback+1。网格里最大
+# lookback=40 -> required_history=41 -> 建议 warmup_days = 41+5=46（SPEC-M4-增量.md
+# §5 的安全余量公式，同 momentum_10_walkforward.toml）。
+warmup_days = 46
+metric = "sharpe"
+
+# 参数网格：lookback ∈ {10,20,40} × entry_z ∈ {-1.5,-2.0,-2.5} 全组合，9 组。
+# exit_z 固定 0.0（回归到均值即离场，是最朴素的选择，不额外引入一个待调参数）。
+
+[[walkforward.grid]]
+kind = "mean_reversion"
+lookback = 10
+entry_z = -1.5
+exit_z = 0.0
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "mean_reversion"
+lookback = 10
+entry_z = -2.0
+exit_z = 0.0
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "mean_reversion"
+lookback = 10
+entry_z = -2.5
+exit_z = 0.0
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "mean_reversion"
+lookback = 20
+entry_z = -1.5
+exit_z = 0.0
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "mean_reversion"
+lookback = 20
+entry_z = -2.0
+exit_z = 0.0
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "mean_reversion"
+lookback = 20
+entry_z = -2.5
+exit_z = 0.0
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "mean_reversion"
+lookback = 40
+entry_z = -1.5
+exit_z = 0.0
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "mean_reversion"
+lookback = 40
+entry_z = -2.0
+exit_z = 0.0
+weight = 0.95
+
+[[walkforward.grid]]
+kind = "mean_reversion"
+lookback = 40
+entry_z = -2.5
+exit_z = 0.0
+weight = 0.95
+
+[significance]
+bootstrap_samples = 2000
+bootstrap_seed = 42

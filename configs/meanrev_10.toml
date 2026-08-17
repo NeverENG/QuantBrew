@@ -1,0 +1,47 @@
+# 均值回归 MeanReversion vs 等权买入持有 EqualWeightHold 基准（SPEC-M8-增量.md 演示A）。
+# 标的池：与 configs/momentum_10.toml 完全相同的 10 个标的（SPEC-M3-增量.md §1），
+# 便于跟动量系直接对比、并计算两者日收益相关系数（SPEC-M8-增量.md §3 第 4 条）。运行：
+#   cargo run -p qb-cli -- run configs/meanrev_10.toml --library <dir> --out meanrev_report.json
+#
+# 完整字段清单+每个字段的取值范围/含义，见 configs/TEMPLATE-注释版.toml。
+
+[data]
+files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[strategy]
+# SPEC-M8-增量.md §2：均值回归择时，每票独立状态机，每个交易日收盘评估。
+kind = "mean_reversion"
+# z 分回看窗口（交易日），必须 >= 5（跟 zscore 因子共用下界：算样本标准差 ddof=1
+# 至少需要这么多点才有意义）。调大 = 更"慢"的均值基准，对短期噪声更不敏感。
+lookback = 20
+# z <= entry_z 时建仓（超卖买入），必须 < 0 且 < exit_z。越负 = 越"极端"才建仓，
+# 触发更少但更"确信"；越接近 0 = 更容易建仓，换手更高。
+entry_z = -2.0
+# z >= exit_z 时清仓（回归离场），必须 > entry_z。entry_z 到 exit_z 之间是迟滞带，
+# 天然限制换手——不需要额外的调仓频率参数。
+exit_z = 0.0
+# 目标总仓位权重，(0, 1]。实际每标的权重 = weight/N（N=标的池大小，运行期常量）。
+weight = 0.95
+
+[benchmark]
+kind = "equal_weight_hold"
+weight = 1.0
+
+[significance]
+# SPEC-M7-增量.md §1：策略 vs 基准配对日超额收益的 bootstrap 置信区间——B1 达标与否
+# 以这里的数字为准（诚实呈现，不美化），不是靠总收益率一个数字下结论。
+bootstrap_samples = 2000
+bootstrap_seed = 42

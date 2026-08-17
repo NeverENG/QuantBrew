@@ -86,7 +86,7 @@ pub const SCHEMA_JSON: &str = r##"{
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold", "factor_combo"]
+          "enum": ["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold", "factor_combo", "mean_reversion"]
         },
         "fast": {
           "type": "integer",
@@ -102,12 +102,12 @@ pub const SCHEMA_JSON: &str = r##"{
           "type": "number",
           "exclusiveMinimum": 0,
           "maximum": 1,
-          "description": "目标仓位权重，(0, 1]（equal_weight_hold 里是总仓位，实际每标的权重=weight/N；factor_combo 同 cs_momentum 语义）"
+          "description": "目标仓位权重，(0, 1]（equal_weight_hold/mean_reversion 里是总仓位，实际每标的权重=weight/N；factor_combo 同 cs_momentum 语义）"
         },
         "lookback": {
           "type": "integer",
           "minimum": 2,
-          "description": "仅 cs_momentum 需要：动量回看天数"
+          "description": "cs_momentum 需要：动量回看天数（下界 2）；mean_reversion 需要：z-score 窗口（下界 5，跟 zscore 因子共用下界，比这里的 schema 全局最小值更严，加载配置时按 mean_reversion 单独校验）"
         },
         "top_k": {
           "type": "integer",
@@ -124,6 +124,14 @@ pub const SCHEMA_JSON: &str = r##"{
           "minItems": 1,
           "items": { "$ref": "#/definitions/factorEntry" },
           "description": "仅 factor_combo 需要（SPEC-M5-增量.md §2）：[[strategy.factors]] 数组，每项一个因子（name/lookback/weight）。因子权重不要求归一，只有相对比例有意义。"
+        },
+        "entry_z": {
+          "type": "number",
+          "description": "仅 mean_reversion 需要（SPEC-M8-增量.md §2）：z <= entry_z 时建仓（超卖买入）。必须 < 0 且 < exit_z，加载配置时校验。"
+        },
+        "exit_z": {
+          "type": "number",
+          "description": "仅 mean_reversion 需要（SPEC-M8-增量.md §2）：z >= exit_z 时清仓（回归离场）。必须 > entry_z，加载配置时校验。"
         }
       }
     },
@@ -133,10 +141,10 @@ pub const SCHEMA_JSON: &str = r##"{
       "properties": {
         "name": {
           "type": "string",
-          "enum": ["momentum", "reversal", "low_volatility"],
-          "description": "因子注册表：momentum/reversal 的 lookback 下界是 2，low_volatility 的下界是 5（各自不同，加载配置时按具体因子校验）"
+          "enum": ["momentum", "reversal", "low_volatility", "zscore"],
+          "description": "因子注册表：momentum/reversal 的 lookback 下界是 2，low_volatility/zscore 的下界是 5（各自不同，加载配置时按具体因子校验）"
         },
-        "lookback": { "type": "integer", "minimum": 2, "description": "该因子自己的回看窗口；low_volatility 实际下界更高（5），schema 里只能表达全部因子共同的最小下界" },
+        "lookback": { "type": "integer", "minimum": 2, "description": "该因子自己的回看窗口；low_volatility/zscore 实际下界更高（5），schema 里只能表达全部因子共同的最小下界" },
         "weight": { "type": "number", "description": "该因子在综合分里的线性权重，有限且非零，不要求归一，可以为负（反向贡献）" }
       }
     },
@@ -308,7 +316,14 @@ mod tests {
         let kind_strs: Vec<&str> = kind_enum.iter().map(|v| v.as_str().unwrap()).collect();
         assert_eq!(
             kind_strs,
-            vec!["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold", "factor_combo"]
+            vec![
+                "sma_cross",
+                "buy_and_hold",
+                "cs_momentum",
+                "equal_weight_hold",
+                "factor_combo",
+                "mean_reversion"
+            ]
         );
 
         let wf_props = &schema["definitions"]["walkForwardConfig"]["properties"];

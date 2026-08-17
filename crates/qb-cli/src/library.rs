@@ -219,7 +219,8 @@ pub(crate) fn canonical_params_value(p: &StrategyConfig) -> serde_json::Value {
 /// 那样忘记接就静默回落成 "kind=xxx"。顺序取自 M7.5 之前每个策略手写分支的既有顺序
 /// （零回归要求：这次重构不改变任何一份现有 walk-forward 报告里 `*_params_summary`
 /// 字段的字节内容）。
-const PARAM_DISPLAY_ORDER: &[&str] = &["factors", "fast", "slow", "lookback", "top_k", "rebalance_days", "weight"];
+const PARAM_DISPLAY_ORDER: &[&str] =
+    &["factors", "fast", "slow", "lookback", "entry_z", "exit_z", "top_k", "rebalance_days", "weight"];
 
 /// 数组元素若是"含 `name` 字段的对象"（目前只有 `factors: Vec<FactorEntryConfig>`
 /// 这一种情况），按 "name(其余字段缩写=值,...)" 渲染——`lookback`/`weight` 分别缩写
@@ -377,6 +378,8 @@ mod tests {
                 top_k: None,
                 rebalance_days: None,
                 factors: None,
+                entry_z: None,
+                exit_z: None,
             },
             data: DataSummary {
                 files: symbols
@@ -454,6 +457,8 @@ mod tests {
             top_k: Some(3),
             rebalance_days: Some(20),
             factors: None,
+            entry_z: None,
+            exit_z: None,
         };
         let summary = summarize_params(&p);
         assert!(!summary.starts_with("kind="), "应该展开真实参数，不是回落成 kind=xxx: {summary}");
@@ -474,7 +479,27 @@ mod tests {
             top_k: None,
             rebalance_days: None,
             factors: None,
+            entry_z: None,
+            exit_z: None,
         };
         assert_eq!(summarize_params(&p), "weight=1");
+    }
+
+    #[test]
+    fn mean_reversion_params_are_summarized() {
+        // SPEC-M8-增量.md §2 的示例配置顺序：lookback, entry_z, exit_z, weight。
+        let p = StrategyConfig {
+            kind: "mean_reversion".to_string(),
+            fast: None,
+            slow: None,
+            weight: Some(0.95),
+            lookback: Some(20),
+            top_k: None,
+            rebalance_days: None,
+            factors: None,
+            entry_z: Some(-2.0),
+            exit_z: Some(0.0),
+        };
+        assert_eq!(summarize_params(&p), "lookback=20,entry_z=-2,exit_z=0,weight=0.95");
     }
 }

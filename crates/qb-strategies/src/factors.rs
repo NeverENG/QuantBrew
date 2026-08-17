@@ -13,6 +13,12 @@ pub enum FactorKind {
     Momentum,
     Reversal,
     LowVolatility,
+    /// SPEC-M8-增量.md §1：`(adj_close_t − SMA_n) / SampleStd_n`（ddof=1，n=lookback）。
+    /// 超卖为负、超买为正——`MeanReversion` 策略（`crate::mean_reversion`）直接复用
+    /// 这个因子实现自己的择时判断，是"注册表架构红利"的第二个证据（第一个是
+    /// `FactorCombo` 自动能配 `zscore`，见下面 `min_lookback`/`parse` 的改动本身
+    /// 就是唯一需要接线的地方）。
+    Zscore,
 }
 
 impl FactorKind {
@@ -22,6 +28,7 @@ impl FactorKind {
             "momentum" => Some(FactorKind::Momentum),
             "reversal" => Some(FactorKind::Reversal),
             "low_volatility" => Some(FactorKind::LowVolatility),
+            "zscore" => Some(FactorKind::Zscore),
             _ => None,
         }
     }
@@ -31,20 +38,23 @@ impl FactorKind {
             FactorKind::Momentum => "momentum",
             FactorKind::Reversal => "reversal",
             FactorKind::LowVolatility => "low_volatility",
+            FactorKind::Zscore => "zscore",
         }
     }
 
     /// 各因子 `lookback` 参数的最小值（SPEC §1 表格："momentum/reversal: lookback>=2"，
-    /// "low_volatility: lookback>=5"）。
+    /// "low_volatility/zscore: lookback>=5"——两者都要算样本标准差 ddof=1，n 太小时
+    /// 方差退化没有意义）。`MeanReversion::MIN_LOOKBACK`（qb-strategies::validate）
+    /// 直接等于这个值，不是巧合，是同一件事的两处引用——见该常量的文档注释。
     pub fn min_lookback(&self) -> usize {
         match self {
             FactorKind::Momentum | FactorKind::Reversal => 2,
-            FactorKind::LowVolatility => 5,
+            FactorKind::LowVolatility | FactorKind::Zscore => 5,
         }
     }
 
     /// 注册表里全部因子名（供 qb-cli schema/校验错误信息枚举合法值用，保证唯一权威来源）。
-    pub const ALL_NAMES: [&'static str; 3] = ["momentum", "reversal", "low_volatility"];
+    pub const ALL_NAMES: [&'static str; 4] = ["momentum", "reversal", "low_volatility", "zscore"];
 }
 
 /// 单个因子对单个标的的增量状态：一份 `adj_close` 环形缓冲（capacity=lookback+1，
@@ -58,6 +68,13 @@ pub struct FactorState {
     ret_buf: VecDeque<f64>,
     ret_sum: f64,
     ret_sum_sq: f64,
+    /// SPEC-M8-增量.md §1（`zscore`）：滑动窗口=`lookback` 个 `adj_close`**价格本身**
+    /// 的和/平方和——跟 `ret_buf`（窗口=`lookback` 个**收益率**，服务 low_volatility）
+    /// 是两份独立的滑动统计，容易混淆但不是同一件事：low_volatility 要"收益率的
+    /// 波动"，zscore 要"价格相对其自身均值的偏离程度"，分母分子的量纲都不同。
+    price_buf: VecDeque<f64>,
+    price_sum: f64,
+    price_sum_sq: f64,
 }
 
 impl FactorState {
@@ -68,12 +85,15 @@ impl FactorState {
             ret_buf: VecDeque::with_capacity(lookback),
             ret_sum: 0.0,
             ret_sum_sq: 0.0,
+            price_buf: VecDeque::with_capacity(lookback),
+            price_sum: 0.0,
+            price_sum_sq: 0.0,
         }
     }
 
     /// 推入当日 `adj_close`：更新价格环形缓冲，并（若已有上一个价格点）把新产生的日
     /// 收益率计入滑动的和/平方和（用于 O(1) 增量算样本方差，沿用 `RingSma` 的"滑动和"
-    /// 思路，这里多维护一份平方和以支持方差）。
+    /// 思路，这里多维护一份平方和以支持方差）；同时维护 `zscore` 用的价格窗口和/平方和。
     pub fn push(&mut self, adj_close: f64) {
         if let Some(&last) = self.prices.back()
             && last > 0.0
@@ -93,18 +113,31 @@ impl FactorState {
         if self.prices.len() > self.lookback + 1 {
             self.prices.pop_front();
         }
+
+        self.price_buf.push_back(adj_close);
+        self.price_sum += adj_close;
+        self.price_sum_sq += adj_close * adj_close;
+        if self.price_buf.len() > self.lookback
+            && let Some(old) = self.price_buf.pop_front()
+        {
+            self.price_sum -= old;
+            self.price_sum_sq -= old * old;
+        }
     }
 
     /// 给定因子种类，计算当日原始分（历史不足 = `None`）。momentum/reversal 需要
     /// `lookback+1` 个价格点（t 与 t-lookback 都要有数据）；low_volatility 同样需要
-    /// `lookback+1` 个价格点才能凑出 `lookback` 个日收益率。
+    /// `lookback+1` 个价格点才能凑出 `lookback` 个日收益率；zscore 只需要 `lookback`
+    /// 个价格点本身（不派生收益率），门槛比前两者低一天——因此各分支各自检查自己
+    /// 需要的缓冲区长度，不再用一个共享的"至少 lookback+1 个价格点"上级门槛
+    /// （早期实现把这个检查提到 `match` 外面，会让 zscore 也被迫多等一天才可用，
+    /// 跟 SPEC 定义的 `n=lookback` 对不上）。
     pub fn score(&self, kind: FactorKind) -> Option<f64> {
-        let capacity = self.lookback + 1;
-        if self.prices.len() < capacity {
-            return None;
-        }
         match kind {
             FactorKind::Momentum | FactorKind::Reversal => {
+                if self.prices.len() < self.lookback + 1 {
+                    return None;
+                }
                 let oldest = *self.prices.front()?;
                 let latest = *self.prices.back()?;
                 if oldest <= 0.0 {
@@ -123,6 +156,22 @@ impl FactorState {
                 // （SPEC-M5 §1："lookback 日的日收益率样本标准差"）。
                 let var = ((self.ret_sum_sq - n * mean * mean) / (n - 1.0)).max(0.0);
                 Some(-var.sqrt())
+            }
+            FactorKind::Zscore => {
+                if self.price_buf.len() < self.lookback {
+                    return None;
+                }
+                let n = self.lookback as f64;
+                let mean = self.price_sum / n;
+                let var = ((self.price_sum_sq - n * mean * mean) / (n - 1.0)).max(0.0);
+                let std = var.sqrt();
+                if std <= 0.0 {
+                    // 窗口内价格恒定（方差为 0）：z-score 分母为 0，没有"偏离程度"这个
+                    // 概念可言——返回 None（不产生除零的 Inf/NaN），等价于"这天不评估"。
+                    return None;
+                }
+                let latest = *self.price_buf.back()?;
+                Some((latest - mean) / std)
             }
         }
     }
@@ -255,5 +304,71 @@ mod tests {
         assert_eq!(FactorKind::Momentum.min_lookback(), 2);
         assert_eq!(FactorKind::Reversal.min_lookback(), 2);
         assert_eq!(FactorKind::LowVolatility.min_lookback(), 5);
+        assert_eq!(FactorKind::Zscore.min_lookback(), 5);
+    }
+
+    fn naive_zscore(series: &[f64], lookback: usize) -> Vec<Option<f64>> {
+        series
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i + 1 < lookback {
+                    return None;
+                }
+                let window = &series[i + 1 - lookback..=i];
+                let mean = window.iter().sum::<f64>() / lookback as f64;
+                let std = naive_sample_std(window);
+                if std <= 0.0 {
+                    None
+                } else {
+                    Some((series[i] - mean) / std)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn zscore_matches_naive_recompute_on_random_walk() {
+        // SPEC-M8-增量.md §1："增量实现 + 朴素重算一致性测试"。
+        let series = qb_testkit::random_walk_series(500, 2026, 40.0);
+        for lookback in [5usize, 20, 60] {
+            let expected = naive_zscore(&series, lookback);
+            let mut state = FactorState::new(lookback);
+            for (i, &v) in series.iter().enumerate() {
+                state.push(v);
+                let got = state.score(FactorKind::Zscore);
+                match (got, expected[i]) {
+                    // 容差比 momentum/low_volatility 的 1e-9 松一档（1e-7）：那两个测试的
+                    // 增量统计量分别建立在"价格比值"和"日收益率"（量级 ~0.01）上，这里的
+                    // `price_sum`/`price_sum_sq` 直接建在价格本身（量级 ~几十）上——
+                    // "和的平方 vs 平方的和"相减这个朴素方差公式的相对舍入误差随数值量级
+                    // 增大而放大（教科书上的灾难性抵消问题），不是逻辑 bug，是这份增量
+                    // 实现在大数值输入下的正常浮点行为；1e-7 仍然远小于任何有意义的 z 分
+                    // 差异，足够抓真的实现错误。
+                    (Some(g), Some(e)) => assert!(
+                        (g - e).abs() < 1e-7,
+                        "zscore lookback={lookback} idx={i}: got {g}, want {e}"
+                    ),
+                    (None, None) => {}
+                    (g, e) => panic!("zscore lookback={lookback} idx={i}: got {g:?}, want {e:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zscore_becomes_available_after_exactly_lookback_prices_not_lookback_plus_one() {
+        // 门槛验证（区别于 momentum/low_volatility 都要 lookback+1 个价格点）：zscore
+        // 只需要 `lookback` 个价格点就应该产出分数。
+        let lookback = 5;
+        let mut state = FactorState::new(lookback);
+        for v in [10.0, 10.5, 9.8, 10.2, 9.9] {
+            // 恰好 5 个不同价格点
+            state.push(v);
+        }
+        assert!(
+            state.score(FactorKind::Zscore).is_some(),
+            "推入恰好 lookback 个价格点后 zscore 应该已经可用"
+        );
     }
 }

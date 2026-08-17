@@ -102,7 +102,8 @@ pub struct CostConfig {
 /// 指纹、也要把它整个存进 index.jsonl 的 `params` 字段，所以需要能克隆、能序列化。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct StrategyConfig {
-    /// "sma_cross" | "buy_and_hold" | "cs_momentum" | "equal_weight_hold"。
+    /// "sma_cross" | "buy_and_hold" | "cs_momentum" | "equal_weight_hold" |
+    /// "factor_combo" | "mean_reversion"。
     pub kind: String,
     #[serde(default)]
     pub fast: Option<usize>,
@@ -110,9 +111,11 @@ pub struct StrategyConfig {
     pub slow: Option<usize>,
     #[serde(default)]
     pub weight: Option<f64>,
-    /// 仅 `cs_momentum` 需要（SPEC-M3-增量.md §3.1）；`factor_combo` 复用同一个字段名
-    /// （SPEC-M5-增量.md §2 的示例配置：`kind="factor_combo"` 也有顶层的
-    /// `top_k`/`rebalance_days`/`weight`，跟 `cs_momentum` 共用字段，不重复定义）。
+    /// 仅 `cs_momentum`/`mean_reversion` 需要（SPEC-M3-增量.md §3.1、SPEC-M8-增量.md §2）；
+    /// `factor_combo` 复用同一个字段名（SPEC-M5-增量.md §2 的示例配置：`kind=
+    /// "factor_combo"` 也有顶层的 `top_k`/`rebalance_days`/`weight`，跟 `cs_momentum`
+    /// 共用字段，不重复定义）——三种策略各自要求的下界不同（cs_momentum>=2，
+    /// factor_combo 由具体因子决定，mean_reversion>=5），加载期分别校验。
     #[serde(default)]
     pub lookback: Option<usize>,
     #[serde(default)]
@@ -122,6 +125,12 @@ pub struct StrategyConfig {
     /// 仅 `factor_combo` 需要（SPEC-M5-增量.md §2）：`[[strategy.factors]]` 数组。
     #[serde(default)]
     pub factors: Option<Vec<FactorEntryConfig>>,
+    /// 仅 `mean_reversion` 需要（SPEC-M8-增量.md §2）：z <= entry_z 时建仓（超卖）。
+    #[serde(default)]
+    pub entry_z: Option<f64>,
+    /// 仅 `mean_reversion` 需要（SPEC-M8-增量.md §2）：z >= exit_z 时清仓（回归离场）。
+    #[serde(default)]
+    pub exit_z: Option<f64>,
 }
 
 /// `[[strategy.factors]]` 的一项（SPEC-M5-增量.md §2）：`name` ∈ 因子注册表

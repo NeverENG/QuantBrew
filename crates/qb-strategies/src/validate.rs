@@ -95,8 +95,73 @@ pub fn validate_cs_momentum(lookback: usize, top_k: usize, rebalance_days: usize
     validate_weight(weight)
 }
 
+/// `MeanReversion.lookback` 的最小值（SPEC-M8-增量.md §2）。**不是**独立选的数字——
+/// 等于 `FactorKind::Zscore.min_lookback()`（现在是 5）：`MeanReversion` 内部直接
+/// 复用 zscore 因子算 z 分（见 `crate::mean_reversion`），两处对同一个下界各写一份
+/// 字面量 `5` 会悄悄分叉（CLAUDE.md 禁令 3 的同类问题），所以这里不写字面量，
+/// 直接引用 `FactorKind` 的方法作为唯一权威来源；`mean_reversion_lookback_min_matches_zscore_factor`
+/// 测试钉住"这确实还是 5"，防止未来 zscore 的下界改了却忘记检查这里是否也该跟着变。
+pub fn min_mean_reversion_lookback() -> usize {
+    FactorKind::Zscore.min_lookback()
+}
+
 /// `EqualWeightHold` 的标的池大小（N）下界：至少要有一个标的才谈得上"等权"。
 pub const MIN_POOL_SIZE: usize = 1;
+
+/// 校验 `MeanReversion` 的五个参数（SPEC-M8-增量.md §2）：
+/// - `lookback >= min_mean_reversion_lookback()`（当前是 5，跟 zscore 因子共用下界）；
+/// - `entry_z < exit_z`（迟滞带必须朝正确方向，否则"超卖买入/回归离场"的状态机永远
+///   不会离场，或者一进场就立刻离场）；
+/// - `entry_z < 0`（"超卖"在定义上必须是负的 z 分，entry_z >= 0 没有意义）；
+/// - `weight ∈ (0,1]`（复用 [`validate_weight`]）；
+/// - `n（标的池大小）>= MIN_POOL_SIZE`（跟 `EqualWeightHold` 同样的运行期常量语义，
+///   见 [`validate_equal_weight_hold`] 的文档注释）。
+///
+/// NaN 显式当作一个独立分支先拒绝，之后的比较才用直接的 `>=`（而不是 `!(a < b)`
+/// 这种写法）：对 `f64` 这种偏序类型，`!(a<b)` 在 a/b 是 NaN 时结果是 `true`，跟
+/// 看起来等价的 `a>=b`（NaN 时是 `false`）实际语义不同（clippy
+/// `neg_cmp_op_on_partial_ord` 就是提醒这个坑）——显式判掉 NaN 之后，两种写法在
+/// 剩下的"非 NaN"输入范围内完全等价，可以放心用更直观的 `>=`。
+pub fn validate_mean_reversion(lookback: usize, entry_z: f64, exit_z: f64, weight: f64, n: usize) -> Result<(), ConfigError> {
+    let min_lb = min_mean_reversion_lookback();
+    if lookback < min_lb {
+        return Err(ConfigError {
+            field: "lookback".to_string(),
+            value: lookback.to_string(),
+            expected: format!(">= {min_lb}（跟 zscore 因子共用的下界，见文档）"),
+        });
+    }
+    if entry_z.is_nan() || exit_z.is_nan() {
+        return Err(ConfigError {
+            field: "entry_z".to_string(),
+            value: format!("entry_z={entry_z}, exit_z={exit_z}"),
+            expected: "entry_z/exit_z 必须是有限数值（不能是 NaN）".to_string(),
+        });
+    }
+    if entry_z >= exit_z {
+        return Err(ConfigError {
+            field: "entry_z".to_string(),
+            value: format!("entry_z={entry_z}, exit_z={exit_z}"),
+            expected: "entry_z < exit_z".to_string(),
+        });
+    }
+    if entry_z >= 0.0 {
+        return Err(ConfigError {
+            field: "entry_z".to_string(),
+            value: entry_z.to_string(),
+            expected: "< 0（超卖必须是负 z 分）".to_string(),
+        });
+    }
+    validate_weight(weight)?;
+    if n < MIN_POOL_SIZE {
+        return Err(ConfigError {
+            field: "n".to_string(),
+            value: n.to_string(),
+            expected: format!(">= {MIN_POOL_SIZE}（配置里 data.files 的标的数）"),
+        });
+    }
+    Ok(())
+}
 
 /// 校验 `EqualWeightHold` 的两个参数：weight ∈ (0,1]，n（标的池大小）>= [`MIN_POOL_SIZE`]。
 pub fn validate_equal_weight_hold(weight: f64, n: usize) -> Result<(), ConfigError> {
@@ -364,5 +429,67 @@ mod tests {
     fn valid_multi_factor_combo_passes() {
         let factors = vec![factor("momentum", 120, 0.6), factor("reversal", 10, 0.4)];
         assert!(validate_factor_combo(&factors, 3, 20, 0.95).is_ok());
+    }
+
+    // --- SPEC-M8-增量.md §2：MeanReversion 校验 ---
+
+    #[test]
+    fn mean_reversion_lookback_min_matches_zscore_factor() {
+        // 防漂移测试（见 `min_mean_reversion_lookback` 的文档注释）：这两个数字必须
+        // 永远相等，不是巧合。
+        assert_eq!(min_mean_reversion_lookback(), FactorKind::Zscore.min_lookback());
+    }
+
+    #[test]
+    fn mean_reversion_lookback_below_min_is_rejected() {
+        let err = validate_mean_reversion(4, -2.0, 0.0, 0.95, 10).unwrap_err();
+        assert_eq!(err.field, "lookback");
+    }
+
+    #[test]
+    fn mean_reversion_entry_z_not_below_exit_z_is_rejected() {
+        let err = validate_mean_reversion(20, 0.5, 0.0, 0.95, 10).unwrap_err();
+        assert_eq!(err.field, "entry_z");
+        assert!(err.expected.contains("entry_z < exit_z"));
+    }
+
+    #[test]
+    fn mean_reversion_entry_z_equal_to_exit_z_is_rejected() {
+        // 边界值：entry_z == exit_z 也不合法（必须严格小于，否则迟滞带宽度为 0）。
+        let err = validate_mean_reversion(20, -1.0, -1.0, 0.95, 10).unwrap_err();
+        assert_eq!(err.field, "entry_z");
+    }
+
+    #[test]
+    fn mean_reversion_entry_z_non_negative_is_rejected() {
+        // entry_z < exit_z 本身成立（-0.0 相关的边界另算），但 entry_z 必须 < 0。
+        let err = validate_mean_reversion(20, 0.0, 1.0, 0.95, 10).unwrap_err();
+        assert_eq!(err.field, "entry_z");
+        assert!(err.expected.contains('0'));
+    }
+
+    #[test]
+    fn mean_reversion_weight_out_of_range_is_rejected() {
+        let err = validate_mean_reversion(20, -2.0, 0.0, 1.5, 10).unwrap_err();
+        assert_eq!(err.field, "weight");
+    }
+
+    #[test]
+    fn mean_reversion_zero_pool_is_rejected() {
+        let err = validate_mean_reversion(20, -2.0, 0.0, 0.95, 0).unwrap_err();
+        assert_eq!(err.field, "n");
+    }
+
+    #[test]
+    fn valid_mean_reversion_params_pass() {
+        assert!(validate_mean_reversion(20, -2.0, 0.0, 0.95, 10).is_ok());
+    }
+
+    #[test]
+    fn mean_reversion_nan_entry_z_is_rejected() {
+        // NaN 比较恒假：`entry_z < exit_z` 与 `entry_z < 0` 都会是 false，天然落进
+        // 对应的错误分支，不需要专门的 is_finite() 检查——这个测试就是证据。
+        let err = validate_mean_reversion(20, f64::NAN, 0.0, 0.95, 10).unwrap_err();
+        assert_eq!(err.field, "entry_z");
     }
 }

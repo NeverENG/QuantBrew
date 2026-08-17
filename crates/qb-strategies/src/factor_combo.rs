@@ -380,4 +380,51 @@ mod tests {
         assert_eq!(sigs.len(), 1);
         assert_eq!(sigs[0].target_weight, 0.0, "历史只有 1 个点，不足 lookback+1=3，不应入选");
     }
+
+    /// SPEC-M8-增量.md §1 冒烟测试："zscore 因子进注册表后 FactorCombo 自动可用"——
+    /// 这条测试本身就是"注册表架构红利真实成立"的证据：`FactorCombo` 的代码（本文件）
+    /// 没有为 `zscore` 加任何一行新分支，只要 `FactorKind::parse("zscore")` 认得这个
+    /// 名字（factors.rs 里加的），配置层就能直接用。
+    #[test]
+    fn factor_combo_with_zscore_factor_runs_and_ranks_by_deviation() {
+        let mut strat = FactorCombo::new(
+            vec![FactorSpec {
+                name: "zscore".to_string(),
+                lookback: 5,
+                weight: 1.0,
+            }],
+            1,
+            1,
+            1.0,
+        )
+        .unwrap();
+        let portfolio = Portfolio::new(1_000_000.0);
+        let (aaa, bbb) = (Symbol::from("AAA"), Symbol::from("BBB"));
+        let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+
+        // 铺垫 5 天历史：AAA 恒定在 10（z 分恒为 0/无定义），BBB 也恒定在 10——两者
+        // 目前完全对称，只是让 zscore 的窗口先填满。
+        let mut d = d0;
+        for _ in 0..4 {
+            let mut bars = BTreeMap::new();
+            bars.insert(aaa.clone(), bar(10.0));
+            bars.insert(bbb.clone(), bar(10.0));
+            strat.on_session_close(&ctx_for(d, &bars, &portfolio));
+            d = d + chrono::Days::new(1);
+        }
+        // 第 5 天：AAA 继续在 10（z≈0，"没有偏离"）；BBB 跳到 20（z 正且很大，"强烈
+        // 偏离均值"）。综合分（这里权重=1.0，直接是标准化后的 z 分）应该让 BBB 排在前面
+        // ——zscore 本身是"偏离程度"，不像 momentum 那样有方向性的"越正越好"，这里只是
+        // 验证"z 分较大的的确排在前面"这个最基本的排序行为，不是验证 MeanReversion
+        // 的择时语义（那是 mean_reversion.rs 的黄金测试的职责）。
+        let mut bars = BTreeMap::new();
+        bars.insert(aaa.clone(), bar(10.0));
+        bars.insert(bbb.clone(), bar(20.0));
+        let sigs = strat.on_session_close(&ctx_for(d, &bars, &portfolio));
+
+        let by_symbol: BTreeMap<Symbol, f64> = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
+        assert_eq!(by_symbol.len(), 2, "两个标的都应该在信号里出现（全池广播）");
+        assert!((by_symbol[&bbb] - 1.0).abs() < 1e-9, "BBB 的 z 分明显更大，top_k=1 应选中它: {by_symbol:?}");
+        assert_eq!(by_symbol[&aaa], 0.0, "AAA 未入选应记 0");
+    }
 }

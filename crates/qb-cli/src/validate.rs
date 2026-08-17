@@ -7,7 +7,7 @@
 //! 调用 `build_strategy` 顺带触发那边的校验，不重复定义边界值。
 
 use qb_core::{ConfigError, Strategy};
-use qb_strategies::{BuyAndHold, CsMomentum, EqualWeightHold, FactorCombo, FactorSpec, SmaCross};
+use qb_strategies::{BuyAndHold, CsMomentum, EqualWeightHold, FactorCombo, FactorSpec, MeanReversion, SmaCross};
 
 use crate::config::{Config, StrategyConfig};
 
@@ -317,6 +317,10 @@ pub(crate) fn required_history(cfg: &StrategyConfig) -> usize {
             .as_ref()
             .map(|fs| fs.iter().map(|f| f.lookback).max().unwrap_or(0))
             .unwrap_or(0),
+        // SPEC-M8-增量.md §2："required_history = lookback+1"——契约给出的字面公式，
+        // 跟 sma_cross/cs_momentum/factor_combo 都直接用 lookback 本身不同（+1 是这份
+        // 契约的既定要求，不是从 `MeanReversion` 内部实现细节反推的）。
+        "mean_reversion" => cfg.lookback.map(|lb| lb + 1).unwrap_or(0),
         _ => 0,
     }
 }
@@ -394,10 +398,18 @@ pub fn build_strategy(cfg: &StrategyConfig, role: &str, symbol_count: usize) -> 
             let strat = FactorCombo::new(factors, top_k, rebalance_days, weight).map_err(|e| e.prefixed(role))?;
             Ok(Box::new(strat))
         }
+        "mean_reversion" => {
+            let lookback = cfg.lookback.ok_or_else(|| missing("lookback", "mean_reversion 需要 lookback 字段"))?;
+            let entry_z = cfg.entry_z.ok_or_else(|| missing("entry_z", "mean_reversion 需要 entry_z 字段"))?;
+            let exit_z = cfg.exit_z.ok_or_else(|| missing("exit_z", "mean_reversion 需要 exit_z 字段"))?;
+            let weight = cfg.weight.ok_or_else(|| missing("weight", "mean_reversion 需要 weight 字段"))?;
+            let strat = MeanReversion::new(lookback, entry_z, exit_z, weight, symbol_count).map_err(|e| e.prefixed(role))?;
+            Ok(Box::new(strat))
+        }
         other => Err(ConfigError {
             field: format!("{role}.kind"),
             value: other.to_string(),
-            expected: "sma_cross | buy_and_hold | cs_momentum | equal_weight_hold | factor_combo".to_string(),
+            expected: "sma_cross | buy_and_hold | cs_momentum | equal_weight_hold | factor_combo | mean_reversion".to_string(),
         }),
     }
 }
@@ -434,6 +446,8 @@ mod tests {
                 top_k: None,
                 rebalance_days: None,
                 factors: None,
+                entry_z: None,
+                exit_z: None,
             }),
             benchmark: StrategyConfig {
                 kind: "buy_and_hold".to_string(),
@@ -444,6 +458,8 @@ mod tests {
                 top_k: None,
                 rebalance_days: None,
                 factors: None,
+                entry_z: None,
+                exit_z: None,
             },
             walkforward: None,
             risk: None,
@@ -659,6 +675,8 @@ mod tests {
             top_k,
             rebalance_days,
             factors: None,
+            entry_z: None,
+            exit_z: None,
         }
     }
 
@@ -693,6 +711,79 @@ mod tests {
         assert!(validate_config(&cfg).is_ok());
     }
 
+    // --- SPEC-M8-增量.md §2：mean_reversion 在 qb-cli 配置层的接线 ---
+
+    fn mean_reversion_config(lookback: Option<usize>, entry_z: Option<f64>, exit_z: Option<f64>, weight: Option<f64>) -> StrategyConfig {
+        StrategyConfig {
+            kind: "mean_reversion".to_string(),
+            fast: None,
+            slow: None,
+            weight,
+            lookback,
+            top_k: None,
+            rebalance_days: None,
+            factors: None,
+            entry_z,
+            exit_z,
+        }
+    }
+
+    #[test]
+    fn mean_reversion_lookback_below_min_is_rejected_at_config_level() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(mean_reversion_config(Some(4), Some(-2.0), Some(0.0), Some(0.95)));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy.lookback");
+    }
+
+    #[test]
+    fn mean_reversion_entry_z_gte_exit_z_is_rejected_at_config_level() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(mean_reversion_config(Some(20), Some(1.0), Some(0.0), Some(0.95)));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy.entry_z");
+    }
+
+    #[test]
+    fn mean_reversion_missing_lookback_is_rejected_at_config_level() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(mean_reversion_config(None, Some(-2.0), Some(0.0), Some(0.95)));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy.lookback");
+        assert_eq!(err.value, "<missing>");
+    }
+
+    #[test]
+    fn mean_reversion_missing_entry_z_is_rejected_at_config_level() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(mean_reversion_config(Some(20), None, Some(0.0), Some(0.95)));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy.entry_z");
+        assert_eq!(err.value, "<missing>");
+    }
+
+    #[test]
+    fn mean_reversion_missing_exit_z_is_rejected_at_config_level() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(mean_reversion_config(Some(20), Some(-2.0), None, Some(0.95)));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy.exit_z");
+        assert_eq!(err.value, "<missing>");
+    }
+
+    #[test]
+    fn valid_mean_reversion_config_passes() {
+        let mut cfg = base_config();
+        cfg.strategy = Some(mean_reversion_config(Some(20), Some(-2.0), Some(0.0), Some(0.95)));
+        assert!(validate_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn required_history_for_mean_reversion_is_lookback_plus_one() {
+        let cfg = mean_reversion_config(Some(20), Some(-2.0), Some(0.0), Some(0.95));
+        assert_eq!(required_history(&cfg), 21, "SPEC-M8-增量.md §2：required_history = lookback+1");
+    }
+
     fn equal_weight_hold_config(weight: Option<f64>) -> StrategyConfig {
         StrategyConfig {
             kind: "equal_weight_hold".to_string(),
@@ -703,6 +794,8 @@ mod tests {
             top_k: None,
             rebalance_days: None,
             factors: None,
+            entry_z: None,
+            exit_z: None,
         }
     }
 
@@ -788,6 +881,8 @@ mod tests {
             top_k: None,
             rebalance_days: None,
             factors: None,
+            entry_z: None,
+            exit_z: None,
         };
         cfg.walkforward = Some(walkforward_config(0, vec![bah.clone()]));
         let err = validate_walkforward_config(&cfg).unwrap_err();
@@ -809,6 +904,8 @@ mod tests {
             top_k,
             rebalance_days,
             factors,
+            entry_z: None,
+            exit_z: None,
         }
     }
 
