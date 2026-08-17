@@ -112,7 +112,18 @@ fn parse_row(record: &csv::StringRecord) -> Result<Bar, String> {
     let amount = parse_f64(6, "amount")?;
     // v2 新增列：SPEC-M2-增量.md v2 §1.1 明确表头新增 adj_close，作为必需列（无缺省值
     // 兜底）——数据侧应始终产出 v2 格式；旧版 7 列 CSV 在这里会因缺字段而报 Parse 错误，
-    // 报错信息清晰指向"缺少字段 adj_close"，不会被静默按 close 处理掉。
+    // 不会被静默按 close 处理掉。SPEC-M5.5-打磨.md §4 明确点名这一条："数据文件缺列
+    // （旧 v1 格式）时的错误要明确指出这是 M2 之前的旧格式，用 scripts/ 管道重新生成"
+    // ——所以这里不复用 `get`/`parse_f64` 的通用"缺少字段"措辞，单独给一条更具体、
+    // 指名道姓的错误信息。
+    if record.get(7).is_none() {
+        return Err(
+            "缺少字段 `adj_close`：这是 M2 之前的旧版数据格式（7 列，无复权价列），\
+            不是本次质检坏了——用 scripts/ 目录下的数据处理管道（fetch_ashare.py 等）\
+            重新生成 8 列的 v2 格式 CSV（表头需含 adj_close 列）"
+                .to_string(),
+        );
+    }
     let adj_close = parse_f64(7, "adj_close")?;
 
     Ok(Bar {
@@ -294,6 +305,10 @@ mod tests {
         let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("adj_close"), "错误信息应指出缺少 adj_close 字段，实际: {msg}");
+        // SPEC-M5.5-打磨.md §4："数据文件缺列（旧 v1 格式）时的错误要明确指出这是
+        // M2 之前的旧格式，用 scripts/ 管道重新生成"。
+        assert!(msg.contains("M2 之前"), "错误信息应指出这是 M2 之前的旧格式，实际: {msg}");
+        assert!(msg.contains("scripts/"), "错误信息应指向 scripts/ 数据管道，实际: {msg}");
         std::fs::remove_file(&path).ok();
     }
 

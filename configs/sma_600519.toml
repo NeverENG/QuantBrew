@@ -4,12 +4,16 @@
 # data/ashare/600519_events.csv 预期非空。[data.sanity] 锚点见 SPEC-M2-增量.md v2 §2。
 # 运行：
 #   cargo run -p qb-cli -- run configs/sma_600519.toml --out report.json
+#
+# 完整字段清单+每个字段的取值范围/含义，见 configs/TEMPLATE-注释版.toml。
 
 [data]
 files = { "600519" = "data/ashare/600519_daily.csv" }
 
 [data.sanity]
 max_daily_move = 0.21
+# 600519 是高价股，锚点区间跟 ETF/低价股完全不同——每个标的池的锚点都要按实际
+# 价格量级重新设置，不能照抄别的配置。
 last_close_range = [1000, 2000]
 
 [engine]
@@ -20,6 +24,8 @@ slippage_bps = 2.0
 [cost]
 commission_bps = 2.5
 min_commission = 5.0
+# 普通股需要卖出印花税（A股规则），这里 > 0，跟 ETF 配置（sma_510300.toml 的
+# stamp_bps=0.0）的关键区别。
 stamp_bps = 5.0
 
 [strategy]

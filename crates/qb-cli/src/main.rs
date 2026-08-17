@@ -19,8 +19,23 @@ use qb_data::CheckMode;
 
 use library::DataSummary;
 
+// SPEC-M5.5-打磨.md §1："`quantbrew --help` 与各子命令 `--help`：一句话说明 + 一条
+// 真实示例命令（clap 的 after_help），中文。"下面每个 `after_help` 里的示例命令都是
+// 真实可以直接跑的（用仓库自带的 configs/ 里的文件），不是虚构占位符——照抄能跑通，
+// 这是"上手"这条维度的核心诉求。
+
 #[derive(Parser)]
-#[command(name = "quantbrew", about = "QuantBrew 回测内核 CLI")]
+#[command(
+    name = "quantbrew",
+    about = "QuantBrew：A 股量化回测内核 CLI（确定性、可复现、不下真实订单）。",
+    after_help = "常用顺序（从零到第一份报告，见仓库根 README.md）：
+  quantbrew check data/ashare/510300_daily.csv         # 1. 先质检数据
+  quantbrew run configs/momentum_10.toml --out r.json  # 2. 跑一次回测
+  quantbrew library ./my_library                       # 3. 看历史运行对比表
+  quantbrew walkforward configs/momentum_10_walkforward.toml  # 4. 样本外验证
+
+每个子命令都有自己的 --help（例如 `quantbrew run --help`），带一条可以直接复制运行的示例。"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -28,29 +43,68 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 按配置跑回测并输出报告。
+    /// 按配置跑一次回测，终端打印策略 vs 基准对比表。
+    #[command(after_help = "示例：
+  quantbrew run configs/momentum_10.toml --out report.json
+  quantbrew run configs/momentum_10.toml --out report.json --library ./my_library
+
+配置从哪抄：configs/ 目录下的既有文件都可以直接复制改造；配置字段/合法范围见
+`quantbrew schema`（机读 JSON Schema）与仓库根 README.md（人读的字段速查表）。")]
     Run {
+        /// 配置文件路径（TOML，字段见 `quantbrew schema` 或 README.md）。
         config: PathBuf,
+        /// 把完整 report.json 写到这个路径（不传则只打印终端表格，不落盘）。
         #[arg(long)]
         out: Option<PathBuf>,
         /// 把这次运行追加进策略库（SPEC-M3-增量.md §3.5-A）；不传则行为与之前完全一致。
         #[arg(long)]
         library: Option<PathBuf>,
     },
-    /// 单独执行数据质检。
+    /// 单独质检一份行情 CSV（含同目录下的公司行为事件文件，若存在）。
+    #[command(after_help = "示例：
+  quantbrew check data/ashare/510300_daily.csv
+  quantbrew check data/ashare/510300_daily.csv --lenient   # 坏行降级为警告并跳过
+
+会自动按 `{symbol}_daily.csv` -> `{symbol}_events.csv` 的命名约定找同目录下的公司
+行为事件文件一并质检（含事件日必须落在行情日期轴内的交叉检查）；找不到 events 文件
+不算错误，只是提示「按无公司行为处理」。")]
     Check {
+        /// 行情 CSV 路径（表头 `date,open,high,low,close,volume,amount,adj_close`）。
         csv_path: PathBuf,
+        /// 质检失败的行降级为警告并跳过，而不是报错退出。
         #[arg(long)]
         lenient: bool,
     },
-    /// 输出配置文件的 JSON Schema（供 Agent 生成配置用，SPEC-M3-增量.md §3.5-B）。
+    /// 输出配置文件的 JSON Schema（供人/Agent 生成合法配置用）。
+    #[command(after_help = "示例：
+  quantbrew schema > schema.json
+
+输出到 stdout，是一份手写并跟校验代码常量绑定测试过的 JSON Schema
+（SPEC-M3-增量.md §3.5-B），不是从代码反射生成的——数字/枚举跟真实校验逻辑保证一致。")]
     Schema,
-    /// 读策略库索引，按策略分组输出对比表（SPEC-M3-增量.md §3.5-A）。
-    Library { dir: PathBuf },
-    /// walk-forward 样本外验证（SPEC-M4-增量.md）：滚动训练窗选参、测试窗验证，
-    /// 报告过拟合缺口与参数稳定性。
+    /// 读策略库索引（`quantbrew run --library` 写入的），按策略分组输出对比表。
+    #[command(after_help = "示例：
+  quantbrew run configs/momentum_10.toml --library ./my_library
+  quantbrew library ./my_library
+
+`<dir>` 必须是已经用 `quantbrew run ... --library <dir>` 写过至少一次的目录
+（内部有 index.jsonl + reports/ 子目录）；对一个从没写过的空目录跑这个命令会报错，
+不是这个命令本身坏了。")]
+    Library {
+        /// 策略库目录（`quantbrew run --library <dir>` 写入的那个目录）。
+        dir: PathBuf,
+    },
+    /// walk-forward 样本外验证：滚动训练窗选参、测试窗验证，报告过拟合缺口与参数稳定性。
+    #[command(after_help = "示例：
+  quantbrew walkforward configs/momentum_10_walkforward.toml --out wf.json
+
+配置需要 [walkforward] 块（train_days/test_days/warmup_days/metric/grid），不是
+[strategy] 块——候选参数全部来自 grid 数组，见 configs/momentum_10_walkforward.toml
+或 configs/TEMPLATE-注释版.toml 里的完整示例。")]
     Walkforward {
+        /// 配置文件路径（需要 `[walkforward]` 块，见上面的示例）。
         config: PathBuf,
+        /// 把完整 walk-forward 报告 JSON 写到这个路径。
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -75,12 +129,40 @@ fn main() -> ExitCode {
     }
 }
 
+/// SPEC-M5.5-打磨.md §2："`quantbrew check` 扩展到 events.csv 与 daily↔events 交叉
+/// 检查"。`symbol` 只用于展示/事件记录里的品种字段——从文件名推导（`510300_daily.csv`
+/// -> `510300`），不要求用户额外传参数，跟 `quantbrew run` 从 `data.files` 的 key
+/// 拿到的品种名是同一套约定（`{symbol}_daily.csv`/`{symbol}_events.csv`）。
 fn check_cmd(csv_path: &std::path::Path, lenient: bool) -> anyhow::Result<()> {
     let mode = if lenient { CheckMode::Lenient } else { CheckMode::Strict };
-    let bars = qb_data::load_bars_csv(csv_path, mode)
+    let symbol = symbol_from_bars_path(csv_path);
+    let summary = qb_data::check_symbol_files(&symbol, csv_path, mode)
         .with_context(|| format!("质检 {} 失败", csv_path.display()))?;
-    println!("OK: {} 行通过质检: {}", bars.len(), csv_path.display());
+    println!("OK: {} 行行情通过质检: {}", summary.bars_rows, csv_path.display());
+    match summary.events {
+        Some((events_path, rows)) => {
+            println!("OK: {rows} 行公司行为事件通过质检（含 daily↔events 交叉检查）: {}", events_path.display());
+        }
+        None => {
+            let events_path = qb_data::derive_events_path(csv_path);
+            println!(
+                "提示: 未找到公司行为事件文件 {}（按 `{{symbol}}_events.csv` 命名约定推导），视为无公司行为——如果这个品种确实有分红/送转历史，检查文件名是否匹配约定",
+                events_path.display()
+            );
+        }
+    }
     Ok(())
+}
+
+/// 从行情 CSV 路径推导品种代码：`510300_daily.csv` -> `510300`（去掉 `_daily` 后缀）；
+/// 不是这个命名形态时退化为整个文件名主干（跟 `qb_data::derive_events_path` 的
+/// stem 处理是同一条规则，但这里只是要一个"看起来对"的展示用符号，不要求跟数据侧
+/// 严格一致——`quantbrew check` 本来就是单文件独立质检，不需要 `data.files` 里的
+/// 权威品种名）。
+fn symbol_from_bars_path(path: &std::path::Path) -> Symbol {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let name = stem.strip_suffix("_daily").unwrap_or(&stem);
+    Symbol::from(name)
 }
 
 fn schema_cmd() -> anyhow::Result<()> {
@@ -108,7 +190,9 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library
     let market_data = qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref()).with_context(|| {
         let paths: Vec<String> = files.values().map(|p| p.display().to_string()).collect();
         format!(
-            "加载行情数据失败（配置 {} 中声明的数据文件: {}）",
+            "加载行情数据失败（配置 {} 中声明的数据文件: {}）。\
+            下一步：确认这些路径存在、且是相对于当前工作目录（不是配置文件所在目录）——\
+            可以先用 `quantbrew check <路径>` 单独质检某一个文件，缩小问题范围",
             config_path.display(),
             paths.join(", ")
         )

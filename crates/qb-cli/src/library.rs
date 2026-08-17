@@ -95,10 +95,22 @@ pub fn write_to_library(
 }
 
 /// `quantbrew library <dir>`：读 `index.jsonl`，按策略分组输出对比表。
+/// SPEC-M5.5-打磨.md §4（错误信息巡检）：`<dir>` 从没被 `quantbrew run --library <dir>`
+/// 写过是高频误用场景（用户以为随便指一个目录就能看到"历史对比表"，但这个命令读的是
+/// 那个目录下 `quantbrew run` 自己维护的 index.jsonl，不会去扫描目录里任意 CSV/JSON）；
+/// 错误信息里显式点出这一点 + 下一步该跑哪条命令，而不是只把 OS 的
+/// "文件不存在"原样透传出去。
 pub fn library_cmd(dir: &Path) -> anyhow::Result<()> {
     let index_path = dir.join("index.jsonl");
-    let content = std::fs::read_to_string(&index_path)
-        .with_context(|| format!("读取策略库索引 {} 失败", index_path.display()))?;
+    let content = std::fs::read_to_string(&index_path).with_context(|| {
+        format!(
+            "读取策略库索引 {} 失败——这个目录可能还没有被 `quantbrew run ... --library {}` 写过任何一次运行。\
+            下一步：先用 `quantbrew run <config.toml> --library {}` 至少跑一次，再回来看对比表",
+            index_path.display(),
+            dir.display(),
+            dir.display()
+        )
+    })?;
 
     let mut records = Vec::new();
     for (i, line) in content.lines().enumerate() {
@@ -342,6 +354,10 @@ mod tests {
                 avg_holdings: 0.0,
                 turnover: None,
                 halt_rejections: 0,
+                sortino: None,
+                alpha: None,
+                beta: None,
+                monthly_returns: vec![],
             },
             report_path: PathBuf::from("/tmp/report.json"),
         }

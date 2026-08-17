@@ -1,0 +1,162 @@
+# ============================================================================
+# QuantBrew 配置教学模板：全字段带中文注释，直接复制这份文件改造即可。
+#
+# 这份模板本身是可以直接跑的（用仓库自带的真实数据）：
+#   cargo run -p qb-cli -- run configs/TEMPLATE-注释版.toml --out report.json
+#   cargo run -p qb-cli -- walkforward configs/TEMPLATE-注释版.toml --out wf.json
+# （[strategy] 给 `run` 用，[walkforward] 给 `walkforward` 用，两条命令各自只看自己
+#  需要的那部分，互不干扰——同一份文件可以同时演示两条命令。）
+#
+# 权威来源提醒：这份文件是"人读的字段速查表"，机读的 JSON Schema 见
+# `cargo run -p qb-cli -- schema`（两者绑定测试过，不会互相矛盾）；真正的契约文档
+# 是 docs/SPEC-*.md，这份模板只是抄配置的起点，不是契约本身。
+# ============================================================================
+
+[data]
+# 必需。symbol -> 行情 CSV 路径，至少一个品种。
+# CSV 表头固定为：date,open,high,low,close,volume,amount,adj_close
+#   - date: YYYY-MM-DD，必须严格递增（同一文件内不能乱序/重复）。
+#   - open/high/low/close: 当日原始价（不复权），必须 > 0，且满足 low<=open/close<=high。
+#   - volume/amount: 成交量/成交额，必须 > 0。
+#   - adj_close: 后复权收盘价（直存，不是乘法因子），供策略/指标计算用；账务/撮合
+#     只用原始价字段。这一列是 v2 格式新增的必需列，7 列的旧版 v1 CSV 会在加载时
+#     报清晰的错误（提示用 scripts/ 管道重新生成）。
+# 同目录下如果存在 `{symbol}_events.csv`（表头 ex_date,cash_per_share,share_ratio），
+# 会按约定自动一并加载（公司行为：分红/送转）；不存在就当作"该标的无公司行为"，
+# 不是错误。
+files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv" }
+
+[data.sanity]
+# 可选整段：锚点质检，"这批数据看起来靠谱吗"的兜底检查，不写就跳过。
+# 相邻两日复权价单日波动超过这个比例（0~1 之间的小数）就报错（Strict）或警告
+# （--lenient）。常见取值：ETF/大盘蓝筹 0.21~0.25，波动大的个股可以适当调大。
+max_daily_move = 0.25
+# 可选：[最低, 最高]，最新一天的原始收盘价必须落在这个区间内（元）。按标的池的实际
+# 价格量级设置——多标的池里价格跨度很大时（比如几元的 ETF 混几百元的个股），这个
+# 检查对整个池不适用，可以整行省略（参考 configs/momentum_10.toml 的注释）。
+# last_close_range = [3, 6]
+
+[engine]
+# 必需：初始资金（元），必须 > 0。
+initial_cash = 1_000_000.0
+# 必需："ashare"（T+1、涨跌停±9.9%、100股/手）或 "crypto"（占位符，目前全部放行、
+# 不做限制——真要测 crypto 策略需要先补杠杆/资金费率等规则，见 DEVELOPMENT.md）。
+rules = "ashare"
+# 可选（默认 0）：滑点，万分之几。买入价=开盘价×(1+slippage_bps/10000)，卖出反向。
+slippage_bps = 2.0
+
+[cost]
+# 必需：佣金费率，万分之几，双边收取。
+commission_bps = 2.5
+# 必需：单笔最低佣金（元）：`max(成交额×commission_bps/10000, min_commission)`。
+min_commission = 5.0
+# 可选（默认 0）：印花税率，万分之几，仅卖出收取（A股规则）。ETF 通常设 0（无印花税），
+# 普通股设 > 0（参考 configs/sma_510300.toml vs sma_600519.toml 的对比）。
+stamp_bps = 5.0
+
+[strategy]
+# 必需（`quantbrew run` 用；`quantbrew walkforward` 不需要，见下面的 [walkforward]）。
+# kind 的合法值：sma_cross | buy_and_hold | cs_momentum | equal_weight_hold | factor_combo
+#
+# 这里示范 factor_combo（配置驱动的多因子截面组合选股，路线A.5——因子怎么算是内核里
+# 审过的代码，"用哪些因子、怎么配权"是配置自由发挥的部分）：
+kind = "factor_combo"
+# factor_combo/cs_momentum 共用：每次再平衡选取的标的数，必须 >= 1。
+top_k = 3
+# factor_combo/cs_momentum 共用：每隔多少个交易日再平衡一次，必须 >= 1。
+rebalance_days = 20
+# 目标总仓位权重，(0, 1]（不是杠杆）。所有 kind 都需要这个字段。
+weight = 0.95
+
+# 仅 factor_combo 需要：至少一个 [[strategy.factors]] 条目。
+# name 必须是注册表里的因子之一：
+#   momentum       = adj_close_t/adj_close_{t-lookback} - 1（lookback>=2）
+#   reversal       = -(同上)，短期反转（lookback>=2）
+#   low_volatility = -(lookback 日日收益率样本标准差)，低波动者分高（lookback>=5）
+# weight 是这个因子在综合分里的线性权重，不要求归一（只有相对比例有意义），可以为负
+# （反向贡献）。综合分做法：每个因子在当日截面上先做 z-score 标准化，再按 weight
+# 线性加总。
+[[strategy.factors]]
+name = "momentum"
+lookback = 120
+weight = 0.6
+
+[[strategy.factors]]
+name = "reversal"
+lookback = 10
+weight = 0.4
+
+# 如果换成别的 kind，对应字段示例：
+# kind = "sma_cross"  需要 fast（快线窗口，>=1）、slow（慢线窗口，>=1 且 > fast）
+# kind = "buy_and_hold"       只需要 weight
+# kind = "equal_weight_hold"  只需要 weight（每标的分到 weight/N，N=data.files 的标的数）
+
+[benchmark]
+# 必需：跟 [strategy] 同一个形状，用作对比的基准策略。最常见搭配：
+# 主动策略配 equal_weight_hold/buy_and_hold 作基准，回答"选股/择时有没有创造超额"。
+kind = "equal_weight_hold"
+weight = 1.0
+
+[risk]
+# 可选整段：风控叠加层，三项独立可选（只写其中一项也合法）。策略产出信号之后、
+# 转成订单之前依次生效：1.集中度钳制 -> 2.波动率目标缩放 -> 3.回撤熔断。
+# 不写这一整段 = 无风控叠加层，行为跟没有这个功能之前完全一样（零回归）。
+
+# --- 回撤熔断（max_drawdown 与 cooldown_days 必须一起配置或都不配）---
+# 当日权益较历史峰值回撤超过这个比例就整体覆盖信号为清仓，(0, 1]。
+max_drawdown = 0.20
+# 熔断后的冷静期（交易日），必须 >= 1：这段时间内持续强制清仓；冷静期结束的下一天
+# 恢复正常放行、峰值基准重置为恢复日权益（防止立即二次触发）。
+cooldown_days = 20
+
+# --- 波动率目标缩放（vol_target_annual 与 vol_lookback 必须一起配置或都不配）---
+# 年化波动率目标：仓位按 min(1, 目标/已实现年化波动) 缩放，只会缩量不会加杠杆。
+vol_target_annual = 0.15
+# 已实现波动率的滑动窗口（交易日），必须 >= 2（样本标准差需要至少 2 个点）。
+vol_lookback = 20
+
+# --- 集中度钳制（可以单独配置，不需要跟别的风控项搭配）---
+# 单标的目标权重上限，(0, 1]：任何信号的 target_weight 超过这个值都会被钳到这个值。
+max_position_weight = 0.40
+
+# 可选（默认 false）：[risk] 默认只作用于 [strategy]，不作用于 [benchmark]（基准是
+# "什么都不做的参照系"，被熔断后永久空仓的一次性策略——比如 equal_weight_hold/
+# buy_and_hold——会失去可比性）。显式设 true 才会让基准也一起受风控约束。
+# apply_to_benchmark = false
+
+# ============================================================================
+# 下面这段 [walkforward] 只给 `quantbrew walkforward` 用；`quantbrew run` 完全
+# 忽略这一段（两条命令读的是同一份文件里各自需要的部分）。
+# ============================================================================
+[walkforward]
+# 训练窗长度（交易日），必须 >= 126（约半年）。
+train_days = 504
+# 测试窗长度（交易日），必须 >= 21。
+test_days = 126
+# 指标预热天数：每个训练/测试窗向前多垫这么多根 bar 只喂策略/算子、不产生交易，
+# 让长 lookback 的候选在窗口"正式开始"时已经有足够历史可以打分。真正的下界是
+# "网格里最大 required_history + 5"（factor_combo 是因子 lookback 的最大值，
+# cs_momentum 是 lookback，sma_cross 是 slow），配置不够会在加载期报错并给出建议值。
+warmup_days = 130
+# 训练窗内选参依据："sharpe" | "calmar" | "total_return"。
+metric = "sharpe"
+
+# 参数网格：每一项是一份完整的策略参数（跟 [strategy] 同一个形状），至少一项。
+# `[[walkforward.grid.factors]]` 紧跟在某个 `[[walkforward.grid]]` 之后，属于
+# "刚刚这一个"网格候选（TOML 嵌套数组表语法）。
+[[walkforward.grid]]
+kind = "factor_combo"
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+[[walkforward.grid.factors]]
+name = "momentum"
+lookback = 120
+weight = 1.0
+
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 60
+top_k = 3
+rebalance_days = 20
+weight = 0.95

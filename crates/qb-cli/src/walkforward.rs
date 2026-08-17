@@ -269,7 +269,8 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
     let market_data = qb_data::load_market_data(&files, qb_data::CheckMode::Strict, cfg.data.sanity.as_ref()).with_context(|| {
         let paths: Vec<String> = files.values().map(|p| p.display().to_string()).collect();
         format!(
-            "加载行情数据失败（配置 {} 中声明的数据文件: {}）",
+            "加载行情数据失败（配置 {} 中声明的数据文件: {}）。\
+            下一步：确认这些路径存在、且是相对于当前工作目录——可以先用 `quantbrew check <路径>` 单独质检某一个文件",
             config_path.display(),
             paths.join(", ")
         )

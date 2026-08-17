@@ -27,6 +27,12 @@ use qb_data::MarketData;
 #[derive(Debug, Clone)]
 pub struct EngineOutput {
     pub equity_curve: Vec<(NaiveDate, f64)>,
+    /// 每日快照时刻的账户现金（SPEC-M5.5-打磨.md §2：账务守恒 property 测试要独立
+    /// 核对"每日 cash >= 0"与"equity == cash + Σshares×close"，需要逐日 cash 快照，
+    /// 不能只从期末 `final_portfolio.cash` 反推。纯粹是新增的可观测量，不参与任何
+    /// 撮合/账务计算，不影响现有行为——`qb-cli` 目前不消费这个字段，`RunResult`/
+    /// `report.json` 不受影响，零回归）。与 `equity_curve` 同一时刻、同序对齐。
+    pub cash_curve: Vec<(NaiveDate, f64)>,
     /// 每日快照时刻持有的（份额 > 0 的）distinct 标的数（SPEC-M3-增量.md §3.4："平均
     /// 持仓标的数"要用到）。与 `equity_curve` 同一时刻、同一长度、同序对齐。
     pub holdings_curve: Vec<(NaiveDate, usize)>,
@@ -107,6 +113,7 @@ impl<'a> Engine<'a> {
         let mut risk_events = Vec::new();
         let mut risk_overlay = self.risk.map(RiskOverlay::new);
         let mut equity_curve = Vec::new();
+        let mut cash_curve = Vec::new();
         let mut holdings_curve = Vec::new();
 
         for &date in self.data.dates() {
@@ -202,6 +209,7 @@ impl<'a> Engine<'a> {
             //     交易过，这里不需要特殊赋值，自然成立）。
             if !is_warmup {
                 equity_curve.push((date, equity));
+                cash_curve.push((date, portfolio.cash));
                 // positions 只保留 shares>0 的持仓（M1 起就有的不变量：卖光即从 map 移除，
                 // 见 process_order 的 Sell 分支），所以这里直接数 map 长度即可，不需要再
                 // 过滤一遍。
@@ -211,6 +219,7 @@ impl<'a> Engine<'a> {
 
         EngineOutput {
             equity_curve,
+            cash_curve,
             holdings_curve,
             fills,
             rejections,

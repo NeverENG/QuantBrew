@@ -3,7 +3,7 @@
 //! 只依赖 qb-core（+ serde/chrono）。不做任何 IO 之外的事——报告的输入是引擎已经跑完的
 //! `EngineOutput` 等价数据（这里用 `RunResult`），不重新触碰 qb-data/qb-engine。
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use qb_core::{CorporateEventRecord, Fill, Rejection, RiskEvent, Symbol};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,35 @@ pub struct Metrics {
     /// 停牌拒单计数（SPEC-M3-增量.md §3.4）：`Rejection.reason` 含"停牌"字样的条数
     /// （引擎里"当日无 bar，无法撮合"这条路径的措辞固定含"停牌"二字，见 qb-engine）。
     pub halt_rejections: usize,
+    /// Sortino 比率（SPEC-M5.5-打磨.md §3，rf=0）：跟 Sharpe 同一个分子（日收益率
+    /// 均值），分母换成"下行波动"——只用日收益率 < 0 的那些点，样本标准差(ddof=1)，
+    /// 但分母的样本数仍取全部交易日数 n（不是只数负收益的天数），即
+    /// `downside_var = Σ_{r<0} r² / (n-1)`（裁量决定：这是"目标下行方差"以 rf=0 为
+    /// 目标、按全周期样本数取 ddof=1 的口径，跟标准 Sortino 教科书公式用 1/n 而非
+    /// 1/(n-1) 略有差异，但跟本项目 Sharpe/年化波动统一用 ddof=1 的既有口径保持一致，
+    /// 见 SPEC §3 的要求"与既有口径一致，ddof=1"）。分母为 0（没有任何下行日，或
+    /// 交易日数<2）时为 `None`，同 Sharpe 的除零防护。
+    pub sortino: Option<f64>,
+    /// 相对基准的 alpha（SPEC-M5.5-打磨.md §3）：策略日收益率对基准日收益率做 OLS
+    /// 回归，`alpha_annualized = (mean(r_s) - beta*mean(r_b)) × 252`。只在
+    /// `build_report` 里为 `strategy_metrics` 填充（基准相对自己求 alpha/beta 没有
+    /// 意义）；单独调用 `compute_metrics` 时恒为 `None`（拿不到基准数据）。
+    pub alpha: Option<f64>,
+    /// 相对基准的 beta（同上 OLS 回归的斜率）：`beta = Cov(r_s,r_b) / Var(r_b)`。
+    /// 基准日收益率方差为 0（比如基准是纯现金策略）或两条日收益率序列长度不一致
+    /// （日期轴没对齐，"基准列不适用"）时为 `None`。
+    pub beta: Option<f64>,
+    /// 月度收益表（SPEC-M5.5-打磨.md §3）：只进 JSON，终端不打印（避免表格过宽）。
+    /// 每个月的收益率 = 月末权益/月初权益(=上月末权益，第一个月是 initial_cash) − 1。
+    pub monthly_returns: Vec<MonthlyReturn>,
+}
+
+/// 单个月份的收益率（`Metrics::monthly_returns` 的元素）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MonthlyReturn {
+    pub year: i32,
+    pub month: u32,
+    pub return_pct: f64,
 }
 
 const TRADING_DAYS_PER_YEAR: f64 = 252.0;
@@ -120,6 +149,9 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
 
     let halt_rejections = result.rejections.iter().filter(|r| r.reason.contains("停牌")).count();
 
+    let sortino = compute_sortino(&daily_returns, mean);
+    let monthly_returns = compute_monthly_returns(curve, initial);
+
     Metrics {
         total_return,
         annualized_return,
@@ -137,7 +169,110 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
         avg_holdings,
         turnover,
         halt_rejections,
+        sortino,
+        alpha: None,
+        beta: None,
+        monthly_returns,
     }
+}
+
+/// Sortino 比率（见 `Metrics::sortino` 文档注释的口径说明）：分子跟 Sharpe 共用同一个
+/// `mean`（日收益率均值，rf=0），分母是"目标下行方差"的平方根再年化。
+fn compute_sortino(daily_returns: &[f64], mean: f64) -> Option<f64> {
+    let n = daily_returns.len();
+    if n < 2 {
+        return None;
+    }
+    let downside_sq_sum: f64 = daily_returns.iter().filter(|r| **r < 0.0).map(|r| r * r).sum();
+    let downside_var = downside_sq_sum / (n as f64 - 1.0);
+    if downside_var <= 0.0 {
+        return None;
+    }
+    let downside_dev = downside_var.sqrt();
+    Some((mean / downside_dev) * TRADING_DAYS_PER_YEAR.sqrt())
+}
+
+/// 月度收益表（见 `Metrics::monthly_returns` 文档注释的口径说明）：按 `(year, month)`
+/// 分组 `equity_curve`，每组的收益率 = 组内最后一个权益点 / 组开始前的权益 − 1
+/// （"组开始前的权益" = 上一组最后一个权益点，第一组则是 `initial_cash`）。
+fn compute_monthly_returns(curve: &[(NaiveDate, f64)], initial_cash: f64) -> Vec<MonthlyReturn> {
+    let mut out = Vec::new();
+    let mut month_start_equity = initial_cash;
+    let mut current_key: Option<(i32, u32)> = None;
+    let mut last_in_month = initial_cash;
+
+    let flush = |out: &mut Vec<MonthlyReturn>, key: (i32, u32), start_equity: f64, end_equity: f64| {
+        let ret = if start_equity > 0.0 { end_equity / start_equity - 1.0 } else { 0.0 };
+        out.push(MonthlyReturn {
+            year: key.0,
+            month: key.1,
+            return_pct: ret,
+        });
+    };
+
+    for (date, eq) in curve {
+        let key = (date.year(), date.month());
+        match current_key {
+            None => {
+                current_key = Some(key);
+                last_in_month = *eq;
+            }
+            Some(k) if k == key => {
+                last_in_month = *eq;
+            }
+            Some(k) => {
+                flush(&mut out, k, month_start_equity, last_in_month);
+                month_start_equity = last_in_month;
+                current_key = Some(key);
+                last_in_month = *eq;
+            }
+        }
+    }
+    if let Some(k) = current_key {
+        flush(&mut out, k, month_start_equity, last_in_month);
+    }
+    out
+}
+
+/// 相对基准的 alpha/beta（SPEC-M5.5-打磨.md §3，OLS）：`beta = Cov(r_s,r_b)/Var(r_b)`，
+/// `alpha_annualized = (mean(r_s) - beta×mean(r_b)) × 252`。只有 `build_report`
+/// 调用（需要同时拿到策略和基准两条 `RunResult`），单独用 `compute_metrics` 时
+/// `Metrics.alpha`/`beta` 恒为 `None`。
+///
+/// "基准列不适用"（SPEC 原文）时返回 `(None, None)`：两条日收益率序列长度不一致
+/// （日期轴没对齐，常见于 walk-forward 的窗口化切片）、天数<2、或基准方差为 0
+/// （比如基准是从不交易的纯现金策略，日收益率恒为 0，回归无意义）。
+fn compute_alpha_beta(strategy: &RunResult, benchmark: &RunResult) -> (Option<f64>, Option<f64>) {
+    let r_s = daily_returns_of(&strategy.equity_curve, strategy.initial_cash);
+    let r_b = daily_returns_of(&benchmark.equity_curve, benchmark.initial_cash);
+    if r_s.len() != r_b.len() || r_s.len() < 2 {
+        return (None, None);
+    }
+    let n = r_s.len() as f64;
+    let mean_s = r_s.iter().sum::<f64>() / n;
+    let mean_b = r_b.iter().sum::<f64>() / n;
+    let cov: f64 = r_s.iter().zip(r_b.iter()).map(|(s, b)| (s - mean_s) * (b - mean_b)).sum::<f64>() / (n - 1.0);
+    let var_b: f64 = r_b.iter().map(|b| (b - mean_b).powi(2)).sum::<f64>() / (n - 1.0);
+    if var_b <= 0.0 {
+        return (None, None);
+    }
+    let beta = cov / var_b;
+    let alpha_daily = mean_s - beta * mean_b;
+    (Some(alpha_daily * TRADING_DAYS_PER_YEAR), Some(beta))
+}
+
+/// 从权益曲线重算日收益率序列（与 `compute_metrics` 内部的逻辑一致，独立抽出来给
+/// `compute_alpha_beta` 复用，避免两处口径悄悄分叉）。
+fn daily_returns_of(curve: &[(NaiveDate, f64)], initial_cash: f64) -> Vec<f64> {
+    let mut out = Vec::with_capacity(curve.len());
+    let mut prev = initial_cash;
+    for (_, eq) in curve {
+        if prev > 0.0 {
+            out.push((eq - prev) / prev);
+        }
+        prev = *eq;
+    }
+    out
 }
 
 /// 年化换手率（SPEC-M3-增量.md §3.4）：`Σ|成交额| / 2 / 日均权益 × 252 / 天数`。
@@ -267,10 +402,18 @@ pub struct Report {
 }
 
 pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
+    let mut strategy_metrics = compute_metrics(strategy);
+    // 相对基准的 alpha/beta（SPEC-M5.5-打磨.md §3）只在这里（两条 RunResult 都到手时）
+    // 才能算，`compute_metrics` 本身拿不到基准数据，所以先算好再回填。基准自己的
+    // alpha/beta 恒为 None（"相对自己"没有意义）。
+    let (alpha, beta) = compute_alpha_beta(strategy, benchmark);
+    strategy_metrics.alpha = alpha;
+    strategy_metrics.beta = beta;
+
     Report {
         strategy_name: strategy.name.clone(),
         benchmark_name: benchmark.name.clone(),
-        strategy_metrics: compute_metrics(strategy),
+        strategy_metrics,
         benchmark_metrics: compute_metrics(benchmark),
         strategy_equity_curve: strategy.equity_curve.clone(),
         benchmark_equity_curve: benchmark.equity_curve.clone(),
@@ -310,6 +453,12 @@ pub fn render_table(report: &Report) -> String {
             fmt_opt(report.benchmark_metrics.sharpe),
         ),
         (
+            // SPEC-M5.5-打磨.md §3：Sortino（下行波动，rf=0），跟 Sharpe 挨着放。
+            "Sortino",
+            fmt_opt(report.strategy_metrics.sortino),
+            fmt_opt(report.benchmark_metrics.sortino),
+        ),
+        (
             "最大回撤",
             fmt_pct(report.strategy_metrics.max_drawdown),
             fmt_pct(report.benchmark_metrics.max_drawdown),
@@ -318,6 +467,18 @@ pub fn render_table(report: &Report) -> String {
             "Calmar",
             fmt_opt(report.strategy_metrics.calmar),
             fmt_opt(report.benchmark_metrics.calmar),
+        ),
+        (
+            // SPEC-M5.5-打磨.md §3：相对基准的 alpha/beta，只有 strategy 侧有意义
+            // （基准相对自己求 alpha/beta 没有意义，恒为 N/A）。
+            "Alpha(年化)",
+            fmt_opt_pct(report.strategy_metrics.alpha),
+            "N/A".to_string(),
+        ),
+        (
+            "Beta",
+            fmt_opt(report.strategy_metrics.beta),
+            "N/A".to_string(),
         ),
         (
             "交易次数",
@@ -400,7 +561,29 @@ pub fn render_table(report: &Report) -> String {
     for (label, s, b) in rows {
         out.push_str(&format!("{label:<label_w$}{s:>col_w$}{b:>col_w$}\n"));
     }
+
+    // SPEC-M5.5-打磨.md §3："终端报告尾部追加一行结论提示：策略相对基准的年化超额"。
+    // 裁量决定（超出 SPEC 字面要求，SPEC 本身允许"做不到跨命令提示就只做超额收益行"）：
+    // 只实现超额收益这一行，不实现"该参数是否经过 walkforward 样本外验证"的提示——
+    // 后者需要在 `quantbrew run` 里反查一个可能存在的策略库目录、按参数指纹匹配
+    // `index.jsonl`/walk-forward 报告里的记录，这是跨命令的状态关联，`run` 命令本身
+    // 现在完全不知道"策略库目录在哪"（`--library` 只在写入时才知道，`--out`/无参数
+    // 时压根不涉及策略库），要做到这一点需要新增命令行参数、读取并解析另一个文件、
+    // 处理"找不到匹配记录"等一系列新分支——超出"不引入复杂状态"这条限速带，所以只做
+    // 前半句，如 SPEC 原文允许的那样。
+    let excess_return = report.strategy_metrics.annualized_return - report.benchmark_metrics.annualized_return;
+    out.push_str(&format!(
+        "\n结论：{} 相对 {} 的年化超额收益为 {}\n",
+        report.strategy_name,
+        report.benchmark_name,
+        fmt_pct_signed(excess_return)
+    ));
+
     out
+}
+
+fn fmt_pct_signed(x: f64) -> String {
+    format!("{:+.2}%", x * 100.0)
 }
 
 fn fmt_pct(x: f64) -> String {
@@ -691,5 +874,144 @@ mod tests {
         assert!(table.contains("风控干预次数"));
         let row = table.lines().find(|l| l.contains("风控干预次数")).unwrap();
         assert!(row.contains('2'), "策略侧应显示 2 次干预: {row}");
+    }
+
+    // --- SPEC-M5.5-打磨.md §3：Sortino / alpha·beta / 月度收益表 ---
+
+    fn curve_from_returns(returns: &[f64], initial_cash: f64) -> Vec<(NaiveDate, f64)> {
+        let mut nav = initial_cash;
+        returns
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                nav *= 1.0 + r;
+                (d(i as u32 + 1), nav)
+            })
+            .collect()
+    }
+
+    fn result_with_returns(name: &str, returns: &[f64], initial_cash: f64) -> RunResult {
+        RunResult {
+            name: name.to_string(),
+            equity_curve: curve_from_returns(returns, initial_cash),
+            fills: vec![],
+            rejections: vec![],
+            corporate_events: vec![],
+            risk_events: vec![],
+            holdings_curve: vec![],
+            initial_cash,
+        }
+    }
+
+    #[test]
+    fn sortino_matches_formula_computed_independently_in_test() {
+        // 日收益率 [0.02, -0.01, 0.01, -0.03]：均值=-0.0025；下行样本={-0.01,-0.03}，
+        // downside_var(ddof=1) = (0.01²+0.03²)/(4-1) = 0.001/3；downside_dev=sqrt(此值)；
+        // sortino = (mean/downside_dev) × sqrt(252)。在测试里独立算一遍公式比对，不是
+        // 抄一个凭空敲出来的小数。
+        let returns = [0.02_f64, -0.01, 0.01, -0.03];
+        let result = result_with_returns("t", &returns, 100.0);
+        let m = compute_metrics(&result);
+
+        let mean = returns.iter().sum::<f64>() / returns.len() as f64;
+        let downside_var: f64 = returns.iter().filter(|r| **r < 0.0).map(|r| r * r).sum::<f64>() / (returns.len() as f64 - 1.0);
+        let expected = (mean / downside_var.sqrt()) * (252.0_f64).sqrt();
+
+        let got = m.sortino.expect("有下行日，应该有值");
+        assert!((got - expected).abs() < 1e-9, "got {got}, want {expected}");
+    }
+
+    #[test]
+    fn sortino_is_none_when_no_downside_days() {
+        // 全部是非负收益，没有下行日 -> downside_var=0 -> None（同 Sharpe 的除零防护）。
+        let returns = [0.01_f64, 0.02, 0.0, 0.03];
+        let result = result_with_returns("t", &returns, 100.0);
+        let m = compute_metrics(&result);
+        assert_eq!(m.sortino, None);
+    }
+
+    #[test]
+    fn alpha_beta_recovers_exact_linear_relationship() {
+        // 策略日收益率是基准日收益率的精确线性函数：r_s = 2×r_b + 0.001。
+        // OLS 应该精确恢复 beta=2.0，alpha_daily=0.001（年化=0.001×252=0.252）。
+        let benchmark_returns = [0.01_f64, -0.01, 0.02, -0.02, 0.015, -0.005];
+        let strategy_returns: Vec<f64> = benchmark_returns.iter().map(|r| 2.0 * r + 0.001).collect();
+
+        let strategy = result_with_returns("strategy", &strategy_returns, 100.0);
+        let benchmark = result_with_returns("benchmark", &benchmark_returns, 100.0);
+        let report = build_report(&strategy, &benchmark);
+
+        let beta = report.strategy_metrics.beta.expect("方差非零应该有值");
+        let alpha = report.strategy_metrics.alpha.expect("方差非零应该有值");
+        assert!((beta - 2.0).abs() < 1e-9, "beta got {beta}, want 2.0");
+        assert!((alpha - 0.001 * 252.0).abs() < 1e-9, "alpha got {alpha}, want {}", 0.001 * 252.0);
+
+        // 基准自己没有"相对自己"的 alpha/beta。
+        assert_eq!(report.benchmark_metrics.alpha, None);
+        assert_eq!(report.benchmark_metrics.beta, None);
+    }
+
+    #[test]
+    fn alpha_beta_none_when_return_series_length_mismatch() {
+        // 策略/基准的权益曲线长度不一致（日期轴没对齐，比如 walk-forward 窗口化场景）
+        // ——"基准列不适用"，应该是 None，不是 panic 或算出误导性的数字。
+        let strategy = result_with_returns("strategy", &[0.01, 0.02, -0.01], 100.0);
+        let benchmark = result_with_returns("benchmark", &[0.01, 0.02], 100.0);
+        let report = build_report(&strategy, &benchmark);
+        assert_eq!(report.strategy_metrics.alpha, None);
+        assert_eq!(report.strategy_metrics.beta, None);
+    }
+
+    #[test]
+    fn alpha_beta_none_when_benchmark_variance_is_zero() {
+        // 基准日收益率恒为 0（比如从不交易的纯现金基准）——方差为 0，回归无意义。
+        let strategy = result_with_returns("strategy", &[0.01, 0.02, -0.01, 0.005], 100.0);
+        let benchmark = result_with_returns("benchmark", &[0.0, 0.0, 0.0, 0.0], 100.0);
+        let report = build_report(&strategy, &benchmark);
+        assert_eq!(report.strategy_metrics.alpha, None);
+        assert_eq!(report.strategy_metrics.beta, None);
+    }
+
+    #[test]
+    fn monthly_returns_groups_by_calendar_month_and_chains_from_previous_month_end() {
+        // Jan: initial_cash=100 -> 2024-01-15 涨到 110（Jan 收益=10%）。
+        // Feb: 2024-02-10 跌到 99（相对 Jan 末 110：-10%），2024-02-20 回到 105
+        //   （相对 Jan 末 110：105/110-1，不是相对 Feb 第一天）。
+        let curve = vec![
+            (NaiveDate::from_ymd_opt(2024, 1, 15).unwrap(), 110.0),
+            (NaiveDate::from_ymd_opt(2024, 2, 10).unwrap(), 99.0),
+            (NaiveDate::from_ymd_opt(2024, 2, 20).unwrap(), 105.0),
+        ];
+        let result = RunResult {
+            name: "t".to_string(),
+            equity_curve: curve,
+            fills: vec![],
+            rejections: vec![],
+            corporate_events: vec![],
+            risk_events: vec![],
+            holdings_curve: vec![],
+            initial_cash: 100.0,
+        };
+        let m = compute_metrics(&result);
+        assert_eq!(m.monthly_returns.len(), 2);
+        assert_eq!(m.monthly_returns[0].year, 2024);
+        assert_eq!(m.monthly_returns[0].month, 1);
+        assert!((m.monthly_returns[0].return_pct - 0.10).abs() < 1e-9);
+        assert_eq!(m.monthly_returns[1].month, 2);
+        let expected_feb = 105.0 / 110.0 - 1.0;
+        assert!((m.monthly_returns[1].return_pct - expected_feb).abs() < 1e-9);
+    }
+
+    #[test]
+    fn render_table_includes_sortino_alpha_beta_rows_and_conclusion_line() {
+        let strategy = result_with_returns("strategy(x)", &[0.02, 0.01, -0.01, 0.03], 100.0);
+        let benchmark = result_with_returns("benchmark(y)", &[0.01, 0.005, -0.005, 0.01], 100.0);
+        let report = build_report(&strategy, &benchmark);
+        let table = render_table(&report);
+        assert!(table.contains("Sortino"));
+        assert!(table.contains("Alpha"));
+        assert!(table.contains("Beta"));
+        assert!(table.contains("结论"), "应该有结论提示行: {table}");
+        assert!(table.contains("年化超额收益"), "结论行应该提到年化超额收益: {table}");
     }
 }

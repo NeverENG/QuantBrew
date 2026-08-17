@@ -127,10 +127,26 @@ pub struct WalkForwardConfig {
     pub warmup_days: usize,
 }
 
+/// SPEC-M5.5-打磨.md §4（错误信息巡检）：这两条 `map_err` 是"文件不存在"/"TOML 语法
+/// 或字段类型错误"这两类高频错误的唯一入口，各自都补了"下一步建议"——前者提醒检查
+/// 相对路径是不是相对于当前工作目录（这是最常见的踩坑点：从仓库根目录之外的地方
+/// 运行 `quantbrew`），后者指向 `quantbrew schema`/`configs/TEMPLATE-注释版.toml`
+/// （`toml` crate 自己的报错已经很清楚地指出行号/列号/期望类型，这里只是在那基础上
+/// 补一句"接下来去哪查字段定义"）。
 pub fn load_config(path: &std::path::Path) -> anyhow::Result<Config> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| anyhow::anyhow!("读取配置文件 {} 失败: {e}", path.display()))?;
-    let cfg: Config = toml::from_str(&text)
-        .map_err(|e| anyhow::anyhow!("解析配置文件 {} 失败: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        anyhow::anyhow!(
+            "读取配置文件 {} 失败: {e}。下一步：确认路径拼写正确、且是相对于当前工作目录（不是仓库根目录）——\
+            如果是从别的目录运行 `quantbrew`，试试改用绝对路径或加 `./` 前缀",
+            path.display()
+        )
+    })?;
+    let cfg: Config = toml::from_str(&text).map_err(|e| {
+        anyhow::anyhow!(
+            "解析配置文件 {} 失败: {e}\n下一步：TOML 语法或字段类型不对（比如数字字段被写成了带引号的字符串）；\
+            完整字段说明见 `quantbrew schema` 或 configs/TEMPLATE-注释版.toml",
+            path.display()
+        )
+    })?;
     Ok(cfg)
 }

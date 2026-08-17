@@ -240,8 +240,14 @@ pub fn approx_zero(x: f64) -> bool {
 ///
 /// 校验路径全部返回本类型，不再 panic：SPEC-M1/M2 时期 `SmaCross::new` 里的
 /// `assert!(fast < slow)` 是本次增量要清除的唯一一处 panic 路径（见 qb-strategies）。
+///
+/// SPEC-M5.5-打磨.md §4（错误信息巡检）：错误信息必须包含"出错的东西/期望的样子/
+/// 下一步建议"三段，缺一不可。前两段（`field`/`value`/`expected`）本来就是结构化字段，
+/// 这里在 `Display` 里统一追加第三段"下一步建议"——这是唯一一处改动就能同时升级
+/// 全部结构化配置错误（策略参数、风控参数、因子参数……几十个校验点）的地方，比在每个
+/// 校验函数里各自补一遍建议文字更不容易漏、也不会几处措辞不一致。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("字段 `{field}` 非法：{value}（合法范围：{expected}）")]
+#[error("字段 `{field}` 非法：{value}（合法范围：{expected}）。下一步：运行 `quantbrew schema` 查看完整字段说明，或参考 configs/TEMPLATE-注释版.toml 里的示例")]
 pub struct ConfigError {
     pub field: String,
     pub value: String,

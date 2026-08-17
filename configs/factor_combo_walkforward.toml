@@ -4,6 +4,8 @@
 # 规则完全一样，区别是把 cs_momentum 网格换成 factor_combo 网格（验证 factor_combo
 # 作为网格候选时的预热/选参跟 cs_momentum 一样正常工作）。运行：
 #   cargo run -p qb-cli -- walkforward configs/factor_combo_walkforward.toml --out wf_factor.json
+#
+# 完整字段清单+每个字段的取值范围/含义，见 configs/TEMPLATE-注释版.toml。
 
 [data]
 files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
@@ -33,6 +35,11 @@ warmup_days = 255
 metric = "sharpe"
 
 # --- 纯 momentum 单因子（3组，lookback 递增） ---
+#
+# TOML 嵌套数组表语法：`[[walkforward.grid]]` 开一个新的网格候选（跟 [strategy] 同一个
+# 形状：kind/top_k/rebalance_days/weight）；紧跟着的 `[[walkforward.grid.factors]]`
+# 属于"刚刚这一个"网格候选（不是全局的），一个候选可以有多个 factors 条目（见下面
+# 双因子组合的写法）。
 
 [[walkforward.grid]]
 kind = "factor_combo"

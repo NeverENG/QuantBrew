@@ -7,6 +7,8 @@
 # 跟 momentum_10.toml 的关系：数据/成本/规则完全一样，区别是这里没有单一的 [strategy]
 # 块（walkforward 不需要——候选参数全部来自 [[walkforward.grid]]），换成了
 # [walkforward] 配置段。
+#
+# 完整字段清单+每个字段的取值范围/含义，见 configs/TEMPLATE-注释版.toml。
 
 [data]
 files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
@@ -25,17 +27,29 @@ min_commission = 5.0
 stamp_bps = 5.0
 
 [benchmark]
+# walk-forward 也需要 [benchmark]：每个测试窗都会跑一遍基准同期表现（"对照A"），
+# 不是只跑一次全历史。
 kind = "equal_weight_hold"
 weight = 1.0
 
 [walkforward]
+# 训练窗长度（交易日），必须 >= 126（约半年）。窗内用 metric 给网格里每组参数打分，
+# 选分数最高的一组去测试窗验证。
 train_days = 504
+# 测试窗长度（交易日），必须 >= 21。训练窗选出的参数只在这段"从没被用来选参"的
+# 数据上验证表现——这是"样本外"的核心含义。
 test_days = 126
 # SPEC-M4-增量.md §5（预热期修订）：网格里最大 lookback=250，下界 = 250+5=255。
 # 直接取建议下界，让预热期尽量短、窗口数尽量多，同时刚好让 lookback=250 组在
-# 训练/测试窗内不再冷启动。
+# 训练/测试窗内不再冷启动。调小到低于建议值会在加载配置时报错并直接给出建议值。
 warmup_days = 255
+# 训练窗内选参依据："sharpe" | "calmar" | "total_return"。换一个通常会选出不同的
+# "赢家"参数组合，进而改变每个窗口选中哪组参数、以及最终的 OOS 汇总数字。
 metric = "sharpe"
+
+# 参数网格：每一项是一份完整的策略参数（跟 [strategy] 同一个形状），至少一项。
+# 下面 9 组覆盖 lookback×top_k 的全组合，网格越大，越需要看"参数稳定性"表——
+# 如果被选中的参数在各窗口跳来跳去，说明这批"规律"很可能是过拟合噪声。
 
 [[walkforward.grid]]
 kind = "cs_momentum"

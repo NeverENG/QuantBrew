@@ -1,0 +1,150 @@
+# QuantBrew
+
+一个用 Rust 写的 A 股量化回测内核：**确定性、可复现、不下真实订单**。给你一份历史行情
+和一份策略参数配置，跑出一份"策略 vs 基准"的对比报告，帮你判断一个交易想法在历史上
+是否真的有效——不是自动交易系统，不接券商，不下单。
+
+## 能做什么 / 不做什么
+
+**能做**：T+1、涨跌停、整手、A股成本模型（佣金+印花税）、分红送转、多标的截面动量/
+反转/低波动因子组合选股、可选的风控叠加层（集中度钳制/波动率目标/回撤熔断）、
+walk-forward 样本外验证（防止"挑历史最优参数"式的过拟合）、策略库存档对比。
+
+**不做**：不生成策略逻辑（因子怎么算是内核里审过的代码，你只组合配置）、不做实盘下单、
+不做模拟盘/准实时行情、不做 Web/GUI。策略生成和实盘执行不在范围内。
+
+## 安装
+
+需要 Rust（`edition = "2024"`，建议用 `rustup` 装最新 stable）。
+
+```bash
+git clone <this-repo>
+cd QuantBrew
+cargo build --workspace
+cargo test --workspace   # 应该全绿
+```
+
+## 5 分钟快速开始
+
+四步：质检数据 → 跑一次回测 → 看策略库对比 → 样本外验证。每一步都可以直接复制运行
+（用仓库自带的 `data/ashare/` 和 `configs/`，不需要自己准备数据）。
+
+### 1. 质检一份行情数据
+
+```bash
+cargo run -p qb-cli -- check data/ashare/510300_daily.csv
+```
+
+```
+OK: 2823 行行情通过质检: data/ashare/510300_daily.csv
+OK: 12 行公司行为事件通过质检（含 daily↔events 交叉检查）: data/ashare/510300_events.csv
+```
+
+### 2. 跑一次回测
+
+```bash
+cargo run -p qb-cli -- run configs/momentum_10.toml --out report.json
+```
+
+```
+指标                         strategy(cs_momentum)  benchmark(equal_weight_hold)
+------------------------------------------------------------------------------
+总收益率                                     348.13%                       257.92%
+年化收益率                                     14.33%                        12.06%
+Sharpe                                     0.725                         0.618
+Sortino                                    1.076                         0.886
+最大回撤                                      45.19%                        45.18%
+Alpha(年化)                                  5.44%                           N/A
+Beta                                       0.740                           N/A
+...
+结论：strategy(cs_momentum) 相对 benchmark(equal_weight_hold) 的年化超额收益为 +2.27%
+
+报告已写入: report.json
+```
+
+`report.json` 是完整的机读报告（含逐日权益曲线、逐笔成交、月度收益表等，终端只打印
+摘要）。两次跑同一份配置，`report.json` 逐字节相同——这是内核的确定性保证，不是巧合。
+
+### 3. 把这次运行记进策略库、看历史对比表
+
+```bash
+cargo run -p qb-cli -- run configs/momentum_10.toml --library ./my_library
+cargo run -p qb-cli -- library ./my_library
+```
+
+```
+策略           标的                  参数摘要                                             总收益     Sharpe  最大回撤   ...
+cs_momentum  000001,...,601988   lookback=120,top_k=3,rebalance_days=20,weight=0.95  348.13%  0.725   45.19%  ...
+```
+
+多跑几次不同参数/不同标的，`quantbrew library` 会把所有历史运行摆在同一张表里对比。
+
+### 4. Walk-forward 样本外验证（判断参数是不是"挑出来的巧合"）
+
+```bash
+cargo run -p qb-cli -- walkforward configs/momentum_10_walkforward.toml
+```
+
+```
+=== 每窗明细 ===
+窗   训练段                    测试段                    选中参数                                              训练metric  测试总收益  测试Sharpe
+1   2016-01-19~2018-02-07  2018-02-08~2018-08-16  lookback=250,top_k=5,rebalance_days=20,weight=0.95  2.7581     -7.85%     -0.5861
+...
+★★★ 过拟合缺口（OOS − 对照B，本报告的核心结论） ★★★
+  总收益率缺口：-10.03%
+  Sharpe缺口  ：+0.0038
+```
+
+"过拟合缺口"是这份报告的灵魂：负值越大，说明"挑历史最优参数"的账面表现里，有多少是
+拿未来数据作弊换来的。
+
+## 配置从哪抄
+
+- `configs/TEMPLATE-注释版.toml`——全字段带中文注释的教学模板，直接复制改造。
+- `configs/` 下的既有文件（`momentum_10.toml`/`factor_10.toml`/`sma_510300.toml`/
+  `*_walkforward.toml`）——每份都带段落注释，覆盖单因子/多因子组合、风控开关、
+  walk-forward 网格等常见场景。
+- `cargo run -p qb-cli -- schema`——机读 JSON Schema，字段/类型/范围/枚举跟校验代码
+  绑定测试过，不会出现"schema 说合法但实际会被拒绝"的情况。
+- 每个子命令自带示例：`cargo run -p qb-cli -- run --help`（其余子命令同理）。
+
+## 命令一览
+
+| 命令 | 作用 |
+|---|---|
+| `quantbrew check <csv>` | 单独质检一份行情 CSV（含同目录 events 文件与交叉检查） |
+| `quantbrew run <config> [--out] [--library]` | 跑一次回测，打印/落盘报告 |
+| `quantbrew library <dir>` | 读策略库历史运行，按策略分组对比 |
+| `quantbrew walkforward <config> [--out]` | 样本外验证，报告过拟合缺口与参数稳定性 |
+| `quantbrew schema` | 输出配置 JSON Schema |
+
+## 数据从哪来
+
+`data/ashare/` 下已有 10 个标的的历史日线 + 公司行为事件（2015 至今）。CSV 表头
+`date,open,high,low,close,volume,amount,adj_close`（`adj_close` 是后复权收盘价，
+直存不是乘法因子）；公司行为事件是同目录下的 `{symbol}_events.csv`
+（`ex_date,cash_per_share,share_ratio`）。要接新标的，按同样的两个文件命名约定放进
+`data/` 即可，`scripts/` 目录有抓取/校验这批数据用的 Python 脚本（数据侧工具，
+跟 Rust 内核本身是两回事）。
+
+## 文档地图
+
+- `docs/PRD-量化内核.md`：最初的产品需求文档。
+- `docs/SPEC-M*-*.md`：各阶段的功能契约，唯一的权威来源——改代码前先看这里，
+  不要凭空推测行为。
+- `docs/PROCESSING.md`：数据处理口径（复权方式等）的调查记录。
+- `CLAUDE.md`：给接手的 Agent 看的项目地图（边界、依赖白名单、确定性纪律）。
+- `DEVELOPMENT.md`：开发过程中的讨论/路线图记录，仅供参考，不是契约。
+
+## 确定性与测试
+
+内核代码全程用 `BTreeMap`（`clippy.toml` 的 `disallowed-types` 会拒绝任何
+`HashMap`/`HashSet`），不碰系统时钟/随机数；`cargo test --workspace` 覆盖黄金测试
+（手算数字核对）、账务守恒 property 测试（随机信号 × 20 个种子，核对 cash≥0/
+等式对账/T+1 从不超卖）、以及每个策略/因子的数值一致性测试。
+
+```bash
+cargo test --workspace
+# clippy 需要用 homebrew 版（本机 rustup 版本不兼容）：
+/opt/homebrew/bin/cargo-clippy --workspace --all-targets -- -D warnings
+```

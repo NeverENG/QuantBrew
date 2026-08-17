@@ -10,6 +10,8 @@
 #
 # 因子 lookback 取 SPEC-M5-增量.md §2 示例配置本身给出的数字（momentum=120，
 # reversal=10）——沿用契约文档里的示例值，不是本配置额外挑的。
+#
+# 完整字段清单+每个字段的取值范围/含义，见 configs/TEMPLATE-注释版.toml。
 
 [data]
 files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
@@ -28,11 +30,17 @@ min_commission = 5.0
 stamp_bps = 5.0
 
 [strategy]
+# factor_combo：配置驱动的多因子截面组合选股，因子怎么算是内核里审过的代码
+# （momentum/reversal/low_volatility），"用哪些因子、怎么配权"是配置自由发挥的部分。
 kind = "factor_combo"
 top_k = 3
 rebalance_days = 20
 weight = 0.95
 
+# 每个 [[strategy.factors]] 是一个因子：name 必须是 momentum/reversal/low_volatility
+# 之一；lookback 是这个因子自己的回看窗口（momentum/reversal 下界2，low_volatility
+# 下界5）；weight 是这个因子在综合分里的线性权重——不要求归一（只有相对比例有意义，
+# 0.6/0.4 跟 6/4 排名结果完全一样），可以为负（反向贡献）。
 [[strategy.factors]]
 name = "momentum"
 lookback = 120
@@ -48,8 +56,23 @@ kind = "equal_weight_hold"
 weight = 1.0
 
 [risk]
+# 风控叠加层：三项独立可选，只写其中一项也合法。策略产出信号之后、转成订单之前
+# 依次生效：集中度钳制 -> 波动率目标缩放 -> 回撤熔断。
+#
+# 回撤熔断：当日权益较历史峰值回撤超过这个比例（0.20=20%）就强制清仓、
+# 进入冷静期。必须跟 cooldown_days 一起配置（缺一个会在加载期报错）。
 max_drawdown = 0.20
+# 熔断触发后的冷静期长度（交易日）：这段时间内持续强制清仓，冷静期结束的下一天
+# 恢复正常、峰值基准重置为恢复日权益（防止立即二次触发）。
 cooldown_days = 20
+# 波动率目标：把仓位按"目标年化波动/已实现年化波动"缩放（缩放系数封顶 1.0，
+# 只会缩量不会加杠杆）。必须跟 vol_lookback 一起配置。
 vol_target_annual = 0.15
+# 计算已实现波动率用的滑动窗口（交易日），必须 >= 2。
 vol_lookback = 20
+# 单标的目标权重上限：任何信号的 target_weight 超过这个值都会被钳到这个值。
+# 可以单独配置（不需要跟别的风控项搭配）。
 max_position_weight = 0.40
+# 注：[risk] 默认只作用于 [strategy]，不作用于 [benchmark]（基准是"什么都不做的
+# 参照系"，被熔断后永久空仓会失去可比性）。想让基准也一起受风控约束，显式加一行
+# `apply_to_benchmark = true`。

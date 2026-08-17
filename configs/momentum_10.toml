@@ -7,30 +7,58 @@
 # （即 ETF 也按下面的印花税率计费，比真实 ETF 费率保守），分品种费率组留 M4。
 # sanity 只配 max_daily_move（池内价格跨度约 4~267 元，扁平的 last_close_range 单一
 # 区间不适用于全池——SPEC §3.3 决策#16 的已知局限，不在本配置里配置 last_close_range）。
+#
+# 完整字段清单+每个字段的取值范围/含义，见 configs/TEMPLATE-注释版.toml。
 
 [data]
+# symbol -> 行情 CSV 路径的映射，至少一个。CSV 表头固定
+# `date,open,high,low,close,volume,amount,adj_close`；同目录下如果有
+# `{symbol}_events.csv`（公司行为事件）会自动一并加载，没有就当作"该标的无公司行为"。
 files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
 
 [data.sanity]
+# 锚点质检（可整段省略=不检查）：相邻两日复权价单日波动超过这个比例就报错/警告
+# （0.25 = 25%）。调大会放过更极端的价格跳变；调小可能误伤正常的除权缺口，
+# 需要跟公司行为事件（分红/送转）配合看。
 max_daily_move = 0.25
 
 [engine]
+# 初始资金（元），必须 > 0。改大/改小只线性缩放绝对金额类指标（总费用等），
+# 不影响百分比类指标（总收益率/年化收益率/Sharpe 等）。
 initial_cash = 1_000_000.0
+# 市场规则："ashare"（T+1、涨跌停±9.9%、100股/手）或 "crypto"（占位符，无限制放行）。
 rules = "ashare"
+# 滑点（万分之几）：买入价 = 开盘价×(1+slippage_bps/10000)，卖出反向。调大会让
+# 回测更保守（更接近真实成交成本），调到 0 = 假设按开盘价精确成交（乐观）。
 slippage_bps = 2.0
 
 [cost]
+# 佣金费率（万分之几），双边收取。
 commission_bps = 2.5
+# 单笔最低佣金（元）：`max(shares×price×commission_bps/10000, min_commission)`。
+# 小额高频交易会被这个下限主导，调大会明显拖累高换手策略的净收益。
 min_commission = 5.0
+# 印花税率（万分之几），仅卖出收取（A股规则）。ETF 也按股票口径计（比真实费率保守，
+# 见上面的注释）；纯 ETF 标的池可以把这个字段设成 0.0（参考 configs/sma_510300.toml）。
 stamp_bps = 5.0
 
 [strategy]
+# 策略种类，见 configs/TEMPLATE-注释版.toml 或 `quantbrew schema` 查看全部合法值。
 kind = "cs_momentum"
+# 动量回看窗口（交易日），必须 >= 2。调大 = 看更长期的趋势、换手率通常更低；
+# 调小 = 对短期反转更敏感、换手率通常更高。
 lookback = 120
+# 每次再平衡选取的标的数，必须 >= 1。调大会让持仓更分散（单标的集中度风险降低，
+# 但选股的"择股 alpha"被稀释）。
 top_k = 3
+# 每隔多少个交易日再平衡一次，必须 >= 1。调小 = 更频繁调仓（换手率/费用上升）；
+# 调大 = 更"懒"的策略（对新信息反应慢，但费用低）。
 rebalance_days = 20
+# 目标总仓位权重，(0, 1]（不是杠杆，> 1 不合法）。0.95 = 95% 仓位、5% 现金缓冲。
 weight = 0.95
 
 [benchmark]
+# 基准策略：等权买入持有——只在第一天对池内每个标的分配 weight/N 的权重，此后不再
+# 调仓。用来回答"如果什么都不选、简单地等权买入持有整个标的池，收益会怎样"。
 kind = "equal_weight_hold"
 weight = 1.0

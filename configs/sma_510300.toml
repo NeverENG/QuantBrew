@@ -4,12 +4,18 @@
 # 真实数据（v2 schema，含 adj_close 列）由另一任务准备到 data/ashare/510300_daily.csv，
 # 公司行为事件按约定放在同目录 data/ashare/510300_events.csv（可缺省，无事件即无该文件）。
 # 数据文件缺失时会给出清晰的报错（含具体路径），不会 panic。
+#
+# 完整字段清单+每个字段的取值范围/含义，见 configs/TEMPLATE-注释版.toml。
 
 [data]
+# 只有一个标的：单标的策略（sma_cross）不需要标的池。
 files = { "510300" = "data/ashare/510300_daily.csv" }
 
 [data.sanity]
+# 单日复权价波动超过 21% 就报错/警告——ETF 通常波动比个股温和，锚点收紧一些。
 max_daily_move = 0.21
+# 最新一天的原始收盘价必须落在这个区间内（元），纯粹是"这批数据看起来靠谱吗"的
+# 兜底检查——510300 在样本区间内的合理价格区间大致是 3~6 元。
 last_close_range = [3, 6]
 
 [engine]
@@ -20,14 +26,17 @@ slippage_bps = 2.0
 [cost]
 commission_bps = 2.5
 min_commission = 5.0
-stamp_bps = 0.0        # ETF 无印花税
+stamp_bps = 0.0        # ETF 无印花税——这是本配置跟股票配置（如 sma_600519.toml）的关键区别
 
 [strategy]
 kind = "sma_cross"
+# 快线窗口（交易日），必须 >= 1 且 < slow。
 fast = 20
+# 慢线窗口（交易日），必须 >= 1 且 > fast。快线上穿慢线买入，下穿卖出。
 slow = 60
 weight = 0.95
 
 [benchmark]
+# 基准：买入持有——第一天满仓买入，此后不再调仓，直到底。
 kind = "buy_and_hold"
 weight = 1.0

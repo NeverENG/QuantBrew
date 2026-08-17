@@ -15,6 +15,10 @@ pub use loader::{load_bars_csv, CheckMode};
 pub use market_data::MarketData;
 pub use sanity::{check_sanity, SanityConfig};
 
+// `derive_events_path`/`check_symbol_files`/`CheckSummary` 已经是本模块（`lib.rs`）
+// 自己定义的 `pub` 项，不需要额外 `pub use`——它们在 crate 根命名空间已经可见
+// （`qb_data::derive_events_path` / `qb_data::check_symbol_files`）。
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -23,8 +27,10 @@ use qb_core::Symbol;
 /// 由行情 CSV 路径推导同目录下的公司行为事件文件路径：
 /// `.../{symbol}_daily.csv` -> `.../{symbol}_events.csv`（SPEC-M2-增量.md v2 §1.2 的
 /// 命名约定）。如果文件名不是 `..._daily.csv` 形态，退化为在同一文件名主干后加
-/// `_events.csv` 后缀。
-fn derive_events_path(bars_path: &Path) -> PathBuf {
+/// `_events.csv` 后缀。`pub`：SPEC-M5.5-打磨.md §2 的 `quantbrew check` 扩展要用同一条
+/// 推导规则去找 events 文件，不能自己在 qb-cli 里重新写一遍（"两处推导规则不小心分叉"
+/// 是比"没有这个功能"更糟的错误）。
+pub fn derive_events_path(bars_path: &Path) -> PathBuf {
     let dir = bars_path.parent().unwrap_or_else(|| Path::new("."));
     let stem = bars_path
         .file_stem()
@@ -79,6 +85,42 @@ pub fn load_market_data<P: AsRef<Path>>(
         series.insert(symbol.clone(), bars);
     }
     Ok(MarketData::from_series(series).with_corporate_events(all_events))
+}
+
+/// `quantbrew check <csv_path>` 的质检结果摘要（SPEC-M5.5-打磨.md §2）。
+#[derive(Debug, Clone)]
+pub struct CheckSummary {
+    pub bars_rows: usize,
+    /// `None` = 没找到匹配的 events 文件（按无公司行为处理，不是错误）；
+    /// `Some((path, rows))` = 找到了，`rows` 是通过质检的事件行数。
+    pub events: Option<(PathBuf, usize)>,
+}
+
+/// `quantbrew check` 的核心：质检一个品种的行情 CSV，**同时**（若存在）质检同目录下
+/// 按命名约定推导出的 events CSV，并做 daily↔events 交叉检查（事件日必须存在于行情
+/// 日期轴——SPEC §2："覆盖 events.csv 与 daily↔events 交叉检查"）。
+///
+/// 走的是跟 `load_market_data` 完全同一套代码路径（`load_bars_csv` / `derive_events_path`
+/// / `load_events_csv` / `warn_non_trading_ex_dates`），不是重新实现一遍质检逻辑——
+/// SPEC 原文明确要求"输出与 run 前置质检同一套代码路径"，两边分叉是比没有这个命令
+/// 更糟的结果（两套质检各查各的，用户会被不一致的结论误导）。
+pub fn check_symbol_files(symbol: &Symbol, bars_path: &Path, mode: CheckMode) -> Result<CheckSummary, DataError> {
+    let bars = load_bars_csv(bars_path, mode)?;
+
+    let events_path = derive_events_path(bars_path);
+    let events = if events_path.exists() {
+        let evs = load_events_csv(&events_path, symbol, mode)?;
+        let trading_dates: BTreeSet<_> = bars.iter().map(|b| b.date).collect();
+        events::warn_non_trading_ex_dates(symbol, &evs, &trading_dates);
+        Some((events_path, evs.len()))
+    } else {
+        None
+    };
+
+    Ok(CheckSummary {
+        bars_rows: bars.len(),
+        events,
+    })
 }
 
 #[cfg(test)]
@@ -151,6 +193,67 @@ mod tests {
         let md = load_market_data(&files, CheckMode::Strict, None).unwrap();
         assert_eq!(md.dates().len(), 5);
         assert!(md.corporate_events_on(bars[0].date).is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // --- SPEC-M5.5-打磨.md §2：`check_symbol_files`（`quantbrew check` 扩展）---
+
+    #[test]
+    fn check_symbol_files_reports_none_when_events_file_missing() {
+        let dir = tmp_dir("check-no-events");
+        let bars_path = dir.join("FFF_daily.csv");
+        let bars = qb_testkit::random_walk_bars(8, 3, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+        qb_testkit::write_bars_csv(&bars_path, &bars).unwrap();
+
+        let summary = check_symbol_files(&Symbol::from("FFF"), &bars_path, CheckMode::Strict).unwrap();
+        assert_eq!(summary.bars_rows, 8);
+        assert!(summary.events.is_none(), "没有 events 文件时应该是 None，不是错误");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn check_symbol_files_reports_events_row_count_when_present() {
+        let dir = tmp_dir("check-with-events");
+        let bars_path = dir.join("GGG_daily.csv");
+        let events_path = dir.join("GGG_events.csv");
+        let bars = qb_testkit::random_walk_bars(8, 4, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+        qb_testkit::write_bars_csv(&bars_path, &bars).unwrap();
+        let events = vec![CorporateEvent {
+            symbol: Symbol::from("GGG"),
+            ex_date: bars[2].date,
+            cash_per_share: 0.2,
+            share_ratio: 1.0,
+        }];
+        qb_testkit::write_events_csv(&events_path, &events).unwrap();
+
+        let summary = check_symbol_files(&Symbol::from("GGG"), &bars_path, CheckMode::Strict).unwrap();
+        assert_eq!(summary.bars_rows, 8);
+        let (path, rows) = summary.events.expect("应该找到 events 文件");
+        assert_eq!(path, events_path);
+        assert_eq!(rows, 1);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn check_symbol_files_propagates_events_quality_error_in_strict_mode() {
+        // events.csv 里的负分红是硬性拒绝（跟 load_market_data 走的是同一条校验规则），
+        // `quantbrew check` 也应该在 Strict 模式下把这个错误暴露出来，而不是悄悄忽略。
+        let dir = tmp_dir("check-bad-events");
+        let bars_path = dir.join("HHH_daily.csv");
+        let events_path = dir.join("HHH_events.csv");
+        let bars = qb_testkit::random_walk_bars(5, 5, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+        qb_testkit::write_bars_csv(&bars_path, &bars).unwrap();
+        let mut f = std::fs::File::create(&events_path).unwrap();
+        use std::io::Write as _;
+        writeln!(f, "ex_date,cash_per_share,share_ratio").unwrap();
+        writeln!(f, "2024-01-03,-0.5,1.0").unwrap();
+        drop(f);
+
+        let err = check_symbol_files(&Symbol::from("HHH"), &bars_path, CheckMode::Strict).unwrap_err();
+        assert!(err.to_string().contains("负"), "应该报出负分红错误: {err}");
 
         std::fs::remove_dir_all(&dir).ok();
     }
