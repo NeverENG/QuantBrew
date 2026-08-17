@@ -1,21 +1,26 @@
-use qb_core::{Ctx, Signal, Strategy};
+use qb_core::{ConfigError, Ctx, Signal, Strategy};
+
+use crate::validate::validate_weight;
 
 /// 买入持有：首个交易日对当日出现的每个品种发出 `target_weight=weight` 的信号，
 /// 此后不再发信号（SPEC §5）。
 ///
 /// 多品种语义（裁量决定，见项目说明第 7 条）：ctx.bars 里每个品种都各自按 `weight`
 /// 发一次信号，不做权重平均分摊；M1 验收配置为单品种，不受此影响。
+#[derive(Debug)]
 pub struct BuyAndHold {
     weight: f64,
     emitted: bool,
 }
 
 impl BuyAndHold {
-    pub fn new(weight: f64) -> Self {
-        BuyAndHold {
+    /// 校验失败返回结构化 [`ConfigError`]（SPEC-M3-增量.md §3.5-B），不 panic。
+    pub fn new(weight: f64) -> Result<Self, ConfigError> {
+        validate_weight(weight)?;
+        Ok(BuyAndHold {
             weight,
             emitted: false,
-        }
+        })
     }
 }
 
@@ -64,7 +69,7 @@ mod tests {
         let mut bars = BTreeMap::new();
         bars.insert(Symbol::from("AAA"), bar());
         let portfolio = Portfolio::new(1000.0);
-        let mut strat = BuyAndHold::new(0.9);
+        let mut strat = BuyAndHold::new(0.9).unwrap();
 
         let ctx1 = Ctx {
             date: NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
@@ -84,5 +89,11 @@ mod tests {
         };
         let sigs2 = strat.on_session_close(&ctx2);
         assert!(sigs2.is_empty());
+    }
+
+    #[test]
+    fn new_propagates_validation_error_instead_of_panicking() {
+        let err = BuyAndHold::new(0.0).unwrap_err();
+        assert_eq!(err.field, "weight");
     }
 }

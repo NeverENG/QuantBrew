@@ -5,13 +5,16 @@
 
 use chrono::NaiveDate;
 use qb_core::{CorporateEventRecord, Fill, Rejection, Symbol};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// 单次回测（策略或基准）跑完之后，qb-cli 组装出来喂给本 crate 的数据。
 #[derive(Debug, Clone)]
 pub struct RunResult {
     pub name: String,
     pub equity_curve: Vec<(NaiveDate, f64)>,
+    /// 每日持仓标的数（SPEC-M3-增量.md §3.4 组合报告增量项之一："平均持仓标的数"）；
+    /// 与 `equity_curve` 同序、同长度对齐，来自 `qb_engine::EngineOutput::holdings_curve`。
+    pub holdings_curve: Vec<(NaiveDate, usize)>,
     pub fills: Vec<Fill>,
     pub rejections: Vec<Rejection>,
     pub corporate_events: Vec<CorporateEventRecord>,
@@ -21,7 +24,7 @@ pub struct RunResult {
 /// 绩效指标。Sharpe/Calmar 在分母为 0 时用 `None`（JSON 显式 `null`），不产生 Inf/NaN
 /// （裁量决定，见项目说明第 9 条：日收益率均值/标准差(ddof=1)*sqrt(252) 定义 Sharpe；
 /// 年化收益率=(1+总收益率)^(252/交易日数)-1；年化波动=日收益率标准差(ddof=1)*sqrt(252)）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Metrics {
     pub total_return: f64,
     pub annualized_return: f64,
@@ -35,6 +38,19 @@ pub struct Metrics {
     pub total_fees: f64,
     pub fee_ratio: f64,
     pub win_rate: Option<f64>,
+    /// 再平衡次数（SPEC-M3-增量.md §3.4）：出现过至少一笔成交的、不同的成交日期数。
+    /// 裁量决定（见项目说明）：不依赖策略自己"是不是 CsMomentum"，只从 Fill 的日期
+    /// 集合数出来——引擎按 T+1 把同一轮信号产生的订单聚在同一天撮合，这个通用定义
+    /// 对单标的策略一样成立（退化为"成交日期数"，即换手事件数）。
+    pub num_rebalances: usize,
+    /// 平均持仓标的数：`holdings_curve` 每日快照值的算术平均；曲线为空时为 0.0。
+    pub avg_holdings: f64,
+    /// 年化换手率（SPEC-M3-增量.md §3.4 公式）：Σ|成交额|/2/日均权益×252/天数。
+    /// 天数=0 或日均权益<=0 时为 `None`（除零防护），不产生 Inf/NaN。
+    pub turnover: Option<f64>,
+    /// 停牌拒单计数（SPEC-M3-增量.md §3.4）：`Rejection.reason` 含"停牌"字样的条数
+    /// （引擎里"当日无 bar，无法撮合"这条路径的措辞固定含"停牌"二字，见 qb-engine）。
+    pub halt_rejections: usize,
 }
 
 const TRADING_DAYS_PER_YEAR: f64 = 252.0;
@@ -87,6 +103,21 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
     let fee_ratio = if initial > 0.0 { total_fees / initial } else { 0.0 };
     let win_rate = compute_win_rate(&result.fills);
 
+    let num_rebalances = {
+        use std::collections::BTreeSet;
+        result.fills.iter().map(|f| f.date).collect::<BTreeSet<_>>().len()
+    };
+
+    let avg_holdings = if result.holdings_curve.is_empty() {
+        0.0
+    } else {
+        result.holdings_curve.iter().map(|(_, n)| *n as f64).sum::<f64>() / result.holdings_curve.len() as f64
+    };
+
+    let turnover = compute_turnover(result, curve);
+
+    let halt_rejections = result.rejections.iter().filter(|r| r.reason.contains("停牌")).count();
+
     Metrics {
         total_return,
         annualized_return,
@@ -100,7 +131,26 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
         total_fees,
         fee_ratio,
         win_rate,
+        num_rebalances,
+        avg_holdings,
+        turnover,
+        halt_rejections,
     }
+}
+
+/// 年化换手率（SPEC-M3-增量.md §3.4）：`Σ|成交额| / 2 / 日均权益 × 252 / 天数`。
+/// 除零防护：天数=0 或日均权益<=0 时返回 `None`（不产生 Inf/NaN）。
+fn compute_turnover(result: &RunResult, curve: &[(NaiveDate, f64)]) -> Option<f64> {
+    let n_days = curve.len();
+    if n_days == 0 {
+        return None;
+    }
+    let mean_equity = curve.iter().map(|(_, e)| *e).sum::<f64>() / n_days as f64;
+    if mean_equity <= 0.0 {
+        return None;
+    }
+    let total_notional: f64 = result.fills.iter().map(|f| (f.shares * f.price).abs()).sum();
+    Some(total_notional / 2.0 / mean_equity * (TRADING_DAYS_PER_YEAR / n_days as f64))
 }
 
 fn mean_and_sample_std(xs: &[f64]) -> (f64, f64) {
@@ -283,6 +333,26 @@ pub fn render_table(report: &Report) -> String {
             fmt_money(report.strategy_corporate_events.iter().map(|d| d.cash).sum()),
             fmt_money(report.benchmark_corporate_events.iter().map(|d| d.cash).sum()),
         ),
+        (
+            "再平衡次数",
+            report.strategy_metrics.num_rebalances.to_string(),
+            report.benchmark_metrics.num_rebalances.to_string(),
+        ),
+        (
+            "平均持仓标的数",
+            format!("{:.2}", report.strategy_metrics.avg_holdings),
+            format!("{:.2}", report.benchmark_metrics.avg_holdings),
+        ),
+        (
+            "年化换手率",
+            fmt_opt_pct(report.strategy_metrics.turnover),
+            fmt_opt_pct(report.benchmark_metrics.turnover),
+        ),
+        (
+            "停牌拒单次数",
+            report.strategy_metrics.halt_rejections.to_string(),
+            report.benchmark_metrics.halt_rejections.to_string(),
+        ),
     ];
 
     let label_w = 18usize;
@@ -345,6 +415,7 @@ mod tests {
             fills: vec![],
             rejections: vec![],
             corporate_events: vec![],
+            holdings_curve: vec![],
             initial_cash: 100.0,
         };
         let m = compute_metrics(&result);
@@ -363,6 +434,7 @@ mod tests {
             fills: vec![],
             rejections: vec![],
             corporate_events: vec![],
+            holdings_curve: vec![],
             initial_cash: 100.0,
         };
         let m = compute_metrics(&result);
@@ -396,6 +468,7 @@ mod tests {
             ],
             rejections: vec![],
             corporate_events: vec![],
+            holdings_curve: vec![],
             initial_cash: 100.0,
         };
         let m = compute_metrics(&result);
@@ -403,5 +476,126 @@ mod tests {
         assert_eq!(m.win_rate, Some(1.0));
         assert_eq!(m.num_trades, 2);
         assert!((m.total_fees - 2.0).abs() < 1e-9);
+    }
+
+    fn fill(symbol: &str, side: qb_core::Side, shares: f64, price: f64, date: NaiveDate) -> Fill {
+        Fill {
+            symbol: Symbol::from(symbol),
+            side,
+            shares,
+            price,
+            fee: 0.0,
+            date,
+        }
+    }
+
+    #[test]
+    fn num_rebalances_counts_distinct_fill_dates_not_fill_count() {
+        // 同一天两笔成交（AAA 买、BBB 买）算一次再平衡；另一天一笔算第二次。
+        let result = RunResult {
+            name: "t".to_string(),
+            equity_curve: vec![(d(1), 100.0), (d(2), 100.0)],
+            fills: vec![
+                fill("AAA", qb_core::Side::Buy, 1.0, 10.0, d(1)),
+                fill("BBB", qb_core::Side::Buy, 1.0, 10.0, d(1)),
+                fill("AAA", qb_core::Side::Sell, 1.0, 10.0, d(2)),
+            ],
+            rejections: vec![],
+            corporate_events: vec![],
+            holdings_curve: vec![],
+            initial_cash: 100.0,
+        };
+        let m = compute_metrics(&result);
+        assert_eq!(m.num_rebalances, 2, "3 笔成交但只有 2 个不同日期");
+        assert_eq!(m.num_trades, 3, "num_trades 仍然是笔数，不是日期数");
+    }
+
+    #[test]
+    fn avg_holdings_is_mean_of_holdings_curve() {
+        let result = RunResult {
+            name: "t".to_string(),
+            equity_curve: vec![(d(1), 100.0), (d(2), 100.0), (d(3), 100.0)],
+            fills: vec![],
+            rejections: vec![],
+            corporate_events: vec![],
+            holdings_curve: vec![(d(1), 1), (d(2), 2), (d(3), 3)],
+            initial_cash: 100.0,
+        };
+        let m = compute_metrics(&result);
+        assert!((m.avg_holdings - 2.0).abs() < 1e-9, "(1+2+3)/3 = 2.0，got {}", m.avg_holdings);
+    }
+
+    #[test]
+    fn turnover_matches_formula_with_clean_numbers() {
+        // equity_curve 两天都是 100.0 -> 日均权益=100.0，天数=2。
+        // 两笔成交各 notional=10*10=100.0 -> Σ|成交额|=200.0。
+        // turnover = 200.0/2/100.0 * (252/2) = 1.0 * 126.0 = 126.0。
+        let result = RunResult {
+            name: "t".to_string(),
+            equity_curve: vec![(d(1), 100.0), (d(2), 100.0)],
+            fills: vec![
+                fill("AAA", qb_core::Side::Buy, 10.0, 10.0, d(1)),
+                fill("AAA", qb_core::Side::Sell, 10.0, 10.0, d(2)),
+            ],
+            rejections: vec![],
+            corporate_events: vec![],
+            holdings_curve: vec![],
+            initial_cash: 100.0,
+        };
+        let m = compute_metrics(&result);
+        let turnover = m.turnover.expect("mean_equity>0 且天数>0，应该有值");
+        assert!((turnover - 126.0).abs() < 1e-9, "got {turnover}");
+    }
+
+    #[test]
+    fn turnover_is_none_when_equity_curve_is_empty() {
+        let result = RunResult {
+            name: "t".to_string(),
+            equity_curve: vec![],
+            fills: vec![],
+            rejections: vec![],
+            corporate_events: vec![],
+            holdings_curve: vec![],
+            initial_cash: 100.0,
+        };
+        let m = compute_metrics(&result);
+        assert_eq!(m.turnover, None, "天数=0 应该走除零防护返回 None");
+        assert_eq!(m.avg_holdings, 0.0);
+    }
+
+    #[test]
+    fn halt_rejections_only_counts_reason_containing_halt_keyword() {
+        let result = RunResult {
+            name: "t".to_string(),
+            equity_curve: vec![(d(1), 100.0)],
+            fills: vec![],
+            rejections: vec![
+                Rejection {
+                    order: qb_core::Order {
+                        symbol: Symbol::from("AAA"),
+                        side: qb_core::Side::Buy,
+                        shares: 100.0,
+                        signal_date: d(1),
+                    },
+                    reason: "AAA 当日无行情（停牌/无数据），无法撮合".to_string(),
+                    date: d(1),
+                },
+                Rejection {
+                    order: qb_core::Order {
+                        symbol: Symbol::from("BBB"),
+                        side: qb_core::Side::Buy,
+                        shares: 100.0,
+                        signal_date: d(1),
+                    },
+                    reason: "涨停拒单：开盘价 11.10 较昨收 10.00 涨幅 11.00% >= 9.90%".to_string(),
+                    date: d(1),
+                },
+            ],
+            corporate_events: vec![],
+            holdings_curve: vec![],
+            initial_cash: 100.0,
+        };
+        let m = compute_metrics(&result);
+        assert_eq!(m.halt_rejections, 1, "只有含“停牌”字样的那一条才算停牌拒单");
     }
 }

@@ -219,6 +219,30 @@ pub fn approx_zero(x: f64) -> bool {
     x.abs() < EPS
 }
 
+/// 结构化配置校验错误（SPEC-M3-增量.md §3.5-B）：字段名 + 非法值 + 合法范围，三者齐全，
+/// 供 CLI 层直接展示给用户，也供 Agent 生成配置时定位问题。放在 qb-core 是因为
+/// qb-strategies（策略参数校验）与 qb-cli（引擎/成本/数据参数校验）都要用同一个类型，
+/// 而 qb-strategies 不能反向依赖 qb-cli——qb-core 是两者共同的地基。
+///
+/// 校验路径全部返回本类型，不再 panic：SPEC-M1/M2 时期 `SmaCross::new` 里的
+/// `assert!(fast < slow)` 是本次增量要清除的唯一一处 panic 路径（见 qb-strategies）。
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("字段 `{field}` 非法：{value}（合法范围：{expected}）")]
+pub struct ConfigError {
+    pub field: String,
+    pub value: String,
+    pub expected: String,
+}
+
+impl ConfigError {
+    /// 给字段名加上前缀（如把 qb-strategies 报的 `weight` 改写成 `benchmark.weight`），
+    /// 让最终报给用户的错误信息能定位到具体是 `[strategy]` 还是 `[benchmark]` 块。
+    pub fn prefixed(mut self, prefix: &str) -> Self {
+        self.field = format!("{prefix}.{}", self.field);
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

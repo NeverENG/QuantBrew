@@ -515,3 +515,205 @@ fn golden_share_split_adjusts_shares_and_avg_cost() {
 
     assert!((out.final_portfolio.cash - 4_995.00).abs() < EPS);
 }
+
+/// SPEC-M3-增量.md §3.2/§3.4：黄金测试新增停牌/缺口场景。手工构造 3 标的 × 4 bar，
+/// 其中 BBB 在 d3 停牌（当日无 bar），手算再平衡目标股数、停牌拒单、权益回退。
+///
+/// ============================== 手算过程 ==============================
+///
+/// 参数：initial_cash = 100,000.00；AShareRules::default()；AShareCost::default()
+/// {commission_bps=2.5, min_commission=5.0, stamp_bps=5.0}；slippage_bps=0。
+/// 三个标的 "AAA"/"BBB"/"CCC"。固定信号序列：
+///   d1 收盘 -> Signal{AAA,0.20}, Signal{BBB,0.30}, Signal{CCC,0.25}
+///   d2 收盘 -> Signal{BBB,0.0}（清仓 BBB，此时还不知道 d3 BBB 会停牌）
+///   d3、d4 收盘 -> 无信号
+///
+/// bar 数据（原始价，全程 O=H=L=C，简化手算）：
+///   d1: AAA=10.00  BBB=20.00  CCC=25.00
+///   d2: AAA=10.00  BBB=20.00  CCC=25.00
+///   d3: AAA=10.00  BBB=**无 bar（停牌）**  CCC=25.00
+///   d4: AAA=10.00  BBB=20.50（复牌）      CCC=25.00
+///
+/// 公司行为：CorporateEvent{BBB, ex_date=d3, cash_per_share=0.50, share_ratio=1.0}
+/// （纯现金分红，停牌当天照常入账——SPEC §3.2 明确"停牌期间的 CorporateEvent 照常入账"）。
+///
+/// --- Day d1 ---
+/// 无挂单、无持仓、无事件。equity = cash(100,000.00) = 100,000.00。
+/// 三个 Signal 分别换算（按 d1 收盘估算目标股数，当前持仓均为 0）：
+///   AAA: 目标市值=100,000×0.20=20,000.00；目标股数=20,000.00/10.00=2000.00 -> Buy 2000。
+///   BBB: 目标市值=100,000×0.30=30,000.00；目标股数=30,000.00/20.00=1500.00 -> Buy 1500。
+///   CCC: 目标市值=100,000×0.25=25,000.00；目标股数=25,000.00/25.00=1000.00 -> Buy 1000。
+/// 三张 Buy 单入队，d2 开盘处理。equity_curve[d1] = 100,000.00。
+///
+/// --- Day d2 ---
+/// 开盘撮合（按品种字典序 AAA→BBB→CCC 处理，互不影响，顺序不影响结果）：
+///   AAA: prev_close=10.00, open=10.00, 涨幅0%；2000 股已整手，Pass。
+///     成交价=10.00，notional=2000×10.00=20,000.00。
+///     佣金=max(20,000.00×0.00025, 5.00)=max(5.00,5.00)=5.00。cash -= 20,005.00。
+///   BBB: prev_close=20.00, open=20.00, 涨幅0%；1500 股已整手，Pass。
+///     成交价=20.00，notional=1500×20.00=30,000.00。
+///     佣金=max(30,000.00×0.00025, 5.00)=max(7.50,5.00)=7.50。cash -= 30,007.50。
+///   CCC: prev_close=25.00, open=25.00, 涨幅0%；1000 股已整手，Pass。
+///     成交价=25.00，notional=1000×25.00=25,000.00。
+///     佣金=max(25,000.00×0.00025, 5.00)=max(6.25,5.00)=6.25。cash -= 25,006.25。
+///   cash = 100,000.00 − 20,005.00 − 30,007.50 − 25,006.25 = 24,981.25。
+///   持仓：AAA{2000,10.00,sellable0} BBB{1500,20.00,sellable0} CCC{1000,25.00,sellable0}
+///   （T+1：三笔都是今日买入，今日不可卖）。
+/// 日终解锁：三个 sellable 都变成对应的 shares（2000/1500/1000）。
+/// 收盘 equity = cash(24,981.25) + 2000×10.00 + 1500×20.00 + 1000×25.00
+///             = 24,981.25 + 20,000.00 + 30,000.00 + 25,000.00 = 99,981.25。
+/// Signal{BBB,0.0}：目标股数=0；当前持仓1500；差额=0−1500=−1500 -> Sell 1500股（清仓），
+///   入队 d3 开盘处理。
+/// equity_curve[d2] = 99,981.25。
+///
+/// --- Day d3（BBB 停牌日）---
+/// 步骤 0（公司行为，在开盘撮合之前，且不看 BBB 今天有没有 bar）：
+///   BBB 开盘前持仓 shares_before=1500（d2 收盘时的持仓，尚未被本日挂单改动）。
+///   cash += 1500×0.50 = 750.00。cash = 24,981.25 + 750.00 = 25,731.25。
+///   share_ratio=1.0 -> BBB 的 shares/avg_cost/sellable 都不变（1500/20.00/1500）。
+/// 步骤 1（开盘撮合）：处理 Sell BBB 1500 股订单。BBB 今日无 bar（停牌）——
+///   撮合前直接显式拒单，原因含"停牌"字样，不检查涨跌停/T+1（当日无行情，无法撮合），
+///   portfolio 不变（BBB 仍持有 1500 股，现金也不受这笔被拒订单影响）。
+/// 日终解锁：sellable 都保持不变（AAA 2000, BBB 1500, CCC 1000）。
+/// 收盘：equity = cash(25,731.25) + AAA(2000×10.00=20,000.00)
+///              + BBB(权益快照回退到最近已知收盘=d2的20.00：1500×20.00=30,000.00)
+///              + CCC(1000×25.00=25,000.00)
+///              = 25,731.25 + 20,000.00 + 30,000.00 + 25,000.00 = 100,731.25。
+/// 无信号。equity_curve[d3] = 100,731.25。
+///
+/// --- Day d4（BBB 复牌）---
+/// 无事件、无挂单（d3 未生成新订单）。
+/// 收盘：equity = cash(25,731.25) + AAA(2000×10.00=20,000.00) + BBB(1500×20.50=30,750.00)
+///              + CCC(1000×25.00=25,000.00) = 25,731.25+20,000.00+30,750.00+25,000.00
+///              = 101,481.25。无信号。
+/// equity_curve[d4] = 101,481.25。
+///
+/// 汇总：fills=[Buy AAA 2000@10.00 fee5.00, Buy BBB 1500@20.00 fee7.50,
+///   Buy CCC 1000@25.00 fee6.25]（均在 d2）；总费用=5.00+7.50+6.25=18.75；
+/// rejections=[Sell BBB 1500股 停牌拒单（d3）]；
+/// corporate_events=[BBB date=d3 shares_before=1500 cash_per_share=0.50 cash=750.00
+///   share_ratio=1.0 shares_after=1500]；
+/// 期末持仓：AAA{2000,10.00,2000} BBB{1500,20.00,1500} CCC{1000,25.00,1000}；
+/// 期末 cash=25,731.25（d3 之后再无现金流变化）；
+/// holdings_curve = [(d1,0), (d2,3), (d3,3), (d4,3)]（BBB 卖单被拒，持仓数不变）。
+/// ======================================================================
+#[test]
+fn golden_halt_gap_rejects_orders_and_falls_back_equity_snapshot() {
+    let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+
+    let aaa_bars = vec![
+        bar(d(1), 10.00, 10.00, 10.00, 10.00),
+        bar(d(2), 10.00, 10.00, 10.00, 10.00),
+        bar(d(3), 10.00, 10.00, 10.00, 10.00),
+        bar(d(4), 10.00, 10.00, 10.00, 10.00),
+    ];
+    // BBB 在 d3 没有 bar：这就是"停牌缺口"的构造方式——per-symbol 的 bar 序列里
+    // 直接不含那一天，全局交易日轴（由 AAA/CCC 在 d3 有 bar）依然包含 d3。
+    let bbb_bars = vec![
+        bar(d(1), 20.00, 20.00, 20.00, 20.00),
+        bar(d(2), 20.00, 20.00, 20.00, 20.00),
+        bar(d(4), 20.50, 20.50, 20.50, 20.50),
+    ];
+    let ccc_bars = vec![
+        bar(d(1), 25.00, 25.00, 25.00, 25.00),
+        bar(d(2), 25.00, 25.00, 25.00, 25.00),
+        bar(d(3), 25.00, 25.00, 25.00, 25.00),
+        bar(d(4), 25.00, 25.00, 25.00, 25.00),
+    ];
+
+    let mut raw = BTreeMap::new();
+    raw.insert(aaa.clone(), aaa_bars);
+    raw.insert(bbb.clone(), bbb_bars);
+    raw.insert(ccc.clone(), ccc_bars);
+
+    let events = vec![CorporateEvent {
+        symbol: bbb.clone(),
+        ex_date: d(3),
+        cash_per_share: 0.50,
+        share_ratio: 1.0,
+    }];
+    let market_data = qb_data::MarketData::from_series(raw).with_corporate_events(events);
+
+    let mut strategy = ScriptedStrategy::new(
+        "halt-gap-script",
+        vec![
+            (
+                d(1),
+                vec![
+                    qb_core::Signal { symbol: aaa.clone(), target_weight: 0.20 },
+                    qb_core::Signal { symbol: bbb.clone(), target_weight: 0.30 },
+                    qb_core::Signal { symbol: ccc.clone(), target_weight: 0.25 },
+                ],
+            ),
+            (
+                d(2),
+                vec![qb_core::Signal { symbol: bbb.clone(), target_weight: 0.0 }],
+            ),
+        ],
+    );
+
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    let engine = Engine::new(&market_data, rules, cost, 0.0);
+    let out = engine.run(&mut strategy, 100_000.00);
+
+    // 全局交易日轴应该是 d1..d4（BBB 缺的那天由 AAA/CCC 补上，不会让 d3 从轴上消失）。
+    assert_eq!(out.equity_curve.len(), 4);
+
+    let expected_equity = [
+        (d(1), 100_000.00),
+        (d(2), 99_981.25),
+        (d(3), 100_731.25),
+        (d(4), 101_481.25),
+    ];
+    for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
+        assert_eq!(date, edate);
+        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+    }
+
+    let expected_holdings = [(d(1), 0usize), (d(2), 3), (d(3), 3), (d(4), 3)];
+    for ((date, n), (edate, en)) in out.holdings_curve.iter().zip(expected_holdings.iter()) {
+        assert_eq!(date, edate);
+        assert_eq!(n, en, "holdings on {date}: got {n}, want {en}");
+    }
+
+    // --- 成交记录：d2 三笔买单 ---
+    assert_eq!(out.fills.len(), 3, "应恰好三笔成交（都在 d2）: {:?}", out.fills);
+    let by_symbol_fill: BTreeMap<Symbol, &qb_core::Fill> = out.fills.iter().map(|f| (f.symbol.clone(), f)).collect();
+    assert!((by_symbol_fill[&aaa].shares - 2000.0).abs() < EPS);
+    assert!((by_symbol_fill[&aaa].fee - 5.00).abs() < EPS);
+    assert!((by_symbol_fill[&bbb].shares - 1500.0).abs() < EPS);
+    assert!((by_symbol_fill[&bbb].fee - 7.50).abs() < EPS);
+    assert!((by_symbol_fill[&ccc].shares - 1000.0).abs() < EPS);
+    assert!((by_symbol_fill[&ccc].fee - 6.25).abs() < EPS);
+    let total_fee: f64 = out.fills.iter().map(|f| f.fee).sum();
+    assert!((total_fee - 18.75).abs() < EPS);
+
+    // --- 拒单记录：停牌拒单 ---
+    assert_eq!(out.rejections.len(), 1, "应恰好一笔拒单: {:?}", out.rejections);
+    let rej = &out.rejections[0];
+    assert_eq!(rej.date, d(3));
+    assert_eq!(rej.order.symbol, bbb);
+    assert_eq!(rej.order.side, Side::Sell);
+    assert!((rej.order.shares - 1500.0).abs() < EPS);
+    assert!(
+        rej.reason.contains("停牌") || rej.reason.contains("无行情"),
+        "拒单原因应提及停牌/无行情: {}",
+        rej.reason
+    );
+
+    // --- 公司行为：停牌期间照常入账 ---
+    assert_eq!(out.corporate_events.len(), 1, "应恰好一笔公司行为处理记录: {:?}", out.corporate_events);
+    let ev = &out.corporate_events[0];
+    assert_eq!(ev.symbol, bbb);
+    assert_eq!(ev.date, d(3));
+    assert!((ev.shares_before - 1500.0).abs() < EPS);
+    assert!((ev.cash - 750.00).abs() < EPS);
+    assert!((ev.shares_after - 1500.0).abs() < EPS, "share_ratio=1.0，股数不变");
+
+    // --- 期末账户状态：BBB 因为卖单被拒，仍然持有 ---
+    assert!((out.final_portfolio.cash - 25_731.25).abs() < EPS);
+    let bbb_pos = out.final_portfolio.positions.get(&bbb).expect("BBB 卖单被拒，应仍持有");
+    assert!((bbb_pos.shares - 1500.0).abs() < EPS);
+    assert!((bbb_pos.sellable - 1500.0).abs() < EPS, "停牌不影响 sellable 本身的数值");
+}

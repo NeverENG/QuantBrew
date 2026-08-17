@@ -1,9 +1,21 @@
-//! qb-strategies：内置基线策略（SPEC §5）。只依赖 qb-core，不感知数据来源/运行模式。
+//! qb-strategies：内置基线策略（SPEC §5，SPEC-M3-增量.md §3.1/§3.3 新增截面动量与
+//! 等权基准）。只依赖 qb-core，不感知数据来源/运行模式。
 
 mod buy_and_hold;
+mod cs_momentum;
+mod equal_weight_hold;
 mod sma;
 mod sma_cross;
+mod validate;
 
 pub use buy_and_hold::BuyAndHold;
+pub use cs_momentum::CsMomentum;
+pub use equal_weight_hold::EqualWeightHold;
 pub use sma::RingSma;
 pub use sma_cross::SmaCross;
+/// 重新导出校验常量/函数：qb-cli 的 `quantbrew schema` 输出与校验逻辑要绑定同一组数值
+/// （SPEC-M3-增量.md §3.5-B），这些常量就是被绑定的"唯一权威来源"。
+pub use validate::{
+    validate_cs_momentum, validate_equal_weight_hold, validate_sma_windows, validate_weight, MIN_LOOKBACK,
+    MIN_POOL_SIZE, MIN_REBALANCE_DAYS, MIN_SMA_WINDOW, MIN_TOP_K, WEIGHT_MAX_INCLUSIVE, WEIGHT_MIN_EXCLUSIVE,
+};

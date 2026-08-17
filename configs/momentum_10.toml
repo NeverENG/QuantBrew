@@ -1,0 +1,36 @@
+# 截面动量 CsMomentum vs 等权买入持有 EqualWeightHold 基准，标的池：SPEC-M3-增量.md §1
+# 的全部 10 个标的（2 老 + 8 新，含 SH/SZ、ETF/个股、送转史丰富/频繁送转/低价股等
+# 压力测试维度）。运行：
+#   cargo run -p qb-cli -- run configs/momentum_10.toml --library <dir> --out report.json
+#
+# 注：池内含 ETF（510300/510500），M3 按 SPEC §3.3 接受统一费率的近似、按股票口径从严
+# （即 ETF 也按下面的印花税率计费，比真实 ETF 费率保守），分品种费率组留 M4。
+# sanity 只配 max_daily_move（池内价格跨度约 4~267 元，扁平的 last_close_range 单一
+# 区间不适用于全池——SPEC §3.3 决策#16 的已知局限，不在本配置里配置 last_close_range）。
+
+[data]
+files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[strategy]
+kind = "cs_momentum"
+lookback = 120
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+
+[benchmark]
+kind = "equal_weight_hold"
+weight = 1.0

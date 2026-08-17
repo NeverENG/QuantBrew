@@ -25,6 +25,9 @@ use qb_data::MarketData;
 #[derive(Debug, Clone)]
 pub struct EngineOutput {
     pub equity_curve: Vec<(NaiveDate, f64)>,
+    /// 每日快照时刻持有的（份额 > 0 的）distinct 标的数（SPEC-M3-增量.md §3.4："平均
+    /// 持仓标的数"要用到）。与 `equity_curve` 同一时刻、同一长度、同序对齐。
+    pub holdings_curve: Vec<(NaiveDate, usize)>,
     pub fills: Vec<Fill>,
     pub rejections: Vec<Rejection>,
     pub corporate_events: Vec<CorporateEventRecord>,
@@ -64,6 +67,7 @@ impl<'a> Engine<'a> {
         let mut rejections = Vec::new();
         let mut corporate_events = Vec::new();
         let mut equity_curve = Vec::new();
+        let mut holdings_curve = Vec::new();
 
         for &date in self.data.dates() {
             let today_bars = self.data.bars_on(date);
@@ -133,10 +137,15 @@ impl<'a> Engine<'a> {
 
             // --- 4. 快照 ---
             equity_curve.push((date, equity));
+            // positions 只保留 shares>0 的持仓（M1 起就有的不变量：卖光即从 map 移除，
+            // 见 process_order 的 Sell 分支），所以这里直接数 map 长度即可，不需要再
+            // 过滤一遍。
+            holdings_curve.push((date, portfolio.positions.len()));
         }
 
         EngineOutput {
             equity_curve,
+            holdings_curve,
             fills,
             rejections,
             corporate_events,
@@ -153,9 +162,13 @@ impl<'a> Engine<'a> {
         fills: &mut Vec<Fill>,
         rejections: &mut Vec<Rejection>,
     ) {
+        // SPEC-M3-增量.md §3.2：某标的当日无 bar（停牌/未上市/已退市等）——挂单显式
+        // 拒单，不做跨日续期（策略下一轮再平衡会重新评估、重新发信号，不需要引擎记住
+        // "这单还欠着"）。这一条对买单和卖单一视同仁：持有停牌标的时想卖出也会在这里
+        // 被拒，这正是"停牌股票不可卖出"的真实语义，不需要额外分支去特判卖单。
         let Some(today_bar) = today_bars.get(&order.symbol) else {
             rejections.push(Rejection {
-                reason: format!("{} 当日无行情，无法撮合", order.symbol),
+                reason: format!("{} 当日无行情（停牌/无数据），无法撮合", order.symbol),
                 order,
                 date,
             });

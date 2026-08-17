@@ -28,7 +28,7 @@ fn run_pipeline() -> String {
 
     let initial_cash = 100_000.0;
 
-    let mut strategy = SmaCross::new(5, 20, 0.9);
+    let mut strategy = SmaCross::new(5, 20, 0.9).unwrap();
     let strat_rules = Box::new(AShareRules::default());
     let strat_cost = Box::new(AShareCost::default());
     let strat_engine = Engine::new(&market_data, strat_rules, strat_cost, 2.0);
@@ -36,13 +36,14 @@ fn run_pipeline() -> String {
     let strat_result = RunResult {
         name: "strategy(sma_cross)".to_string(),
         equity_curve: strat_out.equity_curve,
+        holdings_curve: strat_out.holdings_curve,
         fills: strat_out.fills,
         rejections: strat_out.rejections,
         corporate_events: strat_out.corporate_events,
         initial_cash,
     };
 
-    let mut benchmark = BuyAndHold::new(1.0);
+    let mut benchmark = BuyAndHold::new(1.0).unwrap();
     let bench_rules = Box::new(AShareRules::default());
     let bench_cost = Box::new(AShareCost::default());
     let bench_engine = Engine::new(&market_data, bench_rules, bench_cost, 2.0);
@@ -50,6 +51,7 @@ fn run_pipeline() -> String {
     let bench_result = RunResult {
         name: "benchmark(buy_and_hold)".to_string(),
         equity_curve: bench_out.equity_curve,
+        holdings_curve: bench_out.holdings_curve,
         fills: bench_out.fills,
         rejections: bench_out.rejections,
         corporate_events: bench_out.corporate_events,

@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """
-A股历史数据抓取脚本（v2 格式：原始价 + 复权因子）
+A股历史数据抓取脚本 —— 已被 scripts/process_m3_target.py 取代，仅作历史参考保留。
 数据源：腾讯财经 ifzq.gtimg.cn
 仅依赖 Python 标准库 (urllib, json, datetime)
 
-v2 格式说明：
+⚠️ 已废弃：本脚本输出的 adj_factor（单一乘法复权因子）列不是仓库实际使用的契约。
+腾讯复权口径是仿射变换 adj=α×raw+β 而非单一乘法因子（docs/PROCESSING.md D9），
+单一 adj_factor 列无法正确表达公司行为；实际落地的 data/ashare/*_daily.csv 用的是
+"原始价 + 自建总回报 adj_close + events.csv 公司行为事件表"（SPEC-M2 §1）。
+新标的请使用 scripts/process_m3_target.py（分层事件提取 + 自建 adj_close + 四项验证）。
+
+v2 格式说明（本脚本，仅供参考）：
 - OHLC：不复权原始价（空 fq 参数，返回键名 "day"）
 - adj_factor：后复权因子 = hfq_close / raw_close
 """

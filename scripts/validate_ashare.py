@@ -49,13 +49,15 @@ def validate_csv(filepath, ticker_name=None):
 
     errors = []
 
-    # 检查表头
-    expected_headers = {'date', 'open', 'high', 'low', 'close', 'volume', 'amount'}
+    # 检查表头（v2 契约：原始价 OHLCVA + adj_close 自建总回报列，见 SPEC-M2 §1.1）
+    required_headers = {'date', 'open', 'high', 'low', 'close', 'volume', 'amount'}
+    allowed_headers = required_headers | {'adj_close'}
     actual_headers = set(rows[0].keys()) if len(rows) > 0 else set()
 
     for row in rows:
-        if set(row.keys()) != expected_headers:
-            errors.append(f"表头错误: 期望 {expected_headers}, 得到 {set(row.keys())}")
+        row_headers = set(row.keys())
+        if not required_headers.issubset(row_headers) or not row_headers.issubset(allowed_headers):
+            errors.append(f"表头错误: 期望 {required_headers} (可选 adj_close), 得到 {row_headers}")
             break
 
     # 检查数据行
@@ -94,6 +96,11 @@ def validate_csv(filepath, ticker_name=None):
 
             if a <= 0:
                 errors.append(f"行{line_num}: amount({a:.0f}) <= 0")
+
+            if 'adj_close' in row and row['adj_close'] not in (None, ''):
+                adj = float(row['adj_close'])
+                if adj <= 0:
+                    errors.append(f"行{line_num}: adj_close({adj:.6f}) <= 0")
 
             # 检查日期递增
             if idx > 0:

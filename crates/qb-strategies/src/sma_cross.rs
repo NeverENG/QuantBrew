@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
-use qb_core::{Ctx, Signal, Strategy, Symbol};
+use qb_core::{ConfigError, Ctx, Signal, Strategy, Symbol};
 
 use crate::sma::RingSma;
+use crate::validate::{validate_sma_windows, validate_weight};
 
+#[derive(Debug)]
 struct SymbolState {
     fast: RingSma,
     slow: RingSma,
@@ -16,6 +18,7 @@ struct SymbolState {
 /// 双均线交叉：**复权**收盘价 SMA（增量实现，SPEC-M2 §4：喂 `ctx.adj_close()` 而不是
 /// 原始收盘价，消除除权除息造成的价格跳空产生的假交叉信号），快线上穿慢线 ->
 /// target_weight=weight；快线不在慢线上方 -> target_weight=0.0。仅在状态翻转时发信号。
+#[derive(Debug)]
 pub struct SmaCross {
     fast_window: usize,
     slow_window: usize,
@@ -24,14 +27,17 @@ pub struct SmaCross {
 }
 
 impl SmaCross {
-    pub fn new(fast: usize, slow: usize, weight: f64) -> Self {
-        assert!(fast < slow, "快线窗口必须小于慢线窗口");
-        SmaCross {
+    /// 校验失败返回结构化 [`ConfigError`]（字段名/非法值/合法范围），不再 panic
+    /// （SPEC-M3-增量.md §3.5-B：清除 assert! 路径，Agent 生成的非法配置不能让进程崩溃）。
+    pub fn new(fast: usize, slow: usize, weight: f64) -> Result<Self, ConfigError> {
+        validate_sma_windows(fast, slow)?;
+        validate_weight(weight)?;
+        Ok(SmaCross {
             fast_window: fast,
             slow_window: slow,
             weight,
             state: BTreeMap::new(),
-        }
+        })
     }
 }
 
@@ -95,7 +101,7 @@ mod tests {
     fn emits_only_on_flip() {
         let symbol = Symbol::from("AAA");
         let portfolio = Portfolio::new(1000.0);
-        let mut strat = SmaCross::new(2, 3, 0.8);
+        let mut strat = SmaCross::new(2, 3, 0.8).unwrap();
 
         // 构造收盘价序列，使快(2)/慢(3) SMA 在某一天发生一次上穿、一次下穿。
         let closes = [10.0, 10.0, 10.0, 12.0, 13.0, 5.0, 4.0];
@@ -137,7 +143,7 @@ mod tests {
     fn uses_adj_close_not_raw_close() {
         let symbol = Symbol::from("AAA");
         let portfolio = Portfolio::new(1000.0);
-        let mut strat = SmaCross::new(1, 2, 0.5);
+        let mut strat = SmaCross::new(1, 2, 0.5).unwrap();
 
         let d1 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
         let d2 = d1 + chrono::Days::new(1);
@@ -165,5 +171,13 @@ mod tests {
         assert_eq!(sigs2.len(), 1, "复权价应触发一次上穿信号");
         assert_eq!(sigs2[0].symbol, symbol);
         assert!((sigs2[0].target_weight - 0.5).abs() < 1e-9);
+    }
+
+    /// 确认 `SmaCross::new` 真的把 `validate.rs` 的校验结果传播出来了，而不是只在
+    /// `validate.rs` 自己的单测里过了但构造函数忘了调用（连线测试，不是重复测规则）。
+    #[test]
+    fn new_propagates_validation_error_instead_of_panicking() {
+        let err = SmaCross::new(30, 10, 0.5).unwrap_err();
+        assert_eq!(err.field, "slow");
     }
 }

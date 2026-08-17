@@ -1,0 +1,389 @@
+//! 策略库最小实现（SPEC-M3-增量.md §3.5-A）。
+//!
+//! 确定性边界（不能破，见 SPEC-M3-增量.md §3.5 要点 1）：
+//! - `--out` 报告体本身逐字节确定性不变——`run_at` 只出现在 `index.jsonl` 和库内文件名里，
+//!   不进报告体（`qb_report::Report` 没有任何时间戳字段，本模块也不修改它）。
+//! - 不传 `--library` 时，本模块的任何函数都不会被调用，行为与不存在这个功能时完全一致。
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+use crate::config::StrategyConfig;
+
+/// 数据集摘要：进 index.jsonl，不进报告体。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataSummary {
+    pub files: BTreeMap<String, PathBuf>,
+    pub rows: usize,
+    pub first_date: Option<NaiveDate>,
+    pub last_date: Option<NaiveDate>,
+}
+
+/// `index.jsonl` 里的一行记录（SPEC-M3-增量.md §3.5-A 给出的字段集合）。
+/// 只记录 `[strategy]` 块（"策略库"存的是候选策略，不是基准——基准对比数字仍然完整地
+/// 留在对应的 report.json 里，参见 `report_path`；裁量决定，见回报里的裁量决定清单）。
+///
+/// `symbols` 是补充字段（协调者反馈：对比表缺标的列，同参数不同标的的结果不加区分地
+/// 并排会误导比较）。`data.files` 的 key 本来就是标的代码，但那是嵌在 map 里的，这里
+/// 单独存一份排序后的 `Vec<String>`，让 index.jsonl 和对比表都能直接读，不用每次都从
+/// `data.files` 反推。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexRecord {
+    pub run_at: String,
+    pub strategy: String,
+    pub symbols: Vec<String>,
+    pub params: StrategyConfig,
+    pub data: DataSummary,
+    pub metrics: qb_report::Metrics,
+    pub report_path: PathBuf,
+}
+
+/// 把这次 `strategy` 结果写进 `<lib_dir>/index.jsonl`（追加一行）与
+/// `<lib_dir>/reports/{strategy}_{fingerprint}_{run_at}.json`（完整 report.json，
+/// 与 `--out` 会写出的内容字节相同）。
+pub fn write_to_library(
+    lib_dir: &Path,
+    strat_cfg: &StrategyConfig,
+    data_summary: DataSummary,
+    metrics: qb_report::Metrics,
+    report_json: &str,
+) -> anyhow::Result<()> {
+    let reports_dir = lib_dir.join("reports");
+    std::fs::create_dir_all(&reports_dir)
+        .with_context(|| format!("创建策略库目录 {} 失败", reports_dir.display()))?;
+
+    let run_at = run_at_string();
+    let params_bytes = serde_json::to_vec(strat_cfg).context("序列化策略参数失败（用于计算指纹）")?;
+    let fingerprint = short_fingerprint(&params_bytes);
+
+    let report_filename = format!("{}_{}_{}.json", strat_cfg.kind, fingerprint, run_at);
+    let report_path = reports_dir.join(&report_filename);
+    std::fs::write(&report_path, report_json)
+        .with_context(|| format!("写入策略库报告 {} 失败", report_path.display()))?;
+
+    let symbols: Vec<String> = data_summary.files.keys().cloned().collect();
+    let record = IndexRecord {
+        run_at,
+        strategy: strat_cfg.kind.clone(),
+        symbols,
+        params: strat_cfg.clone(),
+        data: data_summary,
+        metrics,
+        report_path: report_path.clone(),
+    };
+    let line = serde_json::to_string(&record).context("序列化 index.jsonl 记录失败")?;
+
+    let index_path = lib_dir.join("index.jsonl");
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&index_path)
+        .with_context(|| format!("打开策略库索引 {} 失败", index_path.display()))?;
+    writeln!(f, "{line}").with_context(|| format!("追加写入 {} 失败", index_path.display()))?;
+
+    println!(
+        "已写入策略库：{}（索引：{}）",
+        report_path.display(),
+        index_path.display()
+    );
+    Ok(())
+}
+
+/// `quantbrew library <dir>`：读 `index.jsonl`，按策略分组输出对比表。
+pub fn library_cmd(dir: &Path) -> anyhow::Result<()> {
+    let index_path = dir.join("index.jsonl");
+    let content = std::fs::read_to_string(&index_path)
+        .with_context(|| format!("读取策略库索引 {} 失败", index_path.display()))?;
+
+    let mut records = Vec::new();
+    for (i, line) in content.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let rec: IndexRecord = serde_json::from_str(line)
+            .with_context(|| format!("解析 {}:{} 失败", index_path.display(), i + 1))?;
+        records.push(rec);
+    }
+
+    if records.is_empty() {
+        println!("策略库为空：{}", index_path.display());
+        return Ok(());
+    }
+
+    // 按策略、再按 run_at 排序，保证同一策略的多次运行按时间顺序展示，且多次调用
+    // `quantbrew library` 输出顺序稳定（不依赖文件系统遍历序之类的隐式顺序）。
+    records.sort_by(|a, b| a.strategy.cmp(&b.strategy).then(a.run_at.cmp(&b.run_at)));
+
+    println!("{}", render_library_table(&records));
+    Ok(())
+}
+
+fn render_library_table(records: &[IndexRecord]) -> String {
+    let headers = [
+        "策略", "标的", "参数摘要", "总收益", "Sharpe", "最大回撤", "费用比", "数据范围", "时间",
+    ];
+    let rows: Vec<[String; 9]> = records
+        .iter()
+        .map(|r| {
+            let date_range = match (r.data.first_date, r.data.last_date) {
+                (Some(f), Some(l)) => format!("{f}~{l}"),
+                _ => "N/A".to_string(),
+            };
+            // symbols 为空是异常情况（配置里 data.files 总要有至少一个），兜底成 "N/A"
+            // 而不是空字符串，避免表格里出现看起来像缺失单元格的空白。
+            let symbols = if r.symbols.is_empty() {
+                "N/A".to_string()
+            } else {
+                r.symbols.join(",")
+            };
+            [
+                r.strategy.clone(),
+                symbols,
+                summarize_params(&r.params),
+                format!("{:.2}%", r.metrics.total_return * 100.0),
+                r.metrics
+                    .sharpe
+                    .map(|s| format!("{s:.3}"))
+                    .unwrap_or_else(|| "N/A".to_string()),
+                format!("{:.2}%", r.metrics.max_drawdown * 100.0),
+                format!("{:.2}%", r.metrics.fee_ratio * 100.0),
+                date_range,
+                r.run_at.clone(),
+            ]
+        })
+        .collect();
+
+    let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.chars().count());
+        }
+    }
+    for w in &mut widths {
+        *w += 2;
+    }
+
+    let mut out = String::new();
+    for (i, h) in headers.iter().enumerate() {
+        out.push_str(&format!("{:<w$}", h, w = widths[i]));
+    }
+    out.push('\n');
+    out.push_str(&"-".repeat(widths.iter().sum()));
+    out.push('\n');
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate() {
+            out.push_str(&format!("{:<w$}", cell, w = widths[i]));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn summarize_params(p: &StrategyConfig) -> String {
+    let opt = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
+    let opt_u = |v: Option<usize>| v.map(|v| v.to_string()).unwrap_or_default();
+    match p.kind.as_str() {
+        "sma_cross" => format!(
+            "fast={},slow={},weight={}",
+            opt_u(p.fast),
+            opt_u(p.slow),
+            opt(p.weight)
+        ),
+        "buy_and_hold" => format!("weight={}", opt(p.weight)),
+        // SPEC-M3-增量.md §3.1/§3.3 新增策略：对比表要能看出真正的参数差异，不能只
+        // 落回 "kind=xxx"——协调者反馈过一次类似问题（对比表缺标的列），这里同样的
+        // 教训提前应用：新策略接进来时，参数摘要也要跟着接，不能遗漏。
+        "cs_momentum" => format!(
+            "lookback={},top_k={},rebalance_days={},weight={}",
+            opt_u(p.lookback),
+            opt_u(p.top_k),
+            opt_u(p.rebalance_days),
+            opt(p.weight)
+        ),
+        "equal_weight_hold" => format!("weight={}", opt(p.weight)),
+        other => format!("kind={other}"),
+    }
+}
+
+/// 当前时间，格式化为文件名/JSON 字段两用的紧凑字符串（毫秒精度，UTC，无冒号）。
+/// 用 `std::time::SystemTime` 读系统时钟、`chrono::DateTime::from_timestamp` 纯函数转换
+/// ——不启用 chrono 的 `clock` feature（workspace 级别禁用，SPEC §0.2 禁止内核依赖系统
+/// 时钟）；这里是 CLI 层的库记录元数据，不是内核账务，读一次系统时钟是正当的。
+pub(crate) fn run_at_string() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let dt = chrono::DateTime::from_timestamp(now.as_secs() as i64, now.subsec_nanos())
+        .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).expect("epoch 0 一定合法"));
+    dt.format("%Y%m%dT%H%M%S%3fZ").to_string()
+}
+
+/// FNV-1a 64 位哈希（自实现，不引依赖，SPEC-M3-增量.md §3.5-A 要点 4）。
+fn fnv1a_hash(bytes: &[u8]) -> u64 {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = FNV_OFFSET_BASIS;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+/// 取 FNV-1a 64 位哈希的十六进制表示，截断到 10 个字符（40 bit）作为"短哈希"——
+/// 策略库是小规模场景（同一策略的少量参数组合），碰撞概率可忽略；截断纯粹是为了让
+/// 文件名不至于因为一串 16 位全量哈希而显得笨重（裁量决定，见回报里的裁量决定清单）。
+fn short_fingerprint(bytes: &[u8]) -> String {
+    let hex = format!("{:016x}", fnv1a_hash(bytes));
+    hex[..10].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fnv1a_is_deterministic() {
+        assert_eq!(fnv1a_hash(b"hello"), fnv1a_hash(b"hello"));
+    }
+
+    #[test]
+    fn fnv1a_differs_for_different_input() {
+        assert_ne!(fnv1a_hash(b"hello"), fnv1a_hash(b"world"));
+    }
+
+    #[test]
+    fn fnv1a_matches_known_test_vector() {
+        // FNV-1a 64 位标准测试向量：空字符串的哈希就是偏移基数本身。
+        assert_eq!(fnv1a_hash(b""), 0xcbf29ce484222325);
+        // "a" 的 FNV-1a 64 位哈希是一个广泛引用的已知值，用来确认常数和位运算顺序没写反。
+        assert_eq!(fnv1a_hash(b"a"), 0xaf63dc4c8601ec8c);
+    }
+
+    #[test]
+    fn short_fingerprint_is_10_hex_chars() {
+        let fp = short_fingerprint(b"{\"kind\":\"sma_cross\"}");
+        assert_eq!(fp.len(), 10);
+        assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn run_at_string_is_filename_safe() {
+        let s = run_at_string();
+        assert!(!s.contains(':'), "文件名不能含冒号: {s}");
+        assert!(s.ends_with('Z'));
+    }
+
+    fn sample_record(symbols: &[&str], run_at: &str, total_return: f64) -> IndexRecord {
+        IndexRecord {
+            run_at: run_at.to_string(),
+            strategy: "sma_cross".to_string(),
+            symbols: symbols.iter().map(|s| s.to_string()).collect(),
+            params: StrategyConfig {
+                kind: "sma_cross".to_string(),
+                fast: Some(20),
+                slow: Some(60),
+                weight: Some(0.95),
+                lookback: None,
+                top_k: None,
+                rebalance_days: None,
+            },
+            data: DataSummary {
+                files: symbols
+                    .iter()
+                    .map(|s| (s.to_string(), PathBuf::from(format!("data/ashare/{s}_daily.csv"))))
+                    .collect(),
+                rows: 2823,
+                first_date: NaiveDate::from_ymd_opt(2015, 1, 5),
+                last_date: NaiveDate::from_ymd_opt(2026, 8, 14),
+            },
+            metrics: qb_report::Metrics {
+                total_return,
+                annualized_return: 0.0,
+                annualized_vol: 0.0,
+                sharpe: None,
+                max_drawdown: 0.0,
+                max_drawdown_start: None,
+                max_drawdown_end: None,
+                calmar: None,
+                num_trades: 0,
+                total_fees: 0.0,
+                fee_ratio: 0.0,
+                win_rate: None,
+                num_rebalances: 0,
+                avg_holdings: 0.0,
+                turnover: None,
+                halt_rejections: 0,
+            },
+            report_path: PathBuf::from("/tmp/report.json"),
+        }
+    }
+
+    /// 协调者反馈的场景：同参数（fast=20,slow=60,weight=0.95）、不同标的（510300 vs
+    /// 600519），两行结果如果只看"策略"列会长得一模一样、无法区分——加一个"标的"列
+    /// 之后，表格必须能在文本里同时看到两个标的代码，且两行内容本身仍然可辨（收益率
+    /// 不同）。这个测试直接断言表格渲染函数的输出，不依赖跑真实回测。
+    #[test]
+    fn comparison_table_distinguishes_same_params_different_symbols() {
+        let records = vec![
+            sample_record(&["510300"], "20260817T080047533Z", -0.2208),
+            sample_record(&["600519"], "20260817T080047866Z", 3.9381),
+        ];
+        let table = render_library_table(&records);
+
+        assert!(table.contains("标的"), "表头应包含“标的”列: {table}");
+        assert!(table.contains("510300"), "应能看到 510300: {table}");
+        assert!(table.contains("600519"), "应能看到 600519: {table}");
+
+        // 两个标的应该分别出现在各自那一行里，不是随便出现在表格任意角落。
+        let line_510300 = table.lines().find(|l| l.contains("510300")).unwrap();
+        let line_600519 = table.lines().find(|l| l.contains("600519")).unwrap();
+        assert!(line_510300.contains("-22.08%"), "510300 那一行应该是负收益: {line_510300}");
+        assert!(line_600519.contains("393.81%"), "600519 那一行应该是正收益: {line_600519}");
+    }
+
+    #[test]
+    fn comparison_table_joins_multiple_symbols_with_comma() {
+        let records = vec![sample_record(&["510300", "600519"], "20260817T080047533Z", 0.1)];
+        let table = render_library_table(&records);
+        assert!(table.contains("510300,600519"), "多标的应逗号连接: {table}");
+    }
+
+    #[test]
+    fn cs_momentum_params_are_summarized_not_just_kind_name() {
+        let p = StrategyConfig {
+            kind: "cs_momentum".to_string(),
+            fast: None,
+            slow: None,
+            weight: Some(0.95),
+            lookback: Some(120),
+            top_k: Some(3),
+            rebalance_days: Some(20),
+        };
+        let summary = summarize_params(&p);
+        assert!(!summary.starts_with("kind="), "应该展开真实参数，不是回落成 kind=xxx: {summary}");
+        assert!(summary.contains("lookback=120"));
+        assert!(summary.contains("top_k=3"));
+        assert!(summary.contains("rebalance_days=20"));
+        assert!(summary.contains("weight=0.95"));
+    }
+
+    #[test]
+    fn equal_weight_hold_params_are_summarized() {
+        let p = StrategyConfig {
+            kind: "equal_weight_hold".to_string(),
+            fast: None,
+            slow: None,
+            weight: Some(1.0),
+            lookback: None,
+            top_k: None,
+            rebalance_days: None,
+        };
+        assert_eq!(summarize_params(&p), "weight=1");
+    }
+}
