@@ -62,3 +62,10 @@ weight = 0.95
 # 调仓。用来回答"如果什么都不选、简单地等权买入持有整个标的池，收益会怎样"。
 kind = "equal_weight_hold"
 weight = 1.0
+
+[significance]
+# SPEC-M7-增量.md §1：策略 vs 基准配对日超额收益的 bootstrap 置信区间。整段可选——
+# 不写这一段，`quantbrew run` 的输出（终端 + report.json）跟没有本功能之前逐字节
+# 相同。两个字段都有默认值（2000 次重采样 / 种子 42），显式写出来只是教学用途。
+bootstrap_samples = 2000
+bootstrap_seed = 42

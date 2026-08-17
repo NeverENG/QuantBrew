@@ -6,6 +6,7 @@ mod config;
 mod library;
 mod paper;
 mod schema;
+mod significance;
 mod validate;
 mod walkforward;
 
@@ -266,9 +267,33 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library
     let report = qb_report::build_report(&strategy_result, &benchmark_result);
     println!("{}", qb_report::render_table(&report));
 
+    // SPEC-M7-增量.md §1：`[significance]` 整段可选，缺省时这一段完全跳过——不计算、
+    // 不打印、JSON 里也不会多出这个 key（零回归：不配置时 report.json 逐字节不变，
+    // 见下面 `report_value` 的构造方式——只有 `Some` 分支才会插入 "significance" 键）。
+    // "全部落在 qb-cli"（SPEC 原文）：`qb_report::Report` 本身不新增任何字段/类型，
+    // 这里用 `serde_json::Value` 合并而不是改 `Report` 的 Rust 结构体形状。
+    let significance_json = cfg.significance.as_ref().and_then(|sig_cfg| {
+        let strategy_returns = qb_report::daily_returns_of(&strategy_result.equity_curve, strategy_result.initial_cash);
+        let benchmark_returns = qb_report::daily_returns_of(&benchmark_result.equity_curve, benchmark_result.initial_cash);
+        if strategy_returns.len() != benchmark_returns.len() {
+            eprintln!("warning: 策略/基准日收益率序列长度不一致，跳过显著性检验（少见，通常意味着两者的交易日轴没对齐）");
+            return None;
+        }
+        let daily_excess: Vec<f64> = strategy_returns.iter().zip(benchmark_returns.iter()).map(|(s, b)| s - b).collect();
+        let ci = significance::bootstrap_ci(&daily_excess, sig_cfg.bootstrap_samples, sig_cfg.bootstrap_seed)?;
+        println!("{}", significance::render_bootstrap_section(&ci));
+        serde_json::to_value(&ci).ok()
+    });
+
     // report.json 的序列化只做一次，`--out` 和 `--library` 共用同一份字节，保证两处
     // 写出的内容逐字节相同（SPEC-M3-增量.md §3.5 要点 1：确定性边界不能破）。
-    let report_json = serde_json::to_string_pretty(&report).context("序列化报告 JSON 失败")?;
+    let report_json = if let Some(sig_json) = significance_json {
+        let mut value = serde_json::to_value(&report).context("序列化报告 JSON 失败")?;
+        value["significance"] = sig_json;
+        serde_json::to_string_pretty(&value).context("序列化报告 JSON 失败")?
+    } else {
+        serde_json::to_string_pretty(&report).context("序列化报告 JSON 失败")?
+    };
 
     if let Some(out_path) = out {
         std::fs::write(out_path, &report_json)

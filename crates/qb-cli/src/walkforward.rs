@@ -28,6 +28,7 @@ use serde::Serialize;
 
 use crate::config;
 use crate::library;
+use crate::significance;
 use crate::validate;
 
 /// 末尾窗口测试段"保留 vs 丢弃"的门槛，与 `validate::MIN_TEST_DAYS` 是同一个数字
@@ -225,6 +226,24 @@ pub struct WalkForwardReport {
     pub overfitting_gap_sharpe: Option<f64>,
 
     pub param_stability: Vec<ParamStability>,
+
+    /// SPEC-M7-增量.md §1：OOS（walk-forward）vs 对照A（基准同期）的配对日超额收益
+    /// bootstrap 置信区间。`None` = 未配置 `[significance]`（零回归：既有
+    /// `walkforward` 输出逐字节不变）。`#[serde(skip_serializing_if)]`：不配置时
+    /// JSON 里完全不出现这个 key，不是出现一个 `null`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub significance: Option<significance::BootstrapCi>,
+    /// SPEC-M7-增量.md §2：网格里每组候选"各自完整 OOS 化"（不做窗口内选参）之后，
+    /// 联合 bootstrap 校正多重选择的结果。`None` = 未配置 `[significance]`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reality_check: Option<significance::RealityCheckResult>,
+    /// `reality_check.best_candidate_index` 对应的参数摘要（跟
+    /// `full_sample_best_params_summary`/`selected_params_summary` 是同一种"参数
+    /// 摘要字符串"，但代表的是第三种"最优"——"各自完整 OOS 化后均值最高的候选"，
+    /// 既不是"全历史最优"（对照B）也不是某一窗"训练段选中"的——见
+    /// `significance::reality_check` 的文档注释）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reality_check_best_params_summary: Option<String>,
 }
 
 fn slice_dates(dates: &[NaiveDate], range: (usize, usize)) -> (NaiveDate, NaiveDate) {
@@ -437,6 +456,75 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
         })
         .collect();
 
+    // SPEC-M7-增量.md §1/§2：`[significance]` 未配置时这整块完全跳过——不额外跑一次
+    // 回测、不占用性能预算，也不改变既有 JSON/终端输出（零回归，走既有的
+    // `walkforward` 测试全部覆盖过的老路径）。
+    let (significance_ci, reality_check_result, reality_check_best_params_summary) = if let Some(sig_cfg) = &cfg.significance {
+        // §1：OOS（walk-forward）vs 对照A（基准同期）的配对日超额收益。
+        let oos_vals: Vec<f64> = oos_returns.iter().map(|(_, r)| *r).collect();
+        let bench_vals: Vec<f64> = benchmark_oos_returns.iter().map(|(_, r)| *r).collect();
+        let ci = if oos_vals.len() == bench_vals.len() {
+            let excess: Vec<f64> = oos_vals.iter().zip(bench_vals.iter()).map(|(a, b)| a - b).collect();
+            significance::bootstrap_ci(&excess, sig_cfg.bootstrap_samples, sig_cfg.bootstrap_seed)
+        } else {
+            eprintln!("warning: OOS 与基准同期的日收益率序列长度不一致，跳过显著性检验（§1）");
+            None
+        };
+
+        // §2：网格里每组候选各自完整 OOS 化（不做窗口内选参：同一份参数在全部测试窗
+        // 上各自独立回测、跨窗拼接——跟 control_b 的构造方式完全一样，只是对**每一个**
+        // 候选都做一遍，不只是全历史最优那一个）。
+        let mut per_candidate_excess: Vec<Vec<f64>> = Vec::with_capacity(wf_cfg.grid.len());
+        let mut length_mismatch = false;
+        for grid_cfg in &wf_cfg.grid {
+            let mut returns: Vec<(NaiveDate, f64)> = Vec::new();
+            for w in &windows {
+                let (test_ext_start, test_end) = slice_dates(dates, w.test_extended);
+                let test_trade_start = dates[w.test_live_start];
+                let (test_md, test_tsd) = slice_for_candidate(&market_data, grid_cfg, test_ext_start, test_end, test_trade_start);
+                let rr = crate::backtest::run_backtest(&cfg, &test_md, grid_cfg, "wf-sig-candidate", test_tsd, false)?;
+                append_daily_returns(&mut returns, &rr.equity_curve, cfg.engine.initial_cash);
+            }
+            if returns.len() != bench_vals.len() {
+                length_mismatch = true;
+            }
+            let excess: Vec<f64> = returns.iter().zip(bench_vals.iter()).map(|((_, r), b)| r - b).collect();
+            per_candidate_excess.push(excess);
+        }
+
+        let (rc, rc_label) = if length_mismatch {
+            eprintln!("warning: 网格候选各自完整 OOS 化后的序列长度跟基准不一致，跳过多重检验校正（§2）");
+            (None, None)
+        } else {
+            match significance::reality_check(&per_candidate_excess, sig_cfg.bootstrap_samples, sig_cfg.bootstrap_seed) {
+                Some(r) => {
+                    // advisor review：单独一个 `summarize_params` 会让读者误以为这是
+                    // "walk-forward 实际选中最多的参数"——显式带上 grid 下标 +
+                    // 这个下标在 `param_stability` 里的选中比例，让"各自完整 OOS 化后
+                    // 均值最高" 跟 "walk-forward 各窗口实际选了什么" 这两件事分得清楚
+                    // （该候选完全可能选中比例是 0%，见 significance.rs 里的讨论）。
+                    let selected_ratio = param_stability
+                        .iter()
+                        .find(|p| p.grid_index == r.best_candidate_index)
+                        .map(|p| p.selected_ratio)
+                        .unwrap_or(0.0);
+                    let label = format!(
+                        "grid[{}] {}（walk-forward 各窗口实际选中比例：{:.1}%）",
+                        r.best_candidate_index,
+                        library::summarize_params(&wf_cfg.grid[r.best_candidate_index]),
+                        selected_ratio * 100.0
+                    );
+                    (Some(r), Some(label))
+                }
+                None => (None, None),
+            }
+        };
+
+        (ci, rc, rc_label)
+    } else {
+        (None, None, None)
+    };
+
     let report = WalkForwardReport {
         train_days: wf_cfg.train_days,
         test_days: wf_cfg.test_days,
@@ -457,6 +545,9 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
         overfitting_gap_total_return,
         overfitting_gap_sharpe,
         param_stability,
+        significance: significance_ci,
+        reality_check: reality_check_result,
+        reality_check_best_params_summary,
     };
 
     println!("{}", render_report(&report));
@@ -590,6 +681,25 @@ fn render_report(r: &WalkForwardReport) -> String {
         })
         .collect();
     out.push_str(&render_table(&headers3, &rows3));
+
+    // SPEC-M7-增量.md §1/§2：未配置 `[significance]` 时 `r.significance`/
+    // `r.reality_check` 均为 `None`，这一段完全不打印——零回归。
+    if let Some(ci) = &r.significance {
+        out.push('\n');
+        out.push_str(&significance::render_bootstrap_section(ci));
+        out.push_str("（以上针对 OOS(walk-forward) vs 对照A(基准同期) 的配对日超额收益）\n");
+    }
+    if let (Some(rc), Some(label)) = (&r.reality_check, &r.reality_check_best_params_summary) {
+        out.push('\n');
+        out.push_str("★★★ 多重检验校正（White's Reality Check 简化实现） ★★★\n");
+        // advisor review：上面 P(超额>0) 用的是"walk-forward 实际 OOS 曲线 vs 基准"这
+        // 一条配对序列（百分位法），这里的 p 值用的是"网格候选各自完整 OOS 化"序列
+        // （去中心化 + 联合重采样）——两条不同曲线、两种不同方法，数值之间不能直接
+        // 比较或相加减，显式点破，免得被当成"同一个东西算出来的两个矛盾数字"。
+        out.push_str("（下面的 p 值跟上面的 P(超额>0) 不是同一条序列/同一种算法算出来的，见 README）\n");
+        out.push_str(&significance::reality_check_conclusion(rc, label));
+        out.push('\n');
+    }
 
     out
 }

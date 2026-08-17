@@ -31,6 +31,31 @@ pub struct Config {
     /// paper 特有的信息，不重复定义策略/风控字段。
     #[serde(default)]
     pub paper: Option<PaperConfig>,
+    /// 统计显著性检验（SPEC-M7-增量.md）：整段可选，缺省 = 不计算、不输出（零回归——
+    /// `run`/`walkforward` 的既有输出逐字节不变）。同 `[risk]`/`[paper]` 的模式：只有
+    /// 显式写了这一段，`quantbrew run`/`walkforward` 才会在报告里追加"显著性"小节。
+    #[serde(default)]
+    pub significance: Option<SignificanceConfig>,
+}
+
+/// `[significance]` 配置段（SPEC-M7-增量.md §1/§3）。两个字段都可选，各自有缺省值——
+/// 写 `[significance]`（空表）就等价于用默认的 2000 次重采样 + 种子 42。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SignificanceConfig {
+    /// bootstrap 重采样次数，`[200, 100000]`（SPEC-M7-增量.md §3）。默认 2000。
+    #[serde(default = "default_bootstrap_samples")]
+    pub bootstrap_samples: usize,
+    /// LCG 种子（确定性红线：同配置必须逐字节同输出）。默认 42。
+    #[serde(default = "default_bootstrap_seed")]
+    pub bootstrap_seed: u64,
+}
+
+fn default_bootstrap_samples() -> usize {
+    crate::significance::DEFAULT_BOOTSTRAP_SAMPLES
+}
+
+fn default_bootstrap_seed() -> u64 {
+    crate::significance::DEFAULT_BOOTSTRAP_SEED
 }
 
 /// `[paper]` 配置段（SPEC-M6-增量.md §2）。

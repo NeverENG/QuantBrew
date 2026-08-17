@@ -114,3 +114,10 @@ weight = 0.5
 name = "reversal"
 lookback = 20
 weight = 0.5
+
+[significance]
+# SPEC-M7-增量.md：统计显著性检验（bootstrap 置信区间 + 网格多重检验校正）。整段
+# 可选——不写这一段，walkforward 输出跟没有本功能之前逐字节相同。两个字段都有默认值
+# （2000 次重采样 / 种子 42），这里显式写出来只是方便读者一眼看到用的是什么参数。
+bootstrap_samples = 2000
+bootstrap_seed = 42

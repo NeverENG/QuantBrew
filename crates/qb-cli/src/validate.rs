@@ -64,9 +64,32 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
         validate_risk_config(risk)?;
     }
 
+    if let Some(sig) = &cfg.significance {
+        validate_significance_config(sig)?;
+    }
+
     let symbol_count = cfg.data.files.len();
     build_strategy(&cfg.benchmark, "benchmark", symbol_count)?;
 
+    Ok(())
+}
+
+/// `[significance].bootstrap_samples` 的合法范围（SPEC-M7-增量.md §3）。跟
+/// `crate::significance::{MIN,MAX}_BOOTSTRAP_SAMPLES` 是同一对数字——`schema.rs`
+/// 的绑定测试比对的是这里（校验代码里的权威值），不是 `significance.rs` 里的
+/// （那两个常量只是给 `bootstrap_samples` 越界报错的下一步建议提供同一份数字，
+/// 两处如果不小心分叉，`schema_bounds_match_validation_consts` 会先挂）。
+pub const MIN_BOOTSTRAP_SAMPLES: usize = crate::significance::MIN_BOOTSTRAP_SAMPLES;
+pub const MAX_BOOTSTRAP_SAMPLES: usize = crate::significance::MAX_BOOTSTRAP_SAMPLES;
+
+pub fn validate_significance_config(sig: &crate::config::SignificanceConfig) -> Result<(), ConfigError> {
+    if !(MIN_BOOTSTRAP_SAMPLES..=MAX_BOOTSTRAP_SAMPLES).contains(&sig.bootstrap_samples) {
+        return Err(ConfigError {
+            field: "significance.bootstrap_samples".to_string(),
+            value: sig.bootstrap_samples.to_string(),
+            expected: format!("[{MIN_BOOTSTRAP_SAMPLES}, {MAX_BOOTSTRAP_SAMPLES}]"),
+        });
+    }
     Ok(())
 }
 
@@ -425,6 +448,7 @@ mod tests {
             walkforward: None,
             risk: None,
             paper: None,
+            significance: None,
         }
     }
 
@@ -470,6 +494,55 @@ mod tests {
         });
         let err = validate_paper_config(&cfg).unwrap_err();
         assert_eq!(err.field, "strategy");
+    }
+
+    // --- SPEC-M7-增量.md §3：`[significance]` / `validate_significance_config` ---
+
+    #[test]
+    fn significance_config_default_values_pass() {
+        let mut cfg = base_config();
+        cfg.significance = Some(crate::config::SignificanceConfig {
+            bootstrap_samples: 2000,
+            bootstrap_seed: 42,
+        });
+        assert!(validate_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn significance_config_samples_below_min_is_rejected() {
+        let mut cfg = base_config();
+        cfg.significance = Some(crate::config::SignificanceConfig {
+            bootstrap_samples: 199,
+            bootstrap_seed: 42,
+        });
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "significance.bootstrap_samples");
+    }
+
+    #[test]
+    fn significance_config_samples_above_max_is_rejected() {
+        let mut cfg = base_config();
+        cfg.significance = Some(crate::config::SignificanceConfig {
+            bootstrap_samples: 100_001,
+            bootstrap_seed: 42,
+        });
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "significance.bootstrap_samples");
+    }
+
+    #[test]
+    fn significance_config_boundary_values_are_accepted() {
+        let mut cfg = base_config();
+        cfg.significance = Some(crate::config::SignificanceConfig {
+            bootstrap_samples: MIN_BOOTSTRAP_SAMPLES,
+            bootstrap_seed: 0,
+        });
+        assert!(validate_config(&cfg).is_ok(), "下界本身应该合法");
+        cfg.significance = Some(crate::config::SignificanceConfig {
+            bootstrap_samples: MAX_BOOTSTRAP_SAMPLES,
+            bootstrap_seed: 0,
+        });
+        assert!(validate_config(&cfg).is_ok(), "上界本身应该合法");
     }
 
     #[test]

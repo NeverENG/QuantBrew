@@ -276,8 +276,12 @@ fn compute_alpha_beta(strategy: &RunResult, benchmark: &RunResult) -> (Option<f6
 }
 
 /// 从权益曲线重算日收益率序列（与 `compute_metrics` 内部的逻辑一致，独立抽出来给
-/// `compute_alpha_beta` 复用，避免两处口径悄悄分叉）。
-fn daily_returns_of(curve: &[(NaiveDate, f64)], initial_cash: f64) -> Vec<f64> {
+/// `compute_alpha_beta` 复用，避免两处口径悄悄分叉）。`pub`：SPEC-M7-增量.md §1
+/// 的 bootstrap 显著性检验（实现在 qb-cli，本 crate 不新增任何字段/类型，"引擎/报告层
+/// 结构零改动"）需要从策略/基准的权益曲线重新推出配对日收益率序列去算超额收益，
+/// 复用这同一条口径，而不是在 qb-cli 里重新写一遍"怎么从权益曲线倒推日收益率"——
+/// 两处独立实现同一件事，是比"跨 crate 暴露一个纯函数"更容易悄悄分叉的风险。
+pub fn daily_returns_of(curve: &[(NaiveDate, f64)], initial_cash: f64) -> Vec<f64> {
     let mut out = Vec::with_capacity(curve.len());
     let mut prev = initial_cash;
     for (_, eq) in curve {

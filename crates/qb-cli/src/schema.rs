@@ -73,6 +73,10 @@ pub const SCHEMA_JSON: &str = r##"{
     "paper": {
       "$ref": "#/definitions/paperConfig",
       "description": "SPEC-M6-增量.md §2：quantbrew paper 需要；run/walkforward 不需要。paper 复用 [strategy]/[benchmark]/[risk] 装配，本段只补起点日期与台账目录。"
+    },
+    "significance": {
+      "$ref": "#/definitions/significanceConfig",
+      "description": "SPEC-M7-增量.md：统计显著性检验（bootstrap 置信区间 + 多重检验校正），整段可选（缺省=不计算，run/walkforward 输出逐字节不变）。同时作用于 quantbrew run 与 walkforward。"
     }
   },
   "definitions": {
@@ -159,6 +163,14 @@ pub const SCHEMA_JSON: &str = r##"{
       "properties": {
         "inception_date": { "type": "string", "format": "date", "description": "模拟盘固定起点（每日重跑都从这天开始），TOML 日期字面量（YYYY-MM-DD，不加引号）" },
         "ledger_dir": { "type": "string", "description": "台账目录：ledger_dir/ledger.jsonl（+ --rebase 时的 ledger.jsonl.bak）；非空路径，相对于当前工作目录" }
+      }
+    },
+    "significanceConfig": {
+      "type": "object",
+      "description": "SPEC-M7-增量.md：两个字段都可选，各自有缺省值——写 [significance]（空表）就等价于用默认的 2000 次重采样 + 种子 42。",
+      "properties": {
+        "bootstrap_samples": { "type": "integer", "minimum": 200, "maximum": 100000, "default": 2000, "description": "bootstrap 重采样次数" },
+        "bootstrap_seed": { "type": "integer", "minimum": 0, "default": 42, "description": "自实现 LCG 的种子，确定性红线：同配置必须逐字节同输出" }
       }
     },
     "walkForwardConfig": {
@@ -376,6 +388,29 @@ mod tests {
         assert_eq!(
             schema["definitions"]["paperConfig"]["properties"]["ledger_dir"]["type"].as_str().unwrap(),
             "string"
+        );
+
+        // --- SPEC-M7-增量.md §3：significanceConfig 绑定 ---
+        assert_eq!(
+            schema["properties"]["significance"]["$ref"].as_str().unwrap(),
+            "#/definitions/significanceConfig"
+        );
+        let sig_props = &schema["definitions"]["significanceConfig"]["properties"];
+        assert_eq!(
+            sig_props["bootstrap_samples"]["minimum"].as_u64().unwrap(),
+            crate::validate::MIN_BOOTSTRAP_SAMPLES as u64
+        );
+        assert_eq!(
+            sig_props["bootstrap_samples"]["maximum"].as_u64().unwrap(),
+            crate::validate::MAX_BOOTSTRAP_SAMPLES as u64
+        );
+        assert_eq!(
+            sig_props["bootstrap_samples"]["default"].as_u64().unwrap(),
+            crate::significance::DEFAULT_BOOTSTRAP_SAMPLES as u64
+        );
+        assert_eq!(
+            sig_props["bootstrap_seed"]["default"].as_u64().unwrap(),
+            crate::significance::DEFAULT_BOOTSTRAP_SEED
         );
     }
 }
