@@ -43,6 +43,13 @@ pub struct EngineOutput {
     /// （`Engine::with_risk_config` 未被调用，`self.risk` 是 `None`，零回归）。
     pub risk_events: Vec<RiskEvent>,
     pub final_portfolio: Portfolio,
+    /// 收盘后由最后一根 bar 的策略信号生成、但因为数据到这里截止而**从未被撮合**的
+    /// 挂单（SPEC-M6-增量.md §2："明日计划订单"）。正常情况下每天循环都会在下一次
+    /// 迭代的步骤 1 里把 `pending` 撮合掉；只有"数据恰好在这里截止"（`quantbrew paper
+    /// step` 用 `slice_by_date_range` 把可见数据砍到 `as_of` 当天）时，最后一天新生成
+    /// 的挂单才会以这个字段的形式被观测到。不配 `paper`（`quantbrew run`/`walkforward`）
+    /// 时这个字段单纯被丢弃，不影响任何既有行为——纯粹的新增可观测量，零回归。
+    pub pending_orders: Vec<Order>,
 }
 
 pub struct Engine<'a> {
@@ -226,6 +233,7 @@ impl<'a> Engine<'a> {
             corporate_events,
             risk_events,
             final_portfolio: portfolio,
+            pending_orders: pending,
         }
     }
 

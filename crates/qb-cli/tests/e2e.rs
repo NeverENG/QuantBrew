@@ -42,6 +42,9 @@ fn run_pipeline() -> String {
         corporate_events: strat_out.corporate_events,
         risk_events: strat_out.risk_events,
         initial_cash,
+        cash_curve: strat_out.cash_curve,
+        final_portfolio: strat_out.final_portfolio,
+        pending_orders: strat_out.pending_orders,
     };
 
     let mut benchmark = BuyAndHold::new(1.0).unwrap();
@@ -58,6 +61,9 @@ fn run_pipeline() -> String {
         corporate_events: bench_out.corporate_events,
         risk_events: bench_out.risk_events,
         initial_cash,
+        cash_curve: bench_out.cash_curve,
+        final_portfolio: bench_out.final_portfolio,
+        pending_orders: bench_out.pending_orders,
     };
 
     let report = build_report(&strat_result, &bench_result);

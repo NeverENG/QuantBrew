@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +23,28 @@ pub struct Config {
     /// `[strategy]`/`[benchmark]` 同级的独立配置段。
     #[serde(default)]
     pub risk: Option<RiskConfig>,
+    /// `quantbrew paper` 需要（SPEC-M6-增量.md §2）；`run`/`walkforward` 不需要——跟
+    /// `[walkforward]` 同样的"整段可选、只有对应命令要求它存在"模式（见 `validate.rs`
+    /// 的 `validate_paper_config`）。挂在跟 `[strategy]`/`[risk]` 同级的独立配置段，
+    /// 因为 `quantbrew paper` 复用的是既有 `[strategy]`/`[benchmark]`/`[risk]` 装配
+    /// （`run_backtest` 唯一装配入口），`[paper]` 只补"起点日期 + 台账目录"这两项
+    /// paper 特有的信息，不重复定义策略/风控字段。
+    #[serde(default)]
+    pub paper: Option<PaperConfig>,
+}
+
+/// `[paper]` 配置段（SPEC-M6-增量.md §2）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PaperConfig {
+    /// 模拟盘起点日期（"每日重跑"的固定起点，不是"今天往前推 N 天"）。跟
+    /// `quantbrew run` 的既有装配路径完全一致地从这一天开始交易——`trade_start_date`
+    /// 恒传 `None`（不是"预热"语义），因为切片本身就是从 `inception_date` 开始的
+    /// （`MarketData::slice_by_date_range(inception_date, as_of)`），没有历史可"预热"。
+    pub inception_date: NaiveDate,
+    /// 台账目录：`ledger_dir/ledger.jsonl`（+ `--rebase` 时的 `ledger.jsonl.bak`）。
+    /// 相对路径相对于当前工作目录（跟 `[data.files]` 同一约定），不相对于配置文件
+    /// 所在目录。
+    pub ledger_dir: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]

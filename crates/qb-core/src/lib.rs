@@ -110,7 +110,10 @@ pub struct Position {
 }
 
 /// 账户：现金 + 持仓集合。用 BTreeMap 保证遍历序确定（SPEC §0.2 禁止 HashMap 迭代序影响结果）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// `Default`（SPEC-M6-增量.md §2）：`RunResult`/测试里需要一个"零状态"占位
+/// （`cash=0.0` 加空持仓），供不关心账户细节的测试用 `..Default::default()` 补齐
+/// 新增字段，不代表真实回测会产生这个状态（真实构造永远走 `Portfolio::new(initial_cash)`）。
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Portfolio {
     pub cash: f64,
     pub positions: BTreeMap<Symbol, Position>,

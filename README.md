@@ -8,10 +8,12 @@
 
 **能做**：T+1、涨跌停、整手、A股成本模型（佣金+印花税）、分红送转、多标的截面动量/
 反转/低波动因子组合选股、可选的风控叠加层（集中度钳制/波动率目标/回撤熔断）、
-walk-forward 样本外验证（防止"挑历史最优参数"式的过拟合）、策略库存档对比。
+walk-forward 样本外验证（防止"挑历史最优参数"式的过拟合）、策略库存档对比、
+A股模拟盘（每日收盘后重跑 + 台账对账，不接行情推送）。
 
 **不做**：不生成策略逻辑（因子怎么算是内核里审过的代码，你只组合配置）、不做实盘下单、
-不做模拟盘/准实时行情、不做 Web/GUI。策略生成和实盘执行不在范围内。
+不做盘中实时/分钟级行情（模拟盘是"每日收盘后重跑一次"，不是流式）、不做 Web/GUI。
+策略生成和实盘执行不在范围内。
 
 ## 安装
 
@@ -98,6 +100,25 @@ cargo run -p qb-cli -- walkforward configs/momentum_10_walkforward.toml
 "过拟合缺口"是这份报告的灵魂：负值越大，说明"挑历史最优参数"的账面表现里，有多少是
 拿未来数据作弊换来的。
 
+### 5. A股模拟盘（Paper Trading）
+
+架构：**每日重放**（stateless rerun）——不接流式行情，每个交易日收盘后，从固定起点
+用全量数据完整重跑一次回测，再跟台账（`ledger.jsonl`）逐日对账、追加当日快照。零新增
+引擎代码，确定性百分百继承自 `run`/`walkforward` 同一套装配路径。
+
+```bash
+cargo run -p qb-cli -- paper init  configs/paper_10.toml   # 建立模拟盘（校验配置+建台账目录）
+cargo run -p qb-cli -- paper step  configs/paper_10.toml   # 每个交易日收盘后跑一次
+cargo run -p qb-cli -- paper status configs/paper_10.toml  # 查看当前持仓/权益/台账摘要
+```
+
+`step` 每次调用只追加**一条**台账记录（今天），但会把台账里已有的每一条历史记录都跟
+本次重跑重新核对一遍——数据没变就必须逐日一致，数据被上游改过（且指纹因此变化）才允许
+`--rebase` 显式重建台账（旧台账保留为 `.bak`）。同一天重复 `step` 是幂等的，不会重复
+记账。生产环境用 `scripts/paper_daily.sh <config>` 串联"数据更新 + paper step"，
+配 `scripts/com.quantbrew.paper-daily.plist.template`（launchd，macOS）或 crontab
+定时跑（脚本头部注释里有两种配置方法）。
+
 ## 配置从哪抄
 
 - `configs/TEMPLATE-注释版.toml`——全字段带中文注释的教学模板，直接复制改造。
@@ -116,6 +137,7 @@ cargo run -p qb-cli -- walkforward configs/momentum_10_walkforward.toml
 | `quantbrew run <config> [--out] [--library]` | 跑一次回测，打印/落盘报告 |
 | `quantbrew library <dir>` | 读策略库历史运行，按策略分组对比 |
 | `quantbrew walkforward <config> [--out]` | 样本外验证，报告过拟合缺口与参数稳定性 |
+| `quantbrew paper init/step/status <config>` | A股模拟盘：建立/每日重跑对账/查看台账摘要 |
 | `quantbrew schema` | 输出配置 JSON Schema |
 
 ## 数据从哪来

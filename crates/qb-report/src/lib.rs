@@ -4,11 +4,11 @@
 //! `EngineOutput` 等价数据（这里用 `RunResult`），不重新触碰 qb-data/qb-engine。
 
 use chrono::{Datelike, NaiveDate};
-use qb_core::{CorporateEventRecord, Fill, Rejection, RiskEvent, Symbol};
+use qb_core::{CorporateEventRecord, Fill, Order, Portfolio, Rejection, RiskEvent, Symbol};
 use serde::{Deserialize, Serialize};
 
 /// 单次回测（策略或基准）跑完之后，qb-cli 组装出来喂给本 crate 的数据。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RunResult {
     pub name: String,
     pub equity_curve: Vec<(NaiveDate, f64)>,
@@ -21,6 +21,20 @@ pub struct RunResult {
     /// 风控叠加层干预记录（SPEC-M5-增量.md §3）。不配 `[risk]` 时恒为空 `Vec`。
     pub risk_events: Vec<RiskEvent>,
     pub initial_cash: f64,
+    /// 每日快照时刻的账户现金（SPEC-M6-增量.md §2：台账 `cash` 字段需要逐日现金，不能
+    /// 只有期末 `final_portfolio.cash`）。来自 `qb_engine::EngineOutput::cash_curve`，
+    /// 与 `equity_curve` 同序、同长度对齐。`quantbrew run`/`walkforward` 的既有报告不
+    /// 消费这个字段，纯新增可观测量，零回归。
+    pub cash_curve: Vec<(NaiveDate, f64)>,
+    /// 期末（`equity_curve` 最后一天收盘、日终结算后）账户状态（SPEC-M6-增量.md §2：
+    /// 台账 `positions` 字段）。`quantbrew paper step` 的数据切片总是刚好在 `as_of`
+    /// 那天截止，所以"期末"就是"as_of 当天"——不需要逐日持仓曲线，只需要这一个
+    /// 期末快照。`quantbrew run`/`walkforward` 不消费这个字段。
+    pub final_portfolio: Portfolio,
+    /// 由 `equity_curve` 最后一天的收盘信号生成、但因数据在这里截止而从未被撮合的挂单
+    /// （SPEC-M6-增量.md §2：台账 `planned_orders` 字段，"明日计划订单"）。来自
+    /// `qb_engine::EngineOutput::pending_orders`。`quantbrew run`/`walkforward` 不消费。
+    pub pending_orders: Vec<Order>,
 }
 
 /// 绩效指标。Sharpe/Calmar 在分母为 0 时用 `None`（JSON 显式 `null`），不产生 Inf/NaN
@@ -627,6 +641,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
+            ..Default::default()
         };
         let m = compute_metrics(&result);
         assert!((m.total_return - 0.08).abs() < 1e-9);
@@ -647,6 +662,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
+            ..Default::default()
         };
         let m = compute_metrics(&result);
         assert_eq!(m.sharpe, None);
@@ -682,6 +698,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
+            ..Default::default()
         };
         let m = compute_metrics(&result);
         // buy_cost=101, sell_proceeds=119 -> pnl=18>0 -> win
@@ -717,6 +734,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
+            ..Default::default()
         };
         let m = compute_metrics(&result);
         assert_eq!(m.num_rebalances, 2, "3 笔成交但只有 2 个不同日期");
@@ -734,6 +752,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![(d(1), 1), (d(2), 2), (d(3), 3)],
             initial_cash: 100.0,
+            ..Default::default()
         };
         let m = compute_metrics(&result);
         assert!((m.avg_holdings - 2.0).abs() < 1e-9, "(1+2+3)/3 = 2.0，got {}", m.avg_holdings);
@@ -756,6 +775,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
+            ..Default::default()
         };
         let m = compute_metrics(&result);
         let turnover = m.turnover.expect("mean_equity>0 且天数>0，应该有值");
@@ -773,6 +793,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
+            ..Default::default()
         };
         let m = compute_metrics(&result);
         assert_eq!(m.turnover, None, "天数=0 应该走除零防护返回 None");
@@ -811,6 +832,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
+            ..Default::default()
         };
         let m = compute_metrics(&result);
         assert_eq!(m.halt_rejections, 1, "只有含“停牌”字样的那一条才算停牌拒单");
@@ -826,6 +848,7 @@ mod tests {
             risk_events,
             holdings_curve: vec![],
             initial_cash: 100.0,
+            ..Default::default()
         }
     }
 
@@ -900,6 +923,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![],
             initial_cash,
+            ..Default::default()
         }
     }
 
@@ -991,6 +1015,7 @@ mod tests {
             risk_events: vec![],
             holdings_curve: vec![],
             initial_cash: 100.0,
+            ..Default::default()
         };
         let m = compute_metrics(&result);
         assert_eq!(m.monthly_returns.len(), 2);

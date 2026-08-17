@@ -159,6 +159,7 @@ fn synthetic_run_result(name: &str, equity_curve: Vec<(NaiveDate, f64)>, initial
         corporate_events: Vec::new(),
         risk_events: Vec::new(),
         initial_cash,
+        ..Default::default()
     }
 }
 

@@ -28,7 +28,15 @@ qb-testkit = { path = "crates/qb-testkit" }
 # "clock" 特性故意不启用：内核禁止依赖系统时钟（SPEC §0.2）。
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`（SPEC-M6-增量.md §2 踩坑记录）：serde_json 默认的浮点解析算法不保证
+# 逐位可逆——`218.54828160000002` 写出后读回来可能变成 `218.5482816`（差 1 ULP）。
+# 对回测报告（只写不读）本来影响有限，但对模拟盘台账（`ledger.jsonl` 逐日写入、
+# 下一次 `step` 又读回来做逐字节对账）是致命的：会把"JSON 解析产生的 1 ULP 误差"
+# 误判成"数据被改动过"的假警报，直接违背"静默漂移是模拟盘头号敌人"这条红线本身要
+# 保护的东西。开这个 feature 换成保证精确往返的解析算法，工作量级别的性能代价换
+# 账务正确性，全 workspace 统一开启（不只是台账用到的地方——报告 JSON 未来若被
+# 读回比较，同样的坑还在）。
+serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "0.8"
 csv = "1"
 thiserror = "1"

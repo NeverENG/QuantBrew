@@ -1,0 +1,51 @@
+# A股模拟盘（Paper Trading，SPEC-M6-增量.md）：标的池、策略、成本跟 configs/momentum_10.toml
+# 完全一致（CsMomentum vs EqualWeightHold），只多一个 [paper] 段。运行：
+#   quantbrew paper init configs/paper_10.toml
+#   quantbrew paper step configs/paper_10.toml     # 每个交易日收盘后跑一次
+#   quantbrew paper status configs/paper_10.toml
+#
+# 完整字段清单见 configs/TEMPLATE-注释版.toml；[paper] 段的两个字段单独在下面注释。
+
+[data]
+files = { "510300" = "data/ashare/510300_daily.csv", "600519" = "data/ashare/600519_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601988" = "data/ashare/601988_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000001" = "data/ashare/000001_daily.csv", "002594" = "data/ashare/002594_daily.csv", "600276" = "data/ashare/600276_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[strategy]
+kind = "cs_momentum"
+# 注：跟 configs/momentum_10.toml 的 lookback=120/rebalance_days=20 不同——这里刻意
+# 调小，好让 [paper].inception_date 到最近几个交易日之间就能看到真实调仓（"每日重放"
+# 的演示价值在于展示对账/幂等机制，用一个几个月都不会有第一笔成交的参数组合会让
+# 演示看起来像"什么都没发生"，不利于验收核对）。
+lookback = 20
+top_k = 3
+rebalance_days = 5
+weight = 0.95
+
+[benchmark]
+kind = "equal_weight_hold"
+weight = 1.0
+
+[paper]
+# 模拟盘固定起点：每次 `quantbrew paper step` 都从这一天开始重跑（"stateless rerun"，
+# 见 SPEC-M6-增量.md §0），不是"今天往前推 N 天"。一旦 init 过，不要再改这个日期——
+# 改了会让台账已有日期段的对账全部失败（视为数据/起点变了，需要 --rebase）。
+# 必须加引号（普通字符串，不是 TOML 原生 date 字面量）：`chrono::NaiveDate` 的
+# serde 实现只认字符串，TOML 原生 datetime 类型会被解析成一个内部 map，反序列化
+# 到 NaiveDate 会报错"invalid type: map, expected a formatted date string"。
+inception_date = "2026-06-01"
+# 台账目录：ledger_dir/ledger.jsonl（+ --rebase 时的 ledger.jsonl.bak）。相对路径
+# 相对于当前工作目录（仓库根目录），不是相对于本配置文件所在目录。这个目录默认被
+# .gitignore 忽略（模拟盘台账是运行时状态，不是需要入库的源码/配置）。
+ledger_dir = "paper_ledger"

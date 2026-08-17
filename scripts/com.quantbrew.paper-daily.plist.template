@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  launchd plist 模板（SPEC-M6-增量.md §3："文档说明 crontab/launchd 配置方法（macOS
+  优先 launchd，给出 plist 模板）"）。
+
+  为什么放在 scripts/ 而不是 docs/（实现者裁量）：这是一份"可执行配置文件"（要被
+  `launchctl load` 直接吃进去，文件名/路径都有约束），跟 scripts/paper_daily.sh 是
+  同一批"运维产物"，不是叙事性文档——docs/ 目录目前只放 SPEC 契约 markdown，混进一份
+  XML plist 会破坏那个目录的同质性；放在 scripts/ 跟它要驱动的 shell 脚本挨在一起，
+  两者的路径引用关系（下面的 ProgramArguments 指向 paper_daily.sh）也更直观。
+
+  使用方法：
+    1. 复制这份模板到 ~/Library/LaunchAgents/，改名去掉 .template 后缀：
+         cp scripts/com.quantbrew.paper-daily.plist.template \
+            ~/Library/LaunchAgents/com.quantbrew.paper-daily.plist
+    2. 把下面两处 __QUANTBREW_REPO_ROOT__ / __PAPER_CONFIG__ 替换成实际的绝对路径
+       （不支持 shell 变量展开，必须是写死的绝对路径）：
+         sed -i '' \
+           -e "s#__QUANTBREW_REPO_ROOT__#/Users/you/QuantBrew#g" \
+           -e "s#__PAPER_CONFIG__#configs/paper_10.toml#g" \
+           ~/Library/LaunchAgents/com.quantbrew.paper-daily.plist
+    3. 确认 quantbrew 二进制已经编译好（release 版本更快）：
+         cargo build --release -p qb-cli
+       如果 PATH 里没有 quantbrew，把 scripts/paper_daily.sh 的第二个参数换成
+       二进制的绝对路径（下面 ProgramArguments 已经默认传入
+       __QUANTBREW_REPO_ROOT__/target/release/quantbrew，按需调整）。
+    4. 加载：
+         launchctl load ~/Library/LaunchAgents/com.quantbrew.paper-daily.plist
+       卸载：
+         launchctl unload ~/Library/LaunchAgents/com.quantbrew.paper-daily.plist
+    5. StartCalendarInterval 下面配置的是"每天 16:35"（本地时区），不区分工作日/周末——
+       周末/节假日会照常触发一次 paper_daily.sh，daily_update.py 返回"无新数据"，
+       quantbrew paper step 幂等地跳过（见 paper_daily.sh 脚本头部注释的说明），
+       不需要在 plist 里额外过滤"是不是交易日"。
+    6. 日志：StandardOutPath/StandardErrorPath 指向的文件需要手工 `touch` 一次
+       （launchd 不会自动创建父目录，但会创建文件本身；如果父目录不存在会加载失败）。
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.quantbrew.paper-daily</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__QUANTBREW_REPO_ROOT__/scripts/paper_daily.sh</string>
+        <string>__PAPER_CONFIG__</string>
+        <string>__QUANTBREW_REPO_ROOT__/target/release/quantbrew</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__QUANTBREW_REPO_ROOT__</string>
+
+    <!-- 每天 16:35（本地时区）触发一次；A股收盘 15:00，留出充分余量给上游数据源
+         结算当日行情。周末/节假日照常触发，见上面说明第 5 条。 -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>16</integer>
+        <key>Minute</key>
+        <integer>35</integer>
+    </dict>
+
+    <!-- 电脑当时休眠错过的运行会在下次唤醒时补跑一次（launchd 原生行为，这是相对
+         crontab 的优势之一，见脚本注释）。 -->
+    <key>StandardOutPath</key>
+    <string>__QUANTBREW_REPO_ROOT__/paper_daily.log</string>
+    <key>StandardErrorPath</key>
+    <string>__QUANTBREW_REPO_ROOT__/paper_daily.err.log</string>
+
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>

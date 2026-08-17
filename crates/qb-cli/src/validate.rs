@@ -174,6 +174,41 @@ pub fn validate_config(cfg: &Config) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// 校验整份配置：`quantbrew paper` 用（SPEC-M6-增量.md §2）。`paper` 复用 `[strategy]`
+/// 装配（同 `run`），所以校验规则跟 `validate_config` 几乎一样，只是额外要求 `[paper]`
+/// 块存在——跟 `validate_walkforward_config` 要求 `[walkforward]` 存在是同一个模式。
+/// `ledger_dir` 不允许是空路径（`PathBuf::new()`，对应 TOML 里写 `ledger_dir = ""`）：
+/// 空路径会被当前工作目录本身吸收，`ledger.jsonl` 会直接写在仓库根目录，几乎必然是
+/// 笔误而不是有意为之。`inception_date` 本身（是不是"合理"的日期）留到加载数据之后
+/// 检查——跟数据里实际有没有那一天的行情有关，这里拿不到 `MarketData`。
+pub fn validate_paper_config(cfg: &Config) -> Result<(), ConfigError> {
+    validate_common(cfg)?;
+
+    cfg.strategy.as_ref().ok_or_else(|| ConfigError {
+        field: "strategy".to_string(),
+        value: "<missing>".to_string(),
+        expected: "paper 命令需要 [strategy] 块（模拟盘跑的就是这份策略）".to_string(),
+    })?;
+    let symbol_count = cfg.data.files.len();
+    build_strategy(cfg.strategy.as_ref().expect("刚确认过存在"), "strategy", symbol_count)?;
+
+    let paper = cfg.paper.as_ref().ok_or_else(|| ConfigError {
+        field: "paper".to_string(),
+        value: "<missing>".to_string(),
+        expected: "paper 命令需要 [paper] 块（inception_date + ledger_dir）".to_string(),
+    })?;
+
+    if paper.ledger_dir.as_os_str().is_empty() {
+        return Err(ConfigError {
+            field: "paper.ledger_dir".to_string(),
+            value: "\"\"".to_string(),
+            expected: "非空路径（相对于当前工作目录），例如 \"paper_ledger\"".to_string(),
+        });
+    }
+
+    Ok(())
+}
+
 /// 校验整份配置：`quantbrew walkforward` 用（SPEC-M4-增量.md §3）：
 /// `train_days >= 126`、`test_days >= 21`、`metric` 合法、`grid` 非空且每项都过既有
 /// 策略校验。**不**在这里检查"数据总长度 >= train_days+test_days"——那一项需要已加载的
@@ -347,7 +382,8 @@ pub fn build_strategy(cfg: &StrategyConfig, role: &str, symbol_count: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{CostConfig, DataConfig, EngineConfig};
+    use crate::config::{CostConfig, DataConfig, EngineConfig, PaperConfig};
+    use chrono::NaiveDate;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -388,6 +424,7 @@ mod tests {
             },
             walkforward: None,
             risk: None,
+            paper: None,
         }
     }
 
@@ -402,6 +439,48 @@ mod tests {
         cfg.data.files.clear();
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "data.files");
+    }
+
+    // --- SPEC-M6-增量.md §2：`[paper]` / `validate_paper_config` ---
+
+    #[test]
+    fn valid_paper_config_passes() {
+        let mut cfg = base_config();
+        cfg.paper = Some(PaperConfig {
+            inception_date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
+            ledger_dir: PathBuf::from("paper_ledger"),
+        });
+        assert!(validate_paper_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn paper_config_missing_paper_block_is_rejected() {
+        let cfg = base_config(); // base_config() 的 paper 字段是 None。
+        let err = validate_paper_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "paper");
+    }
+
+    #[test]
+    fn paper_config_missing_strategy_block_is_rejected() {
+        let mut cfg = base_config();
+        cfg.strategy = None;
+        cfg.paper = Some(PaperConfig {
+            inception_date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
+            ledger_dir: PathBuf::from("paper_ledger"),
+        });
+        let err = validate_paper_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy");
+    }
+
+    #[test]
+    fn paper_config_empty_ledger_dir_is_rejected() {
+        let mut cfg = base_config();
+        cfg.paper = Some(PaperConfig {
+            inception_date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
+            ledger_dir: PathBuf::new(),
+        });
+        let err = validate_paper_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "paper.ledger_dir");
     }
 
     #[test]

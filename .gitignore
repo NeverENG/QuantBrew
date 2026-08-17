@@ -9,5 +9,11 @@
 report.json
 *.report.json
 
+# 模拟盘台账（运行时状态，不是源码/配置，见 SPEC-M6-增量.md §2）
+/paper_ledger/
+paper_ledger/
+paper_daily.log
+paper_daily.err.log
+
 # 系统文件
 .DS_Store

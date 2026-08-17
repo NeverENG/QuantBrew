@@ -4,6 +4,7 @@
 mod backtest;
 mod config;
 mod library;
+mod paper;
 mod schema;
 mod validate;
 mod walkforward;
@@ -13,6 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Context;
+use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 use qb_core::Symbol;
 use qb_data::CheckMode;
@@ -33,6 +35,9 @@ use library::DataSummary;
   quantbrew run configs/momentum_10.toml --out r.json  # 2. 跑一次回测
   quantbrew library ./my_library                       # 3. 看历史运行对比表
   quantbrew walkforward configs/momentum_10_walkforward.toml  # 4. 样本外验证
+  quantbrew paper init configs/paper_10.toml            # 5. 建立 A 股模拟盘
+  quantbrew paper step configs/paper_10.toml             #    每个交易日收盘后跑一次
+  quantbrew paper status configs/paper_10.toml           #    查看当前持仓/权益/台账摘要
 
 每个子命令都有自己的 --help（例如 `quantbrew run --help`），带一条可以直接复制运行的示例。"
 )]
@@ -108,6 +113,48 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// A股模拟盘（Paper Trading，每日重放模式，SPEC-M6-增量.md）：init/step/status。
+    #[command(after_help = "示例（完整流程）：
+  quantbrew paper init configs/paper_10.toml
+  quantbrew paper step configs/paper_10.toml
+  quantbrew paper status configs/paper_10.toml
+
+配置需要 [paper] 块（inception_date + ledger_dir），其余（[strategy]/[benchmark]/
+[risk]）跟 `quantbrew run` 完全同一套配置，见 configs/paper_10.toml 或
+configs/TEMPLATE-注释版.toml。日常用法：每个交易日收盘后（建议数据更新之后，见
+scripts/paper_daily.sh）跑一次 `quantbrew paper step <config>`，不传 --as-of 时
+默认取数据里最新的一天；--as-of 主要用于回放历史/演示，正常生产场景不需要传。")]
+    Paper {
+        #[command(subcommand)]
+        action: PaperAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum PaperAction {
+    /// 建立模拟盘：校验配置、创建台账目录（幂等，不清空已有台账）。
+    Init {
+        /// 配置文件路径（需要 `[paper]` 块）。
+        config: PathBuf,
+    },
+    /// 执行一次"收盘重跑 + 对账 + 追加台账"（SPEC-M6-增量.md §0 步骤 2~4）。
+    Step {
+        /// 配置文件路径（需要 `[paper]` 块）。
+        config: PathBuf,
+        /// 把可见数据截止到这一天（默认=数据里最新的一天）。主要用于回放历史/演示——
+        /// 正常每日运行不需要传这个参数。
+        #[arg(long)]
+        as_of: Option<NaiveDate>,
+        /// 数据指纹变化（历史数据被上游修改过）时，显式重建整份台账（旧台账保留为
+        /// `ledger.jsonl.bak`）。不是数据变化导致的对账失败，不要用这个参数掩盖问题。
+        #[arg(long)]
+        rebase: bool,
+    },
+    /// 打印当前持仓/权益/待执行订单/历史摘要（纯读台账，不重跑引擎）。
+    Status {
+        /// 配置文件路径（需要 `[paper]` 块）。
+        config: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -118,6 +165,11 @@ fn main() -> ExitCode {
         Command::Schema => schema_cmd(),
         Command::Library { dir } => library::library_cmd(&dir),
         Command::Walkforward { config, out } => walkforward::walkforward_cmd(&config, out.as_deref()),
+        Command::Paper { action } => match action {
+            PaperAction::Init { config } => paper::init_cmd(&config),
+            PaperAction::Step { config, as_of, rebase } => paper::step_cmd(&config, as_of, rebase),
+            PaperAction::Status { config } => paper::status_cmd(&config),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

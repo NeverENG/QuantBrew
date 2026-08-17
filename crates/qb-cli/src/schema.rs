@@ -69,6 +69,10 @@ pub const SCHEMA_JSON: &str = r##"{
     "risk": {
       "$ref": "#/definitions/riskConfig",
       "description": "SPEC-M5-增量.md §3：风控叠加层，整段可选（缺省=无叠加层）。三项各自独立可选，但同一项内部的字段必须成对出现或成对不出现（max_drawdown/cooldown_days 一组，vol_target_annual/vol_lookback 一组）。同时作用于 strategy 与 benchmark。"
+    },
+    "paper": {
+      "$ref": "#/definitions/paperConfig",
+      "description": "SPEC-M6-增量.md §2：quantbrew paper 需要；run/walkforward 不需要。paper 复用 [strategy]/[benchmark]/[risk] 装配，本段只补起点日期与台账目录。"
     }
   },
   "definitions": {
@@ -146,6 +150,15 @@ pub const SCHEMA_JSON: &str = r##"{
           "default": false,
           "description": "coordinator 裁决（M5 收尾）：默认 false，[risk] 只作用于 [strategy]，不作用于 [benchmark]（基准被熔断后永久空仓会失去作为参照系的可比性）。显式设 true 时两侧同风控，适用于\"同风控条件下策略 vs 等权\"的公平对比场景。"
         }
+      }
+    },
+    "paperConfig": {
+      "type": "object",
+      "description": "SPEC-M6-增量.md §2：quantbrew paper init/step/status 共用的配置段。",
+      "required": ["inception_date", "ledger_dir"],
+      "properties": {
+        "inception_date": { "type": "string", "format": "date", "description": "模拟盘固定起点（每日重跑都从这天开始），TOML 日期字面量（YYYY-MM-DD，不加引号）" },
+        "ledger_dir": { "type": "string", "description": "台账目录：ledger_dir/ledger.jsonl（+ --rebase 时的 ledger.jsonl.bak）；非空路径，相对于当前工作目录" }
       }
     },
     "walkForwardConfig": {
@@ -343,5 +356,26 @@ mod tests {
         // 的 `#[serde(default)]`（bool 的 `Default` 即 false）保持一致，不是凭空写的。
         assert_eq!(risk_props["apply_to_benchmark"]["type"].as_str().unwrap(), "boolean");
         assert!(!risk_props["apply_to_benchmark"]["default"].as_bool().unwrap());
+
+        // --- SPEC-M6-增量.md §2：paperConfig 绑定 ---
+        // 没有数值型边界要跟 validate.rs 的常量绑（inception_date/ledger_dir 都不是
+        // 数字），但至少要保证 `$ref` 真的指向那份定义、必填字段跟
+        // `validate::validate_paper_config` 的必需项一致——不然 schema 会骗 Agent
+        // 生成一份"看起来合法、实际会被拒绝"的配置。
+        assert_eq!(
+            schema["properties"]["paper"]["$ref"].as_str().unwrap(),
+            "#/definitions/paperConfig"
+        );
+        let paper_required = schema["definitions"]["paperConfig"]["required"].as_array().unwrap();
+        let paper_required_strs: Vec<&str> = paper_required.iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(paper_required_strs, vec!["inception_date", "ledger_dir"]);
+        assert_eq!(
+            schema["definitions"]["paperConfig"]["properties"]["inception_date"]["type"].as_str().unwrap(),
+            "string"
+        );
+        assert_eq!(
+            schema["definitions"]["paperConfig"]["properties"]["ledger_dir"]["type"].as_str().unwrap(),
+            "string"
+        );
     }
 }
