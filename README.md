@@ -147,12 +147,43 @@ P(超额>0) ≈ 67.3%（2000 次重采样中的经验概率）
 **p 值大不代表策略无效，代表证据不足**：这份检验回答的是"能不能拒绝'表现纯属巧合'这个
 假设"，不是"证伪"策略本身——数据量有限、效应量不大都会让 p 值偏大，反之亦非"稳赚"保证。
 
+### 7. 排名缓冲带（降换手，SPEC-M9-增量.md §1）
+
+`cs_momentum`/`factor_combo` 可选 `rank_buffer`（默认 0=现行为）：已持仓标的跌出
+`top_k` 后，只要名次仍在 `top_(top_k+rank_buffer)` 内就继续持有——离场线比入场线宽，
+消除排名边界附近的高频进出。`momentum_10.toml`（lookback=120,top_k=3,rebalance_days=20）
+在 buffer∈{0,1,2,3} 下的真实对比（`configs/momentum_10_rank_buffer.toml` 用的是
+buffer=2 这一档）：
+
+| buffer | 年化换手率 | 总费用 | 净收益(总) | Sharpe | P(超额>0) |
+|---|---|---|---|---|---|
+| 0 | 281.96% | 95,988 | 348.13% | 0.725 | 65.6% |
+| 1 | 190.52% | 55,673 | 258.95% | 0.625 | 49.1% |
+| 2 | 156.20% | 59,952 | 405.63% | 0.754 | 75.5% |
+| 3 | 136.38% | 52,363 | 423.94% | 0.765 | 75.9% |
+
+换手/费用随 buffer 增大单调下降；显著性不是单调的（buffer=1 反而比 buffer=0 更差），
+但 buffer=2/3 相对 buffer=0 同时改善了净收益、Sharpe 与 P(超额>0)——"降换手"在这份
+数据上确实是把显著性打上去的高杠杆，不是一句空话，但也不是"buffer 越大越好"这种
+简单单调关系。`factor_combo`（`factor_10.toml`）同一套 buffer 扫描、以及
+`momentum_10_walkforward.toml` 网格补一组 buffer 候选后的 OOS 变化，数字见协调者
+交接记录，不在这里重复整张表。
+
+### 8. 因子归因（SPEC-M9-增量.md §2）
+
+`factor_combo` 每次再平衡自动记录每个入选标的的各因子 z 分与加权贡献
+（`report.json` 的 `rebalance_attribution` 数组，其它策略恒为空、字段直接 skip，
+零回归）。终端尾部摘要口径：对每次入选记录，先取各因子 `|加权 z 分|` 占该次总和的
+比例，再对全部记录求算术平均——即"这个因子平均占了多大的选股决定权重"，不是
+简单对原始贡献值取平均（那样正负号会抵消）。
+
 ## 配置从哪抄
 
 - `configs/TEMPLATE-注释版.toml`——全字段带中文注释的教学模板，直接复制改造。
 - `configs/` 下的既有文件（`momentum_10.toml`/`factor_10.toml`/`meanrev_10.toml`/
-  `sma_510300.toml`/`*_walkforward.toml`）——每份都带段落注释，覆盖单因子/多因子组合/
-  均值回归择时、风控开关、walk-forward 网格等常见场景。
+  `momentum_10_rank_buffer.toml`/`sma_510300.toml`/`*_walkforward.toml`）——每份都带
+  段落注释，覆盖单因子/多因子组合/均值回归择时/排名缓冲带、风控开关、walk-forward
+  网格等常见场景。
 - `cargo run -p qb-cli -- schema`——机读 JSON Schema，字段/类型/范围/枚举跟校验代码
   绑定测试过，不会出现"schema 说合法但实际会被拒绝"的情况。
 - 每个子命令自带示例：`cargo run -p qb-cli -- run --help`（其余子命令同理）。

@@ -368,7 +368,11 @@ pub fn build_strategy(cfg: &StrategyConfig, role: &str, symbol_count: usize) -> 
                 .rebalance_days
                 .ok_or_else(|| missing("rebalance_days", "cs_momentum 需要 rebalance_days 字段"))?;
             let weight = cfg.weight.ok_or_else(|| missing("weight", "cs_momentum 需要 weight 字段"))?;
-            let strat = CsMomentum::new(lookback, top_k, rebalance_days, weight).map_err(|e| e.prefixed(role))?;
+            // SPEC-M9-增量.md §1：两个都是可选字段，缺省 0（现行为，零回归）。
+            let rank_buffer = cfg.rank_buffer.unwrap_or(0);
+            let min_hold_days = cfg.min_hold_days.unwrap_or(0);
+            let strat =
+                CsMomentum::new(lookback, top_k, rebalance_days, weight, rank_buffer, min_hold_days).map_err(|e| e.prefixed(role))?;
             Ok(Box::new(strat))
         }
         "equal_weight_hold" => {
@@ -395,7 +399,11 @@ pub fn build_strategy(cfg: &StrategyConfig, role: &str, symbol_count: usize) -> 
                 .rebalance_days
                 .ok_or_else(|| missing("rebalance_days", "factor_combo 需要 rebalance_days 字段"))?;
             let weight = cfg.weight.ok_or_else(|| missing("weight", "factor_combo 需要 weight 字段"))?;
-            let strat = FactorCombo::new(factors, top_k, rebalance_days, weight).map_err(|e| e.prefixed(role))?;
+            // SPEC-M9-增量.md §1：两个都是可选字段，缺省 0（现行为，零回归）。
+            let rank_buffer = cfg.rank_buffer.unwrap_or(0);
+            let min_hold_days = cfg.min_hold_days.unwrap_or(0);
+            let strat =
+                FactorCombo::new(factors, top_k, rebalance_days, weight, rank_buffer, min_hold_days).map_err(|e| e.prefixed(role))?;
             Ok(Box::new(strat))
         }
         "mean_reversion" => {
@@ -448,6 +456,8 @@ mod tests {
                 factors: None,
                 entry_z: None,
                 exit_z: None,
+                rank_buffer: None,
+                min_hold_days: None,
             }),
             benchmark: StrategyConfig {
                 kind: "buy_and_hold".to_string(),
@@ -460,6 +470,8 @@ mod tests {
                 factors: None,
                 entry_z: None,
                 exit_z: None,
+                rank_buffer: None,
+                min_hold_days: None,
             },
             walkforward: None,
             risk: None,
@@ -677,6 +689,8 @@ mod tests {
             factors: None,
             entry_z: None,
             exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
         }
     }
 
@@ -725,6 +739,8 @@ mod tests {
             factors: None,
             entry_z,
             exit_z,
+            rank_buffer: None,
+            min_hold_days: None,
         }
     }
 
@@ -796,6 +812,8 @@ mod tests {
             factors: None,
             entry_z: None,
             exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
         }
     }
 
@@ -883,6 +901,8 @@ mod tests {
             factors: None,
             entry_z: None,
             exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
         };
         cfg.walkforward = Some(walkforward_config(0, vec![bah.clone()]));
         let err = validate_walkforward_config(&cfg).unwrap_err();
@@ -906,6 +926,8 @@ mod tests {
             factors,
             entry_z: None,
             exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
         }
     }
 

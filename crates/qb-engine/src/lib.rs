@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use qb_core::{
-    Bar, CorporateEventRecord, Ctx, CostModel, Fill, Order, Portfolio, Position, Rejection, RiskEvent, Side,
-    Signal, Strategy, TradingRules, Validated, EPS,
+    Bar, CorporateEventRecord, Ctx, CostModel, Fill, Order, Portfolio, Position, RebalanceAttribution, Rejection,
+    RiskEvent, Side, Signal, Strategy, TradingRules, Validated, EPS,
 };
 use qb_data::MarketData;
 
@@ -50,6 +50,11 @@ pub struct EngineOutput {
     /// 的挂单才会以这个字段的形式被观测到。不配 `paper`（`quantbrew run`/`walkforward`）
     /// 时这个字段单纯被丢弃，不影响任何既有行为——纯粹的新增可观测量，零回归。
     pub pending_orders: Vec<Order>,
+    /// SPEC-M9-增量.md §2：策略自己积累的因子归因记录（目前只有 `FactorCombo` 产出
+    /// 非空数据，见 `qb_core::Strategy::attribution` 的文档）。跑完整段回测后只调用
+    /// 一次 `strategy.attribution()`（不是每天都调，归因数据本来就是策略内部全程
+    /// 累积的，这里只是取出来）。
+    pub attribution: Vec<RebalanceAttribution>,
 }
 
 pub struct Engine<'a> {
@@ -234,6 +239,7 @@ impl<'a> Engine<'a> {
             risk_events,
             final_portfolio: portfolio,
             pending_orders: pending,
+            attribution: strategy.attribution(),
         }
     }
 

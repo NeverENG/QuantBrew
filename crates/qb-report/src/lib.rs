@@ -4,7 +4,7 @@
 //! `EngineOutput` 等价数据（这里用 `RunResult`），不重新触碰 qb-data/qb-engine。
 
 use chrono::{Datelike, NaiveDate};
-use qb_core::{CorporateEventRecord, Fill, Order, Portfolio, RejectReason, Rejection, RiskEvent, Symbol};
+use qb_core::{CorporateEventRecord, Fill, Order, Portfolio, RebalanceAttribution, RejectReason, Rejection, RiskEvent, Symbol};
 use serde::{Deserialize, Serialize};
 
 /// 单次回测（策略或基准）跑完之后，qb-cli 组装出来喂给本 crate 的数据。
@@ -35,6 +35,10 @@ pub struct RunResult {
     /// （SPEC-M6-增量.md §2：台账 `planned_orders` 字段，"明日计划订单"）。来自
     /// `qb_engine::EngineOutput::pending_orders`。`quantbrew run`/`walkforward` 不消费。
     pub pending_orders: Vec<Order>,
+    /// SPEC-M9-增量.md §2：策略自己积累的因子归因记录（目前只有 `FactorCombo` 产出
+    /// 非空数据）。来自 `qb_engine::EngineOutput::attribution`。绝大多数策略/回测
+    /// 恒为空 `Vec`，零回归。
+    pub attribution: Vec<RebalanceAttribution>,
 }
 
 /// 绩效指标。Sharpe/Calmar 在分母为 0 时用 `None`（JSON 显式 `null`），不产生 Inf/NaN
@@ -420,6 +424,16 @@ pub struct Report {
     pub strategy_risk_events: Vec<RiskEvent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub benchmark_risk_events: Vec<RiskEvent>,
+    /// SPEC-M9-增量.md §2："进 report.json（`rebalance_attribution` 数组，空缺省时
+    /// skip）"。契约字面只给了这一个字段名（不像 risk_events 那样区分 strategy_/
+    /// benchmark_ 两侧）——裁量决定：只取 `[strategy]` 侧（`FactorCombo` 唯一有意义的
+    /// 使用场景是当选股策略本身，本仓库现有全部 demo 配置的 `[benchmark]` 都不是
+    /// `factor_combo`），不对称地也留一份 `benchmark_rebalance_attribution`，避免凭空
+    /// 造一个契约没提过的字段；如果未来真的需要对基准侧也做归因，再按需补。空
+    /// `Vec`（绝大多数策略/回测的常态）时 `skip_serializing_if` 保证不出现在 JSON 里，
+    /// 零回归。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rebalance_attribution: Vec<RebalanceAttribution>,
 }
 
 pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
@@ -446,7 +460,49 @@ pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
         benchmark_corporate_events: benchmark.corporate_events.clone(),
         strategy_risk_events: strategy.risk_events.clone(),
         benchmark_risk_events: benchmark.risk_events.clone(),
+        rebalance_attribution: strategy.attribution.clone(),
     }
+}
+
+/// SPEC-M9-增量.md §2：终端摘要口径——**各因子 `|加权z|` 占比的全期平均**。对每一次
+/// "入选记录组"（同一个 `(date, symbol)` 下的全部因子归因，来自同一次再平衡的同一个
+/// 入选标的），先算每个因子 `|weighted_contribution|` 占该组总和的比例（"这个因子在
+/// 这一次选股决定里占了多少权重"），再对全部组求算术平均——不是简单对所有原始行取
+/// 平均（那样量纲不统一、正负号会抵消，"贡献占比"这个概念要求先取绝对值、按组归一化，
+/// 再跨组平均）。组内 `|weighted_contribution|` 全为 0（因子当天在截面上没有区分度）
+/// 的组直接跳过，不计入平均（占比在这种组里没有定义）。
+///
+/// 返回值按因子名字母序排列（确定性；不是按占比排序，避免"因子权重相近时排序抖动"）。
+pub fn factor_attribution_summary(attribution: &[RebalanceAttribution]) -> Vec<(String, f64)> {
+    use std::collections::BTreeMap;
+
+    // 按 (date, symbol) 分组，组内按 factor_name 排序保证确定性遍历。
+    let mut groups: BTreeMap<(NaiveDate, Symbol), Vec<&RebalanceAttribution>> = BTreeMap::new();
+    for a in attribution {
+        groups.entry((a.date, a.symbol.clone())).or_default().push(a);
+    }
+
+    let mut sum_share: BTreeMap<String, f64> = BTreeMap::new();
+    let mut counted_groups: BTreeMap<String, usize> = BTreeMap::new();
+    for entries in groups.values() {
+        let total: f64 = entries.iter().map(|e| e.contribution.weighted_contribution.abs()).sum();
+        if total <= 0.0 {
+            continue;
+        }
+        for e in entries {
+            let share = e.contribution.weighted_contribution.abs() / total;
+            *sum_share.entry(e.factor_name.clone()).or_insert(0.0) += share;
+            *counted_groups.entry(e.factor_name.clone()).or_insert(0) += 1;
+        }
+    }
+
+    sum_share
+        .into_iter()
+        .map(|(name, sum)| {
+            let n = counted_groups[&name] as f64;
+            (name, sum / n)
+        })
+        .collect()
 }
 
 /// 终端对齐表格：策略 vs 基准两列。
@@ -600,6 +656,18 @@ pub fn render_table(report: &Report) -> String {
         fmt_pct_signed(excess_return)
     ));
 
+    // SPEC-M9-增量.md §2："终端不打印全量，只在报告尾部加一行摘要"。只有真的产出过
+    // 归因记录（`FactorCombo`）时才加这一行——`rebalance_attribution` 为空时（绝大多数
+    // 策略）完全不触碰这段逻辑，零回归。
+    if !report.rebalance_attribution.is_empty() {
+        let summary = factor_attribution_summary(&report.rebalance_attribution);
+        let parts: Vec<String> = summary.iter().map(|(name, share)| format!("{name}={:.1}%", share * 100.0)).collect();
+        out.push_str(&format!(
+            "因子贡献占比（各因子 |加权z| 占比的全期平均，口径见 README）：{}\n",
+            parts.join("，")
+        ));
+    }
+
     out
 }
 
@@ -632,6 +700,7 @@ fn fmt_money(x: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn d(day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2020, 1, day).unwrap()
@@ -926,6 +995,102 @@ mod tests {
         assert!(table.contains("风控干预次数"));
         let row = table.lines().find(|l| l.contains("风控干预次数")).unwrap();
         assert!(row.contains('2'), "策略侧应显示 2 次干预: {row}");
+    }
+
+    // --- SPEC-M9-增量.md §2：rebalance_attribution 报告接线 + 摘要口径 ---
+
+    fn attribution_row(date: NaiveDate, symbol: &str, factor_name: &str, z_score: f64, weight: f64) -> qb_core::RebalanceAttribution {
+        qb_core::RebalanceAttribution {
+            date,
+            symbol: Symbol::from(symbol),
+            factor_name: factor_name.to_string(),
+            contribution: qb_core::FactorContribution {
+                weighted_contribution: weight * z_score,
+                z_score,
+            },
+        }
+    }
+
+    #[test]
+    fn report_json_omits_rebalance_attribution_when_empty() {
+        let report = build_report(&minimal_result("strategy", vec![]), &minimal_result("benchmark", vec![]));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(
+            !json.contains("rebalance_attribution"),
+            "没有归因数据时（绝大多数策略）不应出现在 JSON 里（零回归红线）: {json}"
+        );
+    }
+
+    #[test]
+    fn report_json_includes_rebalance_attribution_when_present() {
+        let attribution = vec![attribution_row(d(1), "AAA", "momentum", 0.5, 0.6)];
+        let strategy = RunResult {
+            attribution,
+            ..minimal_result("strategy", vec![])
+        };
+        let report = build_report(&strategy, &minimal_result("benchmark", vec![]));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains("rebalance_attribution"));
+        assert!(json.contains("momentum"));
+    }
+
+    #[test]
+    fn factor_attribution_summary_matches_hand_calculation() {
+        // 两次再平衡，各一个入选标的：
+        // 第一组：momentum 加权贡献 0.6*0.5=0.3，reversal 加权贡献 0.4*(-0.5)=-0.2 ->
+        //   |0.3|+|0.2|=0.5 -> momentum 占 60%，reversal 占 40%。
+        // 第二组：momentum 加权贡献 0.6*(-0.2)=-0.12，reversal 加权贡献 0.4*0.8=0.32 ->
+        //   |0.12|+|0.32|=0.44 -> momentum 占 12/44≈27.27%，reversal 占 32/44≈72.73%。
+        // 全期平均：momentum=(60%+27.27%)/2≈43.64%，reversal=(40%+72.73%)/2≈56.36%。
+        let attribution = vec![
+            attribution_row(d(1), "AAA", "momentum", 0.5, 0.6),
+            attribution_row(d(1), "AAA", "reversal", -0.5, 0.4),
+            attribution_row(d(2), "BBB", "momentum", -0.2, 0.6),
+            attribution_row(d(2), "BBB", "reversal", 0.8, 0.4),
+        ];
+        let summary: BTreeMap<String, f64> = factor_attribution_summary(&attribution).into_iter().collect();
+        assert!((summary["momentum"] - 0.436_363_636).abs() < 1e-6, "momentum 全期平均占比手算应约 43.64%: {summary:?}");
+        assert!((summary["reversal"] - 0.563_636_364).abs() < 1e-6, "reversal 全期平均占比手算应约 56.36%: {summary:?}");
+    }
+
+    #[test]
+    fn factor_attribution_summary_skips_groups_where_all_contributions_are_zero() {
+        // 某次再平衡里所有因子的加权贡献恰好都是 0（截面上完全没有区分度）：这一组不
+        // 应该拉低/干扰其它组的平均——直接跳过，不计入分母。
+        let attribution = vec![
+            attribution_row(d(1), "AAA", "momentum", 0.5, 0.6),
+            attribution_row(d(1), "AAA", "reversal", -0.5, 0.4),
+            attribution_row(d(2), "BBB", "momentum", 0.0, 0.6),
+            attribution_row(d(2), "BBB", "reversal", 0.0, 0.4),
+        ];
+        let summary: BTreeMap<String, f64> = factor_attribution_summary(&attribution).into_iter().collect();
+        // 只有第一组是有效的：momentum=60%, reversal=40%（第二组全 0 被跳过，不平均进来）。
+        assert!((summary["momentum"] - 0.6).abs() < 1e-9, "{summary:?}");
+        assert!((summary["reversal"] - 0.4).abs() < 1e-9, "{summary:?}");
+    }
+
+    #[test]
+    fn render_table_omits_attribution_line_when_no_attribution() {
+        let report = build_report(&minimal_result("strategy", vec![]), &minimal_result("benchmark", vec![]));
+        let table = render_table(&report);
+        assert!(!table.contains("因子贡献占比"), "没有归因数据时不应多出这一行（零回归）");
+    }
+
+    #[test]
+    fn render_table_includes_attribution_line_when_present() {
+        let attribution = vec![
+            attribution_row(d(1), "AAA", "momentum", 0.5, 0.6),
+            attribution_row(d(1), "AAA", "reversal", -0.5, 0.4),
+        ];
+        let strategy = RunResult {
+            attribution,
+            ..minimal_result("strategy", vec![])
+        };
+        let report = build_report(&strategy, &minimal_result("benchmark", vec![]));
+        let table = render_table(&report);
+        assert!(table.contains("因子贡献占比"));
+        assert!(table.contains("momentum=60.0%"), "{table}");
+        assert!(table.contains("reversal=40.0%"), "{table}");
     }
 
     // --- SPEC-M5.5-打磨.md §3：Sortino / alpha·beta / 月度收益表 ---

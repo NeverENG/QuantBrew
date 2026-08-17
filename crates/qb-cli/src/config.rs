@@ -131,6 +131,15 @@ pub struct StrategyConfig {
     /// 仅 `mean_reversion` 需要（SPEC-M8-增量.md §2）：z >= exit_z 时清仓（回归离场）。
     #[serde(default)]
     pub exit_z: Option<f64>,
+    /// 仅 `cs_momentum`/`factor_combo` 需要（SPEC-M9-增量.md §1）：排名缓冲带宽度，
+    /// 缺省 0（现行为——离场线等于入场线 top_k，零回归）。已持仓标的跌出 top_k 后，
+    /// 只要名次仍在 top_(top_k+rank_buffer) 内就继续持有。
+    #[serde(default)]
+    pub rank_buffer: Option<usize>,
+    /// 仅 `cs_momentum`/`factor_combo` 需要（SPEC-M9-增量.md §1）：新建仓位最短持有
+    /// 交易日数，缺省 0（不限制，零回归）。
+    #[serde(default)]
+    pub min_hold_days: Option<usize>,
 }
 
 /// `[[strategy.factors]]` 的一项（SPEC-M5-增量.md §2）：`name` ∈ 因子注册表

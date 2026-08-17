@@ -45,6 +45,7 @@ fn run_pipeline() -> String {
         cash_curve: strat_out.cash_curve,
         final_portfolio: strat_out.final_portfolio,
         pending_orders: strat_out.pending_orders,
+        attribution: strat_out.attribution,
     };
 
     let mut benchmark = BuyAndHold::new(1.0).unwrap();
@@ -64,6 +65,7 @@ fn run_pipeline() -> String {
         cash_curve: bench_out.cash_curve,
         final_portfolio: bench_out.final_portfolio,
         pending_orders: bench_out.pending_orders,
+        attribution: bench_out.attribution,
     };
 
     let report = build_report(&strat_result, &bench_result);

@@ -37,7 +37,13 @@ pub struct IndexRecord {
     pub run_at: String,
     pub strategy: String,
     pub symbols: Vec<String>,
-    pub params: StrategyConfig,
+    /// M9-增量.md §3：从 `StrategyConfig` 整体序列化改成"只含 kind + 该配置实际用到
+    /// 的相关字段"（`relevant_params_value`）——不再是完整的 `StrategyConfig`（那样
+    /// 每加一个新策略的字段，历史上所有其它 kind 的这个字段都会以 `null` 形式出现
+    /// 在这里，纯噪声，M8 报告里已经预警过这个问题）。旧库（v2 时代）写的历史条目
+    /// 仍然是完整 struct 形状，`serde_json::Value` 两种形状都能原样反序列化，一样能
+    /// 读——只是"以后新写的条目"改用更干净的形状，不追溯改写旧文件。
+    pub params: serde_json::Value,
     pub data: DataSummary,
     pub metrics: qb_report::Metrics,
     pub report_path: PathBuf,
@@ -58,13 +64,18 @@ pub fn write_to_library(
         .with_context(|| format!("创建策略库目录 {} 失败", reports_dir.display()))?;
 
     let run_at = run_at_string();
-    // M7.5 架构巡检：指纹算法 v2——改用规范化序列化（`canonical_params_value`，
-    // 键排序 JSON）的字节表示算指纹，不再直接对 `StrategyConfig` struct 序列化
-    // （那样字节顺序等于字段声明顺序，重排字段就会悄悄改变指纹，CLAUDE.md 禁令 3
-    // 的真实反例）。指纹值本身因此会变——已授权、已披露的行为变化（不是回归）：
-    // 旧库（`index.jsonl`）里已经写过的历史条目，`report_path` 是当时算出来的
-    // 完整路径字符串，原样保留、仍然可读；只有"以后新算的指纹"用新算法。
-    let params_bytes = serde_json::to_vec(&canonical_params_value(strat_cfg)).context("序列化策略参数失败（用于计算指纹）")?;
+    // M9-增量.md §3：指纹算法 v3——修复 M8 报告里预警的结构性漂移。v2（M7.5）哈希
+    // 整个规范化 `StrategyConfig`，任何新策略往结构体加字段（哪怕这个字段跟当前
+    // kind 完全无关），都会让*所有* kind 的指纹一起变（M8 亲身实证：加 entry_z/
+    // exit_z 后，momentum_10.toml 的 cs_momentum 指纹从 1f83a16421 变到 b9c19db103，
+    // 它自己一个字段都没变）。v3 只哈希"该 kind 相关的字段子集"（`relevant_params_value`，
+    // 复用 `summarize_params` 的同一份 `PARAM_DISPLAY_ORDER` 登记表判定"哪些字段相关"
+    // ——一处登记两处受益，见该函数文档）。指纹再变一次（v3，第二次授权变化）：
+    // 同一份 momentum_10.toml，v2 指纹 -> v3 指纹会不同，但从此以后，新增其它策略
+    // 家族不会再影响 cs_momentum 自己的指纹（`fingerprint_v3_is_unaffected_by_a_
+    // simulated_future_field...` 测试锁死这一点）。
+    let relevant = relevant_params_value(strat_cfg);
+    let params_bytes = serde_json::to_vec(&relevant).context("序列化策略参数失败（用于计算指纹）")?;
     let fingerprint = short_fingerprint(&params_bytes);
 
     let report_filename = format!("{}_{}_{}.json", strat_cfg.kind, fingerprint, run_at);
@@ -77,7 +88,7 @@ pub fn write_to_library(
         run_at,
         strategy: strat_cfg.kind.clone(),
         symbols,
-        params: strat_cfg.clone(),
+        params: relevant,
         data: data_summary,
         metrics,
         report_path: report_path.clone(),
@@ -162,7 +173,7 @@ fn render_library_table(records: &[IndexRecord]) -> String {
             [
                 r.strategy.clone(),
                 symbols,
-                summarize_params(&r.params),
+                summarize_relevant_value(&r.params),
                 format!("{:.2}%", r.metrics.total_return * 100.0),
                 r.metrics
                     .sharpe
@@ -265,17 +276,14 @@ fn format_scalar(v: &serde_json::Value) -> String {
     }
 }
 
-/// 供 `walkforward.rs` 复用（同一套"参数摘要"逻辑，网格里每一项也是 `StrategyConfig`）。
-///
-/// M7.5 架构巡检：删除了原来"逐策略 `match p.kind.as_str() { ... }`"的手写分支
-/// （CLAUDE.md 禁令 4 的真实反例——SPEC-M5 加 `factor_combo` 时就得手动接一个新分支，
-/// 忘记接的话会静默回落成没有信息量的 `"kind=xxx"`）。现在从 `canonical_params_value`
-/// 的规范化序列化里按 `PARAM_DISPLAY_ORDER` 声明的顺序拼 `key=value`，新增字段不需要
-/// 改这个函数，只是排序位置需要显式登记（否则按字母序追加在末尾，不会丢失）。
-pub(crate) fn summarize_params(p: &StrategyConfig) -> String {
-    let value = canonical_params_value(p);
-    let obj = value.as_object().expect("StrategyConfig 序列化后一定是 JSON object");
-
+/// 把一份"字段名 -> Value"的 map 按 `PARAM_DISPLAY_ORDER` 定序拼成 `"key=value,..."`
+/// 字符串（非 null 的才拼进去；`"kind"` 一律跳过——摘要本身不展示 kind，那是对比表
+/// 自己单独的一列）。`summarize_params`（喂 `canonical_params_value` 的全量 map，
+/// 自己需要过滤 null）和 `summarize_relevant_value`（喂 `relevant_params_value` 已经
+/// 过滤过的 map，多一次 null 检查是无害的双重保险）共用同一份逻辑——这也是
+/// M9-增量.md §3 说的"一处登记两处受益"的落地：`PARAM_DISPLAY_ORDER` 同时驱动展示
+/// 顺序和指纹的字段子集判定。
+fn render_field_summary(obj: &serde_json::Map<String, serde_json::Value>) -> String {
     let mut parts = Vec::new();
     for key in PARAM_DISPLAY_ORDER {
         if let Some(v) = obj.get(*key)
@@ -293,6 +301,60 @@ pub(crate) fn summarize_params(p: &StrategyConfig) -> String {
         parts.push(format!("{k}={}", format_scalar(v)));
     }
     parts.join(",")
+}
+
+/// 供 `walkforward.rs` 复用（同一套"参数摘要"逻辑，网格里每一项也是 `StrategyConfig`）。
+///
+/// M7.5 架构巡检：删除了原来"逐策略 `match p.kind.as_str() { ... }`"的手写分支
+/// （CLAUDE.md 禁令 4 的真实反例——SPEC-M5 加 `factor_combo` 时就得手动接一个新分支，
+/// 忘记接的话会静默回落成没有信息量的 `"kind=xxx"`）。现在从 `canonical_params_value`
+/// 的规范化序列化里按 `PARAM_DISPLAY_ORDER` 声明的顺序拼 `key=value`，新增字段不需要
+/// 改这个函数，只是排序位置需要显式登记（否则按字母序追加在末尾，不会丢失）。
+pub(crate) fn summarize_params(p: &StrategyConfig) -> String {
+    let value = canonical_params_value(p);
+    render_field_summary(value.as_object().expect("StrategyConfig 序列化后一定是 JSON object"))
+}
+
+/// `render_library_table` 用：`r.params` 现在是 `relevant_params_value` 存下来的
+/// （已经过滤过的）`Value`，直接复用同一份渲染逻辑，不需要先转回 `StrategyConfig`。
+fn summarize_relevant_value(v: &serde_json::Value) -> String {
+    match v.as_object() {
+        Some(obj) => render_field_summary(obj),
+        None => String::new(),
+    }
+}
+
+/// M9-增量.md §3：指纹 v3 + `index.jsonl` 的 `params` 存储共用的"相关字段子集"——只含
+/// `kind` + 该配置实际非空的字段。复用 `PARAM_DISPLAY_ORDER` 判定"非空即相关"：这份
+/// 登记表本就是"每个 kind 用哪些字段"的唯一权威来源（`summarize_params` 已经在用），
+/// 这里只是多一个消费者，不是重新发明一遍"这个字段属于哪个 kind"的判断（那样才是
+/// 真正的"逐 kind match"，CLAUDE.md 禁令 4 明确不要）。
+///
+/// 核心过滤逻辑拆成 [`relevant_fields_from_object`]，方便测试直接喂一个手工构造的
+/// map（模拟"未来加了个新字段"），不需要真的改 `StrategyConfig` struct。
+pub(crate) fn relevant_params_value(p: &StrategyConfig) -> serde_json::Value {
+    let full = canonical_params_value(p);
+    let obj = full.as_object().expect("StrategyConfig 序列化后一定是 JSON object");
+    relevant_fields_from_object(obj, &p.kind)
+}
+
+fn relevant_fields_from_object(obj: &serde_json::Map<String, serde_json::Value>, kind: &str) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    out.insert("kind".to_string(), serde_json::Value::String(kind.to_string()));
+    for key in PARAM_DISPLAY_ORDER {
+        if let Some(v) = obj.get(*key)
+            && !v.is_null()
+        {
+            out.insert((*key).to_string(), v.clone());
+        }
+    }
+    for (k, v) in obj.iter() {
+        if k == "kind" || PARAM_DISPLAY_ORDER.contains(&k.as_str()) || v.is_null() {
+            continue;
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    serde_json::Value::Object(out)
 }
 
 /// 当前时间，格式化为文件名/JSON 字段两用的紧凑字符串（毫秒精度，UTC，无冒号）。
@@ -369,7 +431,7 @@ mod tests {
             run_at: run_at.to_string(),
             strategy: "sma_cross".to_string(),
             symbols: symbols.iter().map(|s| s.to_string()).collect(),
-            params: StrategyConfig {
+            params: relevant_params_value(&StrategyConfig {
                 kind: "sma_cross".to_string(),
                 fast: Some(20),
                 slow: Some(60),
@@ -380,7 +442,9 @@ mod tests {
                 factors: None,
                 entry_z: None,
                 exit_z: None,
-            },
+                rank_buffer: None,
+                min_hold_days: None,
+            }),
             data: DataSummary {
                 files: symbols
                     .iter()
@@ -459,6 +523,8 @@ mod tests {
             factors: None,
             entry_z: None,
             exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
         };
         let summary = summarize_params(&p);
         assert!(!summary.starts_with("kind="), "应该展开真实参数，不是回落成 kind=xxx: {summary}");
@@ -481,6 +547,8 @@ mod tests {
             factors: None,
             entry_z: None,
             exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
         };
         assert_eq!(summarize_params(&p), "weight=1");
     }
@@ -499,7 +567,127 @@ mod tests {
             factors: None,
             entry_z: Some(-2.0),
             exit_z: Some(0.0),
+            rank_buffer: None,
+            min_hold_days: None,
         };
         assert_eq!(summarize_params(&p), "lookback=20,entry_z=-2,exit_z=0,weight=0.95");
+    }
+
+    // --- SPEC-M9-增量.md §3：指纹 v3 ---
+
+    fn cs_momentum_sample() -> StrategyConfig {
+        StrategyConfig {
+            kind: "cs_momentum".to_string(),
+            fast: None,
+            slow: None,
+            weight: Some(0.95),
+            lookback: Some(120),
+            top_k: Some(3),
+            rebalance_days: Some(20),
+            factors: None,
+            entry_z: None,
+            exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
+        }
+    }
+
+    #[test]
+    fn relevant_params_value_drops_fields_irrelevant_to_this_kind() {
+        // cs_momentum 用不到 entry_z/exit_z/factors——`relevant_params_value` 应该
+        // 完全不含这几个 key（不是含着但值为 null），JSON 序列化后不应该出现
+        // 这几个字段名。
+        let value = relevant_params_value(&cs_momentum_sample());
+        let json = serde_json::to_string(&value).unwrap();
+        assert!(!json.contains("entry_z"), "cs_momentum 不该带 entry_z 噪声: {json}");
+        assert!(!json.contains("exit_z"), "cs_momentum 不该带 exit_z 噪声: {json}");
+        assert!(!json.contains("factors"), "cs_momentum 不该带 factors 噪声: {json}");
+        assert!(json.contains("\"kind\":\"cs_momentum\""));
+        assert!(json.contains("\"lookback\":120"));
+    }
+
+    #[test]
+    fn fingerprint_v3_is_unaffected_by_a_simulated_future_field_that_is_null_for_this_kind() {
+        // M9-增量.md §3 的锁死测试："给 struct 加一个假字段（测试内模拟），既有 kind
+        // 指纹不变"。这正是 M8 报告里预警、v2（M7.5）会踩的坑：加 entry_z/exit_z 后
+        // cs_momentum 的指纹从 1f83a16421 漂移到 b9c19db103，它自己一个字段都没变——
+        // 唯一原因是 v2 哈希"整个规范化 struct"，新字段=null 也会改变哈希输入的字节。
+        //
+        // 没法真的往 Rust 的 StrategyConfig struct 里塞一个假字段（编译期固定字段
+        // 集合），所以在 canonical JSON 这一层模拟：手工往 `canonical_params_value`
+        // 的输出对象里额外插一个 `"totally_new_field_from_future_milestone": null`
+        // （代表"未来某个新策略给 StrategyConfig 加的字段，对 cs_momentum 而言恒为
+        // null"），验证 `relevant_fields_from_object`（`relevant_params_value` 的核心
+        // 过滤逻辑）产出的指纹输入逐字节不变。
+        let p = cs_momentum_sample();
+        let base_obj = canonical_params_value(&p).as_object().unwrap().clone();
+
+        let without_fake = relevant_fields_from_object(&base_obj, &p.kind);
+
+        let mut obj_with_fake = base_obj;
+        obj_with_fake.insert(
+            "totally_new_field_from_future_milestone".to_string(),
+            serde_json::Value::Null,
+        );
+        let with_fake = relevant_fields_from_object(&obj_with_fake, &p.kind);
+
+        assert_eq!(
+            serde_json::to_vec(&without_fake).unwrap(),
+            serde_json::to_vec(&with_fake).unwrap(),
+            "新增一个（对当前 kind 而言恒为 null 的）字段不应该改变指纹输入的字节"
+        );
+    }
+
+    #[test]
+    fn fingerprint_v3_changes_when_a_non_null_unlisted_field_is_actually_set() {
+        // 对照组：上面那条测试证明"恒为 null 的假字段"不影响指纹，这里证明"真的有非
+        // null 值的未知字段"依然会被计入（不是任何字段都被无脑吞掉）——两者合起来才是
+        // 完整的行为规格："只过滤 null，不过滤有值的字段"。
+        let p = cs_momentum_sample();
+        let base_obj = canonical_params_value(&p).as_object().unwrap().clone();
+
+        let without_fake = relevant_fields_from_object(&base_obj, &p.kind);
+
+        let mut obj_with_value = base_obj;
+        obj_with_value.insert("a_field_with_a_real_value".to_string(), serde_json::json!(42));
+        let with_value = relevant_fields_from_object(&obj_with_value, &p.kind);
+
+        assert_ne!(
+            serde_json::to_vec(&without_fake).unwrap(),
+            serde_json::to_vec(&with_value).unwrap(),
+            "有实际非 null 值的未知字段应该被计入，不应该被静默丢弃"
+        );
+    }
+
+    #[test]
+    fn fingerprint_v3_differs_across_kinds_even_with_overlapping_field_values() {
+        // buy_and_hold{weight=1.0} 跟 equal_weight_hold{weight=1.0} 除了 kind 之外
+        // 字段值完全重叠——如果指纹忘了把 kind 本身编码进去，两者会撞在一起。
+        let bah = StrategyConfig {
+            kind: "buy_and_hold".to_string(),
+            fast: None,
+            slow: None,
+            weight: Some(1.0),
+            lookback: None,
+            top_k: None,
+            rebalance_days: None,
+            factors: None,
+            entry_z: None,
+            exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
+        };
+        let ewh = StrategyConfig { kind: "equal_weight_hold".to_string(), ..bah.clone() };
+        let fp_bah = short_fingerprint(&serde_json::to_vec(&relevant_params_value(&bah)).unwrap());
+        let fp_ewh = short_fingerprint(&serde_json::to_vec(&relevant_params_value(&ewh)).unwrap());
+        assert_ne!(fp_bah, fp_ewh, "不同 kind 即使字段值完全重叠，指纹也不应该相同");
+    }
+
+    #[test]
+    fn fingerprint_v3_is_stable_across_repeated_calls() {
+        let p = cs_momentum_sample();
+        let fp1 = short_fingerprint(&serde_json::to_vec(&relevant_params_value(&p)).unwrap());
+        let fp2 = short_fingerprint(&serde_json::to_vec(&relevant_params_value(&p)).unwrap());
+        assert_eq!(fp1, fp2);
     }
 }

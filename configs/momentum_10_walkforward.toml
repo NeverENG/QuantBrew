@@ -114,6 +114,18 @@ top_k = 5
 rebalance_days = 20
 weight = 0.95
 
+# 第 10 组：SPEC-M9-增量.md §1 要求"网格补一组含 buffer 的候选"——lookback=250,
+# top_k=2 是历史全样本最优参数（见 README 演示A的 grid[6]），这里加一份带
+# rank_buffer=2 的版本，回答"降换手（同一组基础参数上叠加缓冲带）能不能改善 OOS
+# 表现/显著性"。
+[[walkforward.grid]]
+kind = "cs_momentum"
+lookback = 250
+top_k = 2
+rebalance_days = 20
+weight = 0.95
+rank_buffer = 2
+
 [significance]
 # SPEC-M7-增量.md：统计显著性检验（bootstrap 置信区间 + 网格多重检验校正）。整段
 # 可选——不写这一段，walkforward 输出跟没有本功能之前逐字节相同。两个字段都有默认值

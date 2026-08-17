@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use qb_core::{ConfigError, Ctx, Signal, Strategy, Symbol};
+use qb_core::{ConfigError, Ctx, FactorContribution, RebalanceAttribution, Signal, Strategy, Symbol};
 
 use crate::factors::{FactorKind, FactorState};
+use crate::rank_buffer::RankBufferSelector;
 use crate::validate::{validate_factor_combo, FactorSpec as ValidateFactorSpec};
 
 /// 配置里的一份因子条目（对外公开的构造参数形状，qb-cli 从 `[[strategy.factors]]`
@@ -14,9 +15,12 @@ pub struct FactorSpec {
     pub weight: f64,
 }
 
-/// 内部规整后的因子条目：`name` 已解析成 [`FactorKind`]，避免每次打分都重新 match 字符串。
+/// 内部规整后的因子条目：`name` 已解析成 [`FactorKind`]，避免每次打分都重新 match 字符串；
+/// 原始 `name` 字符串仍然保留（`kind.name()` 本可以反推，但 SPEC-M9-增量.md §2 的归因
+/// 记录直接用配置里写的名字更直白，两者理论上恒等，保留原字符串只是少一次转换）。
 #[derive(Debug, Clone)]
 struct FactorEntry {
+    name: String,
     kind: FactorKind,
     lookback: usize,
     weight: f64,
@@ -45,16 +49,34 @@ pub struct FactorCombo {
     top_k: usize,
     rebalance_days: usize,
     weight: f64,
+    /// SPEC-M9-增量.md §1：排名缓冲带宽度，默认 0（现行为，零回归）。
+    rank_buffer: usize,
+    /// SPEC-M9-增量.md §1：新建仓位最短持有交易日数，默认 0（不限制）。
+    min_hold_days: usize,
     day_index: usize,
     /// `states[i]` 是第 i 个因子对每个标的的增量状态；由于每次 `push` 都同步更新全部
     /// 因子，`states[i].keys()` 在任意时刻对所有 i 都是同一个集合，取 `states[0]` 的
     /// key 集合即为"曾经出现过 bar 的标的池"（与 `CsMomentum::history` 语义一致）。
     states: Vec<BTreeMap<Symbol, FactorState>>,
+    selector: RankBufferSelector,
+    /// SPEC-M9-增量.md §2：全程累积的因子归因记录，`Strategy::attribution()` 在回测
+    /// 结束后整体取出（见该 trait 方法的文档）。只在真正入选（top_k 名单内）的标的上
+    /// 记录——候选池可能很大，只记入选的能把数据量控制在跟"实际持仓变化"同一个量级。
+    attribution_log: Vec<RebalanceAttribution>,
 }
 
 impl FactorCombo {
     /// 校验失败返回结构化 [`ConfigError`]，不 panic（SPEC-M5-增量.md §2）。
-    pub fn new(factors: Vec<FactorSpec>, top_k: usize, rebalance_days: usize, weight: f64) -> Result<Self, ConfigError> {
+    /// `rank_buffer`/`min_hold_days` 不需要额外校验（同 `CsMomentum::new`，两者都是
+    /// `usize`，0 是合法且是缺省值，没有规定的上界）。
+    pub fn new(
+        factors: Vec<FactorSpec>,
+        top_k: usize,
+        rebalance_days: usize,
+        weight: f64,
+        rank_buffer: usize,
+        min_hold_days: usize,
+    ) -> Result<Self, ConfigError> {
         let validate_specs: Vec<ValidateFactorSpec> = factors
             .iter()
             .map(|f| ValidateFactorSpec {
@@ -69,6 +91,7 @@ impl FactorCombo {
             .into_iter()
             .map(|f| FactorEntry {
                 kind: FactorKind::parse(&f.name).expect("validate_factor_combo 已确认 name 合法"),
+                name: f.name,
                 lookback: f.lookback,
                 weight: f.weight,
             })
@@ -80,8 +103,12 @@ impl FactorCombo {
             top_k,
             rebalance_days,
             weight,
+            rank_buffer,
+            min_hold_days,
             day_index: 0,
             states,
+            selector: RankBufferSelector::new(),
+            attribution_log: Vec::new(),
         })
     }
 }
@@ -116,6 +143,7 @@ impl Strategy for FactorCombo {
             }
         }
 
+        let current_day = self.day_index;
         let is_rebalance_day = self.day_index.is_multiple_of(self.rebalance_days);
         self.day_index += 1;
         if !is_rebalance_day {
@@ -141,14 +169,16 @@ impl Strategy for FactorCombo {
             }
         }
 
-        // 3. 每个因子在候选截面上做 z-score，再按因子权重线性合成综合分。
+        // 3. 每个因子在候选截面上做 z-score，再按因子权重线性合成综合分。`z_by_factor`
+        //    留到排序之后也要用（SPEC-M9-增量.md §2 的归因记录：入选标的各因子的 z 分
+        //    与加权贡献），所以不像 M5 版本那样只在这个 if 块内部临时用一下就丢弃。
+        let n_factors = self.factors.len();
+        let mut z_by_factor: Vec<Vec<f64>> = vec![Vec::new(); n_factors];
         let mut composite: BTreeMap<Symbol, f64> = BTreeMap::new();
         if !candidates.is_empty() {
-            let n_factors = self.factors.len();
-            let mut z_by_factor: Vec<Vec<f64>> = Vec::with_capacity(n_factors);
             for i in 0..n_factors {
                 let raw: Vec<f64> = candidates.iter().map(|(_, scores)| scores[i]).collect();
-                z_by_factor.push(z_scores(&raw));
+                z_by_factor[i] = z_scores(&raw);
             }
             for (ci, (symbol, _)) in candidates.iter().enumerate() {
                 let sum: f64 = (0..n_factors).map(|i| self.factors[i].weight * z_by_factor[i][ci]).sum();
@@ -164,7 +194,33 @@ impl Strategy for FactorCombo {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.0.cmp(&b.0))
         });
-        let winners: BTreeSet<Symbol> = scored.into_iter().take(self.top_k).map(|(s, _)| s).collect();
+
+        // 4.5. SPEC-M9-增量.md §1：排名缓冲带 + 最短持有期，逻辑跟 CsMomentum 完全共享
+        //    （`rank_buffer::RankBufferSelector`），`rank_buffer=0`/`min_hold_days=0` 时
+        //    恒等于"今天真实的 top_k 排名集合"（零回归，见该模块的测试）。
+        let ranked: Vec<Symbol> = scored.iter().map(|(s, _)| s.clone()).collect();
+        let winners = self.selector.select(&ranked, self.top_k, self.rank_buffer, self.min_hold_days, current_day);
+
+        // 4.6. SPEC-M9-增量.md §2：只给真正入选（在 winners 里）的标的记因子归因——
+        //    候选池可能远大于 top_k，只记入选的能把数据量控制住。`candidates`/
+        //    `z_by_factor` 是同一份索引对齐的数据（`ci` 同时索引两者），直接按下标查。
+        for (ci, (symbol, _)) in candidates.iter().enumerate() {
+            if !winners.contains(symbol) {
+                continue;
+            }
+            for (i, entry) in self.factors.iter().enumerate() {
+                let z = z_by_factor[i][ci];
+                self.attribution_log.push(RebalanceAttribution {
+                    date: ctx.date,
+                    symbol: symbol.clone(),
+                    factor_name: entry.name.clone(),
+                    contribution: FactorContribution {
+                        weighted_contribution: entry.weight * z,
+                        z_score: z,
+                    },
+                });
+            }
+        }
 
         // 5. 全池广播：池 = states[0] 的 key 集合（曾经出现过 bar 的标的），语义与
         //    CsMomentum 的"全池广播"完全一致（见该文件注释）。
@@ -183,6 +239,13 @@ impl Strategy for FactorCombo {
 
     fn name(&self) -> &str {
         "factor_combo"
+    }
+
+    /// SPEC-M9-增量.md §2：整段回测累积的因子归因记录。`Engine::run` 在回测结束后
+    /// 调用且只调用一次；这里克隆一份返回（`Strategy::attribution` 签名是 `&self`，
+    /// 拿不走内部状态的所有权）。
+    fn attribution(&self) -> Vec<qb_core::RebalanceAttribution> {
+        self.attribution_log.clone()
     }
 }
 
@@ -216,7 +279,7 @@ mod tests {
 
     #[test]
     fn new_propagates_validation_error_instead_of_panicking() {
-        let err = FactorCombo::new(vec![], 3, 20, 0.95).unwrap_err();
+        let err = FactorCombo::new(vec![], 3, 20, 0.95, 0, 0).unwrap_err();
         assert_eq!(err.field, "factors");
     }
 
@@ -233,6 +296,8 @@ mod tests {
             2,
             1,
             1.0,
+            0,
+            0,
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -280,6 +345,8 @@ mod tests {
             1,
             1,
             0.8,
+            0,
+            0,
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -325,6 +392,8 @@ mod tests {
             1,
             1,
             1.0,
+            0,
+            0,
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -369,6 +438,8 @@ mod tests {
             1,
             1,
             1.0,
+            0,
+            0,
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -396,6 +467,8 @@ mod tests {
             1,
             1,
             1.0,
+            0,
+            0,
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -426,5 +499,153 @@ mod tests {
         assert_eq!(by_symbol.len(), 2, "两个标的都应该在信号里出现（全池广播）");
         assert!((by_symbol[&bbb] - 1.0).abs() < 1e-9, "BBB 的 z 分明显更大，top_k=1 应选中它: {by_symbol:?}");
         assert_eq!(by_symbol[&aaa], 0.0, "AAA 未入选应记 0");
+    }
+
+    /// SPEC-M9-增量.md §1：`FactorCombo` 自己也要接入 `rank_buffer`——这是跟
+    /// `CsMomentum` 完全独立的一份接线（`RankBufferSelector::select` 的调用点不同），
+    /// 必须单独验证，不能只靠共享模块本身的测试。用单因子 momentum（权重=1.0，z-score
+    /// 是原始动量分的单调仿射变换，不改变排序），复用 `cs_momentum.rs` 黄金测试同一份
+    /// 价格路径：day2 A 第一、day3 B 冲到第一但 A 仍在 top_(1+1)=2 内应该留任、day4 A
+    /// 跌到第三被换出。
+    #[test]
+    fn rank_buffer_is_wired_into_factor_combo_too() {
+        let mut strat = FactorCombo::new(
+            vec![FactorSpec {
+                name: "momentum".to_string(),
+                lookback: 2,
+                weight: 1.0,
+            }],
+            1,
+            1,
+            1.0,
+            1,
+            0,
+        )
+        .unwrap();
+        let portfolio = Portfolio::new(1_000_000.0);
+        let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+
+        let a_prices = [10.0, 10.0, 11.0, 10.5, 9.0];
+        let b_prices = [10.0, 10.0, 10.2, 11.0, 12.0];
+        let c_prices = [10.0, 10.0, 9.5, 9.6, 13.0];
+        let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+
+        let mut day_signals: Vec<BTreeMap<Symbol, f64>> = Vec::new();
+        for i in 0..5 {
+            let date = d0 + chrono::Days::new(i as u64);
+            let mut bars = BTreeMap::new();
+            bars.insert(aaa.clone(), bar(a_prices[i]));
+            bars.insert(bbb.clone(), bar(b_prices[i]));
+            bars.insert(ccc.clone(), bar(c_prices[i]));
+            let sigs = strat.on_session_close(&ctx_for(date, &bars, &portfolio));
+            day_signals.push(sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect());
+        }
+
+        assert_eq!(day_signals[2][&aaa], 1.0, "day2: A 排名第一应该建仓");
+        assert_eq!(
+            day_signals[3][&aaa], 1.0,
+            "day3: A 跌到第 2 名但仍在 rank_buffer 的 top_2 内，不应该被换出"
+        );
+        assert_eq!(day_signals[3][&bbb], 0.0, "day3: B 虽排名第一，但 A 还占着缓冲带内的位置，不应该被换入");
+        assert_eq!(day_signals[4][&aaa], 0.0, "day4: A 跌到第 3，超出 top_2，应该被换出");
+        assert_eq!(day_signals[4][&ccc], 1.0, "day4: 排名第一的 C 应该被换入");
+    }
+
+    /// SPEC-M9-增量.md §2：因子归因记录——两个因子（momentum 权重 0.6、reversal 权重
+    /// 0.4），单标的、单次再平衡，手算每个因子的 z 分与加权贡献，核对
+    /// `Strategy::attribution()` 吐出来的记录跟手算一致，而不仅仅是"非空"。
+    #[test]
+    fn attribution_records_each_factor_z_score_and_weighted_contribution_for_winners() {
+        let mut strat = FactorCombo::new(
+            vec![
+                FactorSpec {
+                    name: "momentum".to_string(),
+                    lookback: 2,
+                    weight: 0.6,
+                },
+                FactorSpec {
+                    name: "reversal".to_string(),
+                    lookback: 2,
+                    weight: 0.4,
+                },
+            ],
+            1,
+            1,
+            1.0,
+            0,
+            0,
+        )
+        .unwrap();
+        let portfolio = Portfolio::new(1_000_000.0);
+        let (aaa, bbb) = (Symbol::from("AAA"), Symbol::from("BBB"));
+        let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+
+        // 铺垫两天历史（lookback=2 需要 3 个点才能打分）。
+        for i in 0..2 {
+            let date = d0 + chrono::Days::new(i);
+            let mut bars = BTreeMap::new();
+            bars.insert(aaa.clone(), bar(10.0));
+            bars.insert(bbb.clone(), bar(10.0));
+            strat.on_session_close(&ctx_for(date, &bars, &portfolio));
+        }
+        // 第 3 天：AAA 涨 20%（momentum=+0.2），BBB 跌 10%（momentum=-0.1）。
+        // 两个候选的动量分：[0.2, -0.1] -> 均值=0.05，样本方差(ddof=1)=((0.15)^2+(0.15)^2)/1=0.045，
+        // std=√0.045≈0.21213。z_mom(AAA)=(0.2-0.05)/0.21213≈0.70711，z_mom(BBB)=-0.70711。
+        // reversal 是 momentum 的相反数：reversal 原始分 = [-0.2, 0.1] -> 均值=-0.05，
+        // 方差同上，std 同上。z_rev(AAA)=(-0.2-(-0.05))/0.21213≈-0.70711，z_rev(BBB)=+0.70711。
+        let date2 = d0 + chrono::Days::new(2);
+        let mut bars2 = BTreeMap::new();
+        bars2.insert(aaa.clone(), bar(12.0));
+        bars2.insert(bbb.clone(), bar(9.0));
+        let sigs = strat.on_session_close(&ctx_for(date2, &bars2, &portfolio));
+
+        // 综合分：AAA = 0.6*0.70711 + 0.4*(-0.70711) = 0.2*0.70711 ≈ 0.14142；
+        // BBB = 0.6*(-0.70711) + 0.4*0.70711 = -0.14142 -> top_k=1 应选 AAA。
+        let by_symbol: BTreeMap<Symbol, f64> = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
+        assert_eq!(by_symbol[&aaa], 1.0, "AAA 综合分更高，应该入选");
+        assert_eq!(by_symbol[&bbb], 0.0);
+
+        let attribution = strat.attribution();
+        // 只有入选的 AAA 应该被记录，BBB 不应该出现在归因日志里；AAA 应该有两条记录
+        // （momentum 一条、reversal 一条）。
+        assert!(
+            attribution.iter().all(|a| a.symbol == aaa),
+            "只有入选的 AAA 才应该出现在归因记录里: {attribution:?}"
+        );
+        assert_eq!(attribution.len(), 2, "AAA 应该有 momentum/reversal 各一条记录: {attribution:?}");
+
+        let mom = attribution.iter().find(|a| a.factor_name == "momentum").expect("应该有 momentum 归因");
+        let rev = attribution.iter().find(|a| a.factor_name == "reversal").expect("应该有 reversal 归因");
+
+        let expected_z = 0.5_f64.sqrt(); // 1/√2 ≈ 0.70711
+        assert!((mom.contribution.z_score - expected_z).abs() < 1e-6, "momentum z 分手算应为 +1/√2: {mom:?}");
+        assert!((rev.contribution.z_score - (-expected_z)).abs() < 1e-6, "reversal z 分手算应为 -1/√2: {rev:?}");
+        assert!(
+            (mom.contribution.weighted_contribution - 0.6 * expected_z).abs() < 1e-6,
+            "momentum 加权贡献应为 weight(0.6)×z: {mom:?}"
+        );
+        assert!(
+            (rev.contribution.weighted_contribution - 0.4 * (-expected_z)).abs() < 1e-6,
+            "reversal 加权贡献应为 weight(0.4)×z: {rev:?}"
+        );
+        assert_eq!(mom.date, date2);
+    }
+
+    #[test]
+    fn attribution_is_empty_when_no_rebalance_has_happened_yet() {
+        let strat = FactorCombo::new(
+            vec![FactorSpec {
+                name: "momentum".to_string(),
+                lookback: 2,
+                weight: 1.0,
+            }],
+            1,
+            1,
+            1.0,
+            0,
+            0,
+        )
+        .unwrap();
+        assert!(strat.attribution().is_empty(), "还没跑过一天，归因记录应该是空的");
     }
 }

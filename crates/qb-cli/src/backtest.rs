@@ -99,6 +99,7 @@ pub fn run_backtest(
         cash_curve: out.cash_curve,
         final_portfolio: out.final_portfolio,
         pending_orders: out.pending_orders,
+        attribution: out.attribution,
     })
 }
 

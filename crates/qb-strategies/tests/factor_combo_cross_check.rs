@@ -77,7 +77,7 @@ fn factor_combo_single_momentum_factor_matches_cs_momentum_stock_picks() {
     let rebalance_days = 10;
     let weight = 0.9;
 
-    let cs = CsMomentum::new(lookback, top_k, rebalance_days, weight).unwrap();
+    let cs = CsMomentum::new(lookback, top_k, rebalance_days, weight, 0, 0).unwrap();
     let fc = FactorCombo::new(
         vec![FactorSpec {
             name: "momentum".to_string(),
@@ -87,6 +87,8 @@ fn factor_combo_single_momentum_factor_matches_cs_momentum_stock_picks() {
         top_k,
         rebalance_days,
         weight,
+        0,
+        0,
     )
     .unwrap();
 
@@ -104,7 +106,7 @@ fn factor_combo_single_momentum_factor_matches_cs_momentum_with_different_positi
     let rebalance_days = 15;
     let weight = 0.8;
 
-    let cs = CsMomentum::new(lookback, top_k, rebalance_days, weight).unwrap();
+    let cs = CsMomentum::new(lookback, top_k, rebalance_days, weight, 0, 0).unwrap();
     let fc = FactorCombo::new(
         vec![FactorSpec {
             name: "momentum".to_string(),
@@ -114,6 +116,8 @@ fn factor_combo_single_momentum_factor_matches_cs_momentum_with_different_positi
         top_k,
         rebalance_days,
         weight,
+        0,
+        0,
     )
     .unwrap();
 

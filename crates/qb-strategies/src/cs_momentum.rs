@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use qb_core::{ConfigError, Ctx, Signal, Strategy, Symbol};
 
+use crate::rank_buffer::RankBufferSelector;
 use crate::validate::validate_cs_momentum;
 
 /// 每个标的的复权收盘价滚动历史（容量固定为 `lookback+1`，环形缓冲）。
@@ -49,24 +50,44 @@ pub struct CsMomentum {
     top_k: usize,
     rebalance_days: usize,
     weight: f64,
+    /// SPEC-M9-增量.md §1：排名缓冲带宽度，默认 0（现行为，零回归）。
+    rank_buffer: usize,
+    /// SPEC-M9-增量.md §1：新建仓位最短持有交易日数，默认 0（不限制）。
+    min_hold_days: usize,
     /// 从 0 开始的调用计数；`day_index % rebalance_days == 0` 时触发再平衡
-    /// （第 0 天，也就是策略第一次被调用那天，必定触发——立即建立初始组合）。
+    /// （第 0 天，也就是策略第一次被调用那天，必定触发——立即建立初始组合）。同时也是
+    /// `RankBufferSelector` 用来判断 `min_hold_days` 的"交易日轴"（注意：是"策略被调用
+    /// 的次数"这个全局轴，不是"隔了几次再平衡"——`min_hold_days` 是交易日数，不是
+    /// 再平衡次数，即便 `rebalance_days>1` 也一样）。
     day_index: usize,
     history: BTreeMap<Symbol, History>,
+    selector: RankBufferSelector,
 }
 
 impl CsMomentum {
     /// 校验失败返回结构化 [`ConfigError`]（SPEC-M3-增量.md §3.1/§3.5-B），不 panic：
     /// `lookback >= 2`、`top_k >= 1`、`rebalance_days >= 1`、`weight ∈ (0,1]`。
-    pub fn new(lookback: usize, top_k: usize, rebalance_days: usize, weight: f64) -> Result<Self, ConfigError> {
+    /// `rank_buffer`/`min_hold_days` 不需要额外校验（SPEC-M9-增量.md §1：两者都是
+    /// `usize`，0 是合法且是缺省值，没有规定的上界）。
+    pub fn new(
+        lookback: usize,
+        top_k: usize,
+        rebalance_days: usize,
+        weight: f64,
+        rank_buffer: usize,
+        min_hold_days: usize,
+    ) -> Result<Self, ConfigError> {
         validate_cs_momentum(lookback, top_k, rebalance_days, weight)?;
         Ok(CsMomentum {
             lookback,
             top_k,
             rebalance_days,
             weight,
+            rank_buffer,
+            min_hold_days,
             day_index: 0,
             history: BTreeMap::new(),
+            selector: RankBufferSelector::new(),
         })
     }
 
@@ -90,6 +111,7 @@ impl Strategy for CsMomentum {
                 .push(capacity, adj_close);
         }
 
+        let current_day = self.day_index;
         let is_rebalance_day = self.day_index.is_multiple_of(self.rebalance_days);
         self.day_index += 1;
 
@@ -119,7 +141,12 @@ impl Strategy for CsMomentum {
                 .then_with(|| a.0.cmp(&b.0))
         });
 
-        let winners: BTreeSet<Symbol> = scored.into_iter().take(self.top_k).map(|(s, _)| s).collect();
+        // 3.5. SPEC-M9-增量.md §1：排名缓冲带 + 最短持有期。`rank_buffer=0` 且
+        //    `min_hold_days=0` 时，`RankBufferSelector` 的输出恒等于"今天真实的
+        //    top_k 排名集合"，跟原来直接 `.take(top_k)` 逐字节一致（见该模块的零回归
+        //    测试）。
+        let ranked: Vec<Symbol> = scored.iter().map(|(s, _)| s.clone()).collect();
+        let winners = self.selector.select(&ranked, self.top_k, self.rank_buffer, self.min_hold_days, current_day);
 
         // 4. 全池广播：池内每个"曾经出现过 bar"的标的都发一条信号——top_k 内的拿
         //    weight/top_k，其余一律清零（SPEC §3.1："池内其余标的 target_weight = 0"）。
@@ -176,7 +203,7 @@ mod tests {
 
     #[test]
     fn new_propagates_validation_error_instead_of_panicking() {
-        let err = CsMomentum::new(1, 3, 20, 0.95).unwrap_err();
+        let err = CsMomentum::new(1, 3, 20, 0.95, 0, 0).unwrap_err();
         assert_eq!(err.field, "lookback");
     }
 
@@ -184,7 +211,7 @@ mod tests {
     fn no_signal_before_history_is_full() {
         // lookback=2 需要 3 个点(t, t-1, t-2)才有动量分；rebalance_days=1 让每天都是
         // 再平衡日，专门用来测试"历史不够就不参与排名"这条规则本身，与再平衡节奏无关。
-        let mut strat = CsMomentum::new(2, 1, 1, 1.0).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let symbol = Symbol::from("AAA");
 
@@ -207,7 +234,7 @@ mod tests {
         // lookback=2（MIN_LOOKBACK；3 个点才能打分：t、t-1、t-2），top_k=1，
         // rebalance_days=1（每天都再平衡，专注测试排名本身）。三个标的走三条不同的
         // 路径：AAA 涨、BBB 跌、CCC 持平，d0/d1 铺垫历史，d2 才是分数分出高下的一天。
-        let mut strat = CsMomentum::new(2, 1, 1, 0.9).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 1, 0.9, 0, 0).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
         let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
@@ -243,7 +270,7 @@ mod tests {
     fn ties_are_broken_by_symbol_lexicographic_order() {
         // BBB 和 AAA 涨幅完全相同（都是 +10%），top_k=1：按 Symbol 字典序，AAA < BBB，
         // 应该选 AAA（确定性要求，SPEC-M3-增量.md §3.1 第 2 条）。
-        let mut strat = CsMomentum::new(2, 1, 1, 1.0).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let (aaa, bbb) = (Symbol::from("AAA"), Symbol::from("BBB"));
         let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
@@ -272,7 +299,7 @@ mod tests {
 
     #[test]
     fn no_signal_on_non_rebalance_day() {
-        let mut strat = CsMomentum::new(2, 1, 3, 1.0).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 3, 1.0, 0, 0).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let symbol = Symbol::from("AAA");
 
@@ -296,7 +323,7 @@ mod tests {
         // AAA 连续四天都有行情；BBB 在 d2 停牌（当日无 bar），d3 复牌。BBB 的历史应该
         // 在停牌日原地不动（既不清空也不重复计入停牌前最后一天的价格），复牌后从
         // 停牌前最后一个值继续累积。lookback=2，capacity=3。
-        let mut strat = CsMomentum::new(2, 2, 1, 1.0).unwrap();
+        let mut strat = CsMomentum::new(2, 2, 1, 1.0, 0, 0).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let (aaa, bbb) = (Symbol::from("AAA"), Symbol::from("BBB"));
         let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
@@ -340,5 +367,89 @@ mod tests {
         // top_k=2，池内只有 AAA/BBB 两个标的，两个都应该入选（无论动量分是多少）。
         assert_eq!(by_symbol[&aaa], 0.5);
         assert_eq!(by_symbol[&bbb], 0.5);
+    }
+
+    /// SPEC-M9-增量.md §1 黄金测试："手算一段排名在 k 与 k+buffer 间震荡的序列，证明
+    /// 缓冲带内不交易"。lookback=2（capacity=3），top_k=1，rank_buffer=1（离场线放宽到
+    /// 第 2 名），rebalance_days=1（每天都重新打分）。三标的 A/B/C，手算动量（Python
+    /// 复算过，注释附数字）：
+    ///
+    /// 价格路径：A=[10,10,11,10.5,9.0] B=[10,10,10.2,11,12] C=[10,10,9.5,9.6,13]，
+    /// momentum(t) = price[t]/price[t-2]-1（capacity=3，t 从 2 开始有定义）。
+    ///
+    /// - day2: A=+10.00% B=+2.00% C=-5.00% -> 排名 A>B>C -> top_1 选 A（首次建仓）。
+    /// - day3: A=+5.00% B=+10.00% C=-4.00% -> 排名 B>A>C -> **A 名次跌到第 2，但
+    ///   top_(1+1)=2 仍在缓冲带内 -> 应该继续持有 A，不换成 B**（buffer=0 时会立刻
+    ///   换成 B——这正是缓冲带要消除的高频进出）。
+    /// - day4: A=-18.18% B=+17.65% C=+36.84% -> 排名 C>B>A -> A 名次跌到第 3，超出
+    ///   top_2 -> 应该被换出，新赢家是当前排名第 1 的 C。
+    #[test]
+    fn golden_rank_buffer_holds_through_boundary_oscillation_then_exits_when_truly_outranked() {
+        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 1, 0).unwrap();
+        let portfolio = Portfolio::new(1_000_000.0);
+        let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+
+        let a_prices = [10.0, 10.0, 11.0, 10.5, 9.0];
+        let b_prices = [10.0, 10.0, 10.2, 11.0, 12.0];
+        let c_prices = [10.0, 10.0, 9.5, 9.6, 13.0];
+        let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+
+        let mut day_signals: Vec<BTreeMap<Symbol, f64>> = Vec::new();
+        for i in 0..5 {
+            let date = d0 + chrono::Days::new(i as u64);
+            let mut bars = BTreeMap::new();
+            bars.insert(aaa.clone(), bar(a_prices[i]));
+            bars.insert(bbb.clone(), bar(b_prices[i]));
+            bars.insert(ccc.clone(), bar(c_prices[i]));
+            let sigs = strat.on_session_close(&ctx_for(date, &bars, &portfolio));
+            day_signals.push(sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect());
+        }
+
+        // day2（下标2）：A 首次建仓，target_weight=1.0；B/C=0。
+        assert_eq!(day_signals[2][&aaa], 1.0, "day2: A 排名第一，应该建仓");
+        assert_eq!(day_signals[2][&bbb], 0.0);
+        assert_eq!(day_signals[2][&ccc], 0.0);
+
+        // day3（下标3）：B 冲到第一，但 A 仍在缓冲带（top_2）内，应该继续持有 A，不换成 B。
+        assert_eq!(
+            day_signals[3][&aaa], 1.0,
+            "day3: A 名次跌到第 2 但仍在 rank_buffer 允许的 top_2 内，不应该被换出"
+        );
+        assert_eq!(day_signals[3][&bbb], 0.0, "day3: 排名第一的 B 不应该被换入——A 还在缓冲带内占着位置");
+        assert_eq!(day_signals[3][&ccc], 0.0);
+
+        // day4（下标4）：A 跌到第 3，超出 top_2，应该被换出；新赢家是当前排名第一的 C。
+        assert_eq!(day_signals[4][&aaa], 0.0, "day4: A 名次=3，超出 rank_buffer 的 top_2，应该被换出");
+        assert_eq!(day_signals[4][&ccc], 1.0, "day4: C 排名第一，应该被换入");
+        assert_eq!(day_signals[4][&bbb], 0.0);
+    }
+
+    #[test]
+    fn without_rank_buffer_the_same_scenario_switches_immediately() {
+        // 对照组：rank_buffer=0（老行为）在同一份数据上，day3 应该立刻换成排名第一的 B——
+        // 证明"day3 不换"这个结果确实是 rank_buffer=1 造成的，不是数据本身凑巧的结果。
+        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0).unwrap();
+        let portfolio = Portfolio::new(1_000_000.0);
+        let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+
+        let a_prices = [10.0, 10.0, 11.0, 10.5, 9.0];
+        let b_prices = [10.0, 10.0, 10.2, 11.0, 12.0];
+        let c_prices = [10.0, 10.0, 9.5, 9.6, 13.0];
+        let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+
+        let mut day3_sigs = BTreeMap::new();
+        for i in 0..4 {
+            let date = d0 + chrono::Days::new(i as u64);
+            let mut bars = BTreeMap::new();
+            bars.insert(aaa.clone(), bar(a_prices[i]));
+            bars.insert(bbb.clone(), bar(b_prices[i]));
+            bars.insert(ccc.clone(), bar(c_prices[i]));
+            let sigs = strat.on_session_close(&ctx_for(date, &bars, &portfolio));
+            if i == 3 {
+                day3_sigs = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
+            }
+        }
+        assert_eq!(day3_sigs[&bbb], 1.0, "buffer=0：day3 应该立刻换成排名第一的 B");
+        assert_eq!(day3_sigs[&aaa], 0.0, "buffer=0：A 跌出 top_1 应该立刻被换出");
     }
 }

@@ -132,6 +132,18 @@ pub const SCHEMA_JSON: &str = r##"{
         "exit_z": {
           "type": "number",
           "description": "仅 mean_reversion 需要（SPEC-M8-增量.md §2）：z >= exit_z 时清仓（回归离场）。必须 > entry_z，加载配置时校验。"
+        },
+        "rank_buffer": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "cs_momentum / factor_combo 可选（SPEC-M9-增量.md §1）：排名缓冲带宽度，缺省 0（现行为，零回归）。已持仓标的跌出 top_k 后，只要名次仍在 top_(top_k+rank_buffer) 内就继续持有，用来抑制排名边界附近的高频进出。"
+        },
+        "min_hold_days": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "cs_momentum / factor_combo 可选（SPEC-M9-增量.md §1）：新建仓位最短持有交易日数，缺省 0（不限制，零回归）。"
         }
       }
     },
@@ -303,6 +315,14 @@ mod tests {
             strategy_props["rebalance_days"]["minimum"].as_u64().unwrap(),
             qb_strategies::MIN_REBALANCE_DAYS as u64
         );
+        // SPEC-M9-增量.md §1：rank_buffer/min_hold_days 没有专门的校验常量（任何
+        // usize 都合法，0 是缺省值），这里直接钉住 schema 里写的字面值——0 既是
+        // 下界也是缺省值，跟 `qb-cli::validate::build_strategy` 里的
+        // `unwrap_or(0)` 保持一致。
+        assert_eq!(strategy_props["rank_buffer"]["minimum"].as_u64().unwrap(), 0);
+        assert_eq!(strategy_props["rank_buffer"]["default"].as_u64().unwrap(), 0);
+        assert_eq!(strategy_props["min_hold_days"]["minimum"].as_u64().unwrap(), 0);
+        assert_eq!(strategy_props["min_hold_days"]["default"].as_u64().unwrap(), 0);
 
         let rules_enum = schema["properties"]["engine"]["properties"]["rules"]["enum"]
             .as_array()

@@ -219,6 +219,29 @@ pub struct RiskEvent {
     pub detail: String,
 }
 
+/// 一次再平衡里，一个入选标的的单个因子归因明细（SPEC-M9-增量.md §2）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FactorContribution {
+    /// 因子权重 × 该因子在当日截面上的 z 分（即这个因子对综合分的实际贡献量，带符号）。
+    pub weighted_contribution: f64,
+    /// 该因子在当日截面上的 z 分（标准化后，均值 0 方差 1；未标准化前的原始因子分不
+    /// 在这里——归因关心的是"对综合排名贡献了多少"，不是"原始读数是多少"）。
+    pub z_score: f64,
+}
+
+/// 一次再平衡里，一个入选（`FactorCombo` 的 top_k 之一）标的的完整因子归因记录
+/// （SPEC-M9-增量.md §2）。只有 `FactorCombo` 会产出非空的这份数据——其余策略没有
+/// "多因子线性组合"这个概念，`Strategy::attribution()` 默认返回空。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RebalanceAttribution {
+    pub date: NaiveDate,
+    pub symbol: Symbol,
+    /// 跟 `[[strategy.factors]]` 声明顺序一一对应的每个因子的贡献（`factor_name` 用
+    /// 配置里的 `name` 字段，如 "momentum"/"reversal"）。
+    pub factor_name: String,
+    pub contribution: FactorContribution,
+}
+
 /// 策略上下文：只读视图。策略拿不到未来数据——引擎只喂到当前 bar，这是架构级防前视保证。
 pub struct Ctx<'a> {
     pub date: NaiveDate,
@@ -238,6 +261,16 @@ impl<'a> Ctx<'a> {
 pub trait Strategy {
     fn on_session_close(&mut self, ctx: &Ctx) -> Vec<Signal>;
     fn name(&self) -> &str;
+
+    /// 策略跑完整段回测之后，自己积累的"归因"记录（SPEC-M9-增量.md §2）——目前只有
+    /// `FactorCombo` 会覆写这个方法返回非空数据。默认空实现（而不是把它做成必须实现的
+    /// 方法）：这是给 `Strategy` trait 加的**新增可选能力**，不是修改既有方法的签名——
+    /// 已有的 `SmaCross`/`CsMomentum`/... 等实现完全不用碰，编译器不会因为它们没实现
+    /// 这个方法而报错（trait 默认方法），这是比"改 `on_session_close` 的签名塞一个
+    /// 归因参数进去"侵入性小得多的扩展方式。
+    fn attribution(&self) -> Vec<RebalanceAttribution> {
+        Vec::new()
+    }
 }
 
 pub trait CostModel {

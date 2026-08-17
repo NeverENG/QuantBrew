@@ -7,6 +7,7 @@ mod equal_weight_hold;
 mod factor_combo;
 mod factors;
 mod mean_reversion;
+mod rank_buffer;
 mod sma;
 mod sma_cross;
 mod validate;
