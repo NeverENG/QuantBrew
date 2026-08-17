@@ -1,0 +1,27 @@
+# SMA 双均线交叉 vs 买入持有基准，标的：贵州茅台（600519，普通股，非 ETF）。
+# 与 sma_510300.toml 的区别：股票需缴纳卖出印花税（stamp_bps > 0），演示完整的
+# A股成本模型（佣金 + 最低佣金 + 印花税）。运行：
+#   cargo run -p qb-cli -- run configs/sma_600519.toml --out report.json
+
+[data]
+files = { "600519" = "data/ashare/600519_daily.csv" }
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[strategy]
+kind = "sma_cross"
+fast = 20
+slow = 60
+weight = 0.95
+
+[benchmark]
+kind = "buy_and_hold"
+weight = 1.0

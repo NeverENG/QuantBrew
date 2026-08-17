@@ -1,0 +1,12 @@
+[package]
+name = "qb-strategies"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+qb-core.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+qb-testkit.workspace = true

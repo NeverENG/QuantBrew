@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/qb-core",
+    "crates/qb-data",
+    "crates/qb-engine",
+    "crates/qb-strategies",
+    "crates/qb-report",
+    "crates/qb-testkit",
+    "crates/qb-cli",
+]
+# vendor/ 是另一个独立的 workspace（barter-rs），绝不能被卷入本 workspace。
+exclude = ["vendor"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+qb-core = { path = "crates/qb-core" }
+qb-data = { path = "crates/qb-data" }
+qb-engine = { path = "crates/qb-engine" }
+qb-strategies = { path = "crates/qb-strategies" }
+qb-report = { path = "crates/qb-report" }
+qb-testkit = { path = "crates/qb-testkit" }
+
+# "clock" 特性故意不启用：内核禁止依赖系统时钟（SPEC §0.2）。
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+csv = "1"
+thiserror = "1"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }

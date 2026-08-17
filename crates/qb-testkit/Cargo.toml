@@ -1,0 +1,10 @@
+[package]
+name = "qb-testkit"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+qb-core.workspace = true
+chrono.workspace = true
+csv.workspace = true

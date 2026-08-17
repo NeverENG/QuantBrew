@@ -1,0 +1,329 @@
+//! qb-engine：事件循环、撮合、账户、市场规则（SPEC §4）。
+//!
+//! 引擎本身零业务智能：不知道具体市场/策略/数据源的名字，只做调度与插槽间搬运
+//! （PRD §3 第 5 条"引擎即调度器"）。市场差异全部封装在注入的 `TradingRules`/
+//! `CostModel` trait object 里。
+//!
+//! 同步事件循环，禁止 async（SPEC §0.1）；全程使用 BTreeMap/排序保证确定性（SPEC §0.2）。
+
+pub mod cost;
+pub mod rules;
+
+pub use cost::AShareCost;
+pub use rules::{AShareRules, CryptoRules};
+
+use std::collections::BTreeMap;
+
+use chrono::NaiveDate;
+use qb_core::{
+    Bar, Ctx, CostModel, Fill, Order, Portfolio, Position, Rejection, Side, Signal, Strategy,
+    TradingRules, Validated, EPS,
+};
+use qb_data::MarketData;
+
+/// 引擎的输出：权益曲线、逐笔成交、逐笔拒单、期末账户状态。
+#[derive(Debug, Clone)]
+pub struct EngineOutput {
+    pub equity_curve: Vec<(NaiveDate, f64)>,
+    pub fills: Vec<Fill>,
+    pub rejections: Vec<Rejection>,
+    pub final_portfolio: Portfolio,
+}
+
+pub struct Engine<'a> {
+    data: &'a MarketData,
+    rules: Box<dyn TradingRules>,
+    cost_model: Box<dyn CostModel>,
+    slippage_bps: f64,
+}
+
+impl<'a> Engine<'a> {
+    pub fn new(
+        data: &'a MarketData,
+        rules: Box<dyn TradingRules>,
+        cost_model: Box<dyn CostModel>,
+        slippage_bps: f64,
+    ) -> Self {
+        Engine {
+            data,
+            rules,
+            cost_model,
+            slippage_bps,
+        }
+    }
+
+    /// 按日推进的同步循环（SPEC §4）：
+    /// 1. 开盘撮合昨日挂单；2. 日终隔夜解锁；3. 收盘问策略要信号、生成 d+1 的挂单；
+    /// 4. 快照权益曲线。
+    pub fn run(&self, strategy: &mut dyn Strategy, initial_cash: f64) -> EngineOutput {
+        let mut portfolio = Portfolio::new(initial_cash);
+        let mut pending: Vec<Order> = Vec::new();
+        let mut fills = Vec::new();
+        let mut rejections = Vec::new();
+        let mut equity_curve = Vec::new();
+
+        for &date in self.data.dates() {
+            let today_bars = self.data.bars_on(date);
+
+            // --- 1. 开盘撮合：处理昨日信号生成的挂单队列（按品种排序，保证确定性） ---
+            let mut orders = std::mem::take(&mut pending);
+            orders.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+            for order in orders {
+                self.process_order(order, date, &today_bars, &mut portfolio, &mut fills, &mut rejections);
+            }
+
+            // --- 2. 日终：所有持仓 sellable = shares（隔夜解锁） ---
+            for pos in portfolio.positions.values_mut() {
+                pos.sellable = pos.shares;
+            }
+
+            // --- 3. 收盘：构造 Ctx，问策略要信号，生成 d+1 的挂单 ---
+            let equity = compute_equity(&portfolio, &today_bars, self.data, date);
+            let ctx = Ctx {
+                date,
+                bars: &today_bars,
+                portfolio: &portfolio,
+                equity,
+            };
+            let signals = strategy.on_session_close(&ctx);
+            let mut new_orders = signals_to_orders(&signals, &portfolio, &today_bars, equity, date);
+            new_orders.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+            pending = new_orders;
+
+            // --- 4. 快照 ---
+            equity_curve.push((date, equity));
+        }
+
+        EngineOutput {
+            equity_curve,
+            fills,
+            rejections,
+            final_portfolio: portfolio,
+        }
+    }
+
+    fn process_order(
+        &self,
+        order: Order,
+        date: NaiveDate,
+        today_bars: &BTreeMap<qb_core::Symbol, Bar>,
+        portfolio: &mut Portfolio,
+        fills: &mut Vec<Fill>,
+        rejections: &mut Vec<Rejection>,
+    ) {
+        let Some(today_bar) = today_bars.get(&order.symbol) else {
+            rejections.push(Rejection {
+                reason: format!("{} 当日无行情，无法撮合", order.symbol),
+                order,
+                date,
+            });
+            return;
+        };
+        let prev_close = self
+            .data
+            .prev_close(&order.symbol, date)
+            .unwrap_or(today_bar.open);
+        let position = portfolio.positions.get(&order.symbol).copied();
+
+        let validated = self.rules.validate(&order, position.as_ref(), prev_close, today_bar);
+        let candidate = match validated {
+            Validated::Reject(reason) => {
+                rejections.push(Rejection { order, reason, date });
+                return;
+            }
+            Validated::Pass(o) => o,
+            Validated::Adjusted(o, _reason) => o,
+            // `_reason` 是给人看的调整说明，Fill 结构没有承载调整原因的字段（签名即契约，
+            // 不能给 qb-core::Fill 加字段），这里不做持久化，只影响后续按 `o.shares` 成交。
+        };
+
+        let price = fill_price(today_bar.open, candidate.side, self.slippage_bps);
+
+        match candidate.side {
+            Side::Buy => {
+                let mut shares = candidate.shares;
+                let mut fee = self.cost_model.fee(Side::Buy, shares * price);
+                if shares * price + fee > portfolio.cash + EPS {
+                    match self.shrink_buy(&candidate, position.as_ref(), prev_close, today_bar, price, portfolio.cash) {
+                        Some((s, f)) => {
+                            shares = s;
+                            fee = f;
+                        }
+                        None => {
+                            rejections.push(Rejection {
+                                order: candidate,
+                                reason: "现金不足：按可用现金缩量后不足一手，拒单".to_string(),
+                                date,
+                            });
+                            return;
+                        }
+                    }
+                }
+                let notional = shares * price;
+                portfolio.cash -= notional + fee;
+                let pos = portfolio
+                    .positions
+                    .entry(candidate.symbol.clone())
+                    .or_insert(Position { shares: 0.0, avg_cost: 0.0, sellable: 0.0 });
+                let new_shares = pos.shares + shares;
+                pos.avg_cost = if new_shares > EPS {
+                    (pos.avg_cost * pos.shares + price * shares) / new_shares
+                } else {
+                    0.0
+                };
+                pos.shares = new_shares;
+                // sellable 不变：T+1，今日买入的份额今日不可卖（隔夜才在步骤 2 解锁）。
+                fills.push(Fill {
+                    symbol: candidate.symbol,
+                    side: Side::Buy,
+                    shares,
+                    price,
+                    fee,
+                    date,
+                });
+            }
+            Side::Sell => {
+                let shares = candidate.shares;
+                let notional = shares * price;
+                let fee = self.cost_model.fee(Side::Sell, notional);
+                portfolio.cash += notional - fee;
+                if let Some(pos) = portfolio.positions.get_mut(&candidate.symbol) {
+                    pos.shares -= shares;
+                    pos.sellable = (pos.sellable - shares).max(0.0);
+                }
+                if let Some(pos) = portfolio.positions.get(&candidate.symbol)
+                    && pos.shares <= EPS
+                {
+                    portfolio.positions.remove(&candidate.symbol);
+                }
+                fills.push(Fill {
+                    symbol: candidate.symbol,
+                    side: Side::Sell,
+                    shares,
+                    price,
+                    fee,
+                    date,
+                });
+            }
+        }
+    }
+
+    /// 现金不足时的缩量：在 `[0, order.shares]` 上对候选股数做二分搜索，每个候选值都
+    /// 重新交给 `TradingRules::validate` 做手数取整（因此本函数不需要知道具体市场的
+    /// 手数常量），只负责找到"取整后仍不超过可用现金"的最大候选。O(log n) 而非逐手
+    /// 递减，避免真实价位下上万次迭代（裁量决定，见项目说明第 2 条）。
+    fn shrink_buy(
+        &self,
+        order: &Order,
+        position: Option<&Position>,
+        prev_close: f64,
+        today_bar: &Bar,
+        price: f64,
+        cash: f64,
+    ) -> Option<(f64, f64)> {
+        let affordable = |shares: f64| -> (f64, f64) {
+            let probe = Order {
+                shares,
+                ..order.clone()
+            };
+            let v = self.rules.validate(&probe, position, prev_close, today_bar);
+            let rounded_shares = match v {
+                Validated::Pass(o) | Validated::Adjusted(o, _) => o.shares,
+                Validated::Reject(_) => 0.0,
+            };
+            let fee = self.cost_model.fee(Side::Buy, rounded_shares * price);
+            (rounded_shares, fee)
+        };
+
+        let mut lo = 0.0_f64;
+        let mut hi = order.shares;
+        for _ in 0..60 {
+            let mid = (lo + hi) / 2.0;
+            let (rounded_shares, fee) = affordable(mid);
+            let cost = rounded_shares * price + fee;
+            if cost <= cash + EPS {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (final_shares, final_fee) = affordable(lo);
+        if final_shares > EPS && final_shares * price + final_fee <= cash + EPS {
+            Some((final_shares, final_fee))
+        } else {
+            None
+        }
+    }
+}
+
+fn fill_price(open: f64, side: Side, slippage_bps: f64) -> f64 {
+    let s = slippage_bps / 10_000.0;
+    match side {
+        Side::Buy => open * (1.0 + s),
+        Side::Sell => open * (1.0 - s),
+    }
+}
+
+/// equity = cash + Σ(shares × 当日收盘)。若某持仓当日无 bar（数据缺口），退化用该品种
+/// 最近一次已知收盘价填充，避免权益出现无意义跳变（裁量决定，见项目说明第 6 条；
+/// M1 的真实/合成测试数据都无缺口，不会触发这个分支）。
+fn compute_equity(
+    portfolio: &Portfolio,
+    today_bars: &BTreeMap<qb_core::Symbol, Bar>,
+    data: &MarketData,
+    date: NaiveDate,
+) -> f64 {
+    let mut equity = portfolio.cash;
+    for (symbol, pos) in &portfolio.positions {
+        let price = today_bars
+            .get(symbol)
+            .map(|b| b.close)
+            .or_else(|| data.last_known_bar_on_or_before(symbol, date).map(|b| b.close))
+            .unwrap_or(pos.avg_cost);
+        equity += pos.shares * price;
+    }
+    equity
+}
+
+/// 把策略信号（目标仓位权重）换算成 d+1 待撮合的订单。
+/// 目标市值 = equity × weight，目标股数按 d 收盘价估算，与当前持仓的差额即为订单数量。
+fn signals_to_orders(
+    signals: &[Signal],
+    portfolio: &Portfolio,
+    today_bars: &BTreeMap<qb_core::Symbol, Bar>,
+    equity: f64,
+    date: NaiveDate,
+) -> Vec<Order> {
+    let mut orders = Vec::new();
+    for sig in signals {
+        let Some(bar) = today_bars.get(&sig.symbol) else {
+            eprintln!(
+                "warning: 策略在 {date} 对 {} 发出信号，但当日无行情，已忽略该信号",
+                sig.symbol
+            );
+            continue;
+        };
+        if bar.close <= 0.0 {
+            continue;
+        }
+        let target_notional = equity * sig.target_weight;
+        let target_shares = target_notional / bar.close;
+        let current_shares = portfolio
+            .positions
+            .get(&sig.symbol)
+            .map(|p| p.shares)
+            .unwrap_or(0.0);
+        let diff = target_shares - current_shares;
+        if diff.abs() < EPS {
+            continue;
+        }
+        let side = if diff > 0.0 { Side::Buy } else { Side::Sell };
+        orders.push(Order {
+            symbol: sig.symbol.clone(),
+            side,
+            shares: diff.abs(),
+            signal_date: date,
+        });
+    }
+    orders
+}
