@@ -323,7 +323,17 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
     let mut oos_returns: Vec<(NaiveDate, f64)> = Vec::new();
     let mut benchmark_oos_returns: Vec<(NaiveDate, f64)> = Vec::new();
 
+    // SPEC-M11-增量.md §4：多秒操作的简洁进度行——只在 stderr 是 TTY 时打印（管道/
+    // 重定向下完全不产生这一行，见 `color::stderr_is_tty` 文档；黑盒测试用
+    // `Command::output()` 走管道，天然不受影响，不需要专门断言它不存在）。用 `\r`
+    // 覆写同一行，不刷屏；循环结束后换行收尾。
+    let show_progress = crate::color::stderr_is_tty();
+    let num_windows = windows.len();
     for (widx, w) in windows.iter().enumerate() {
+        if show_progress {
+            eprint!("\r窗 {}/{num_windows}", widx + 1);
+            let _ = std::io::Write::flush(&mut std::io::stderr());
+        }
         // "预热切片"喂给引擎（含预热期的前置 bar），`trade_start_date` = 切片内真正
         // 开始交易的那一天——SPEC-M4 §5：预热期正常喂策略/算子，但引擎会丢弃预热期
         // 产出的信号，权益曲线也只从 trade_start_date 开始记录。
@@ -391,6 +401,9 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
             train_metric_value: row_scores[best_idx],
             test_metrics,
         });
+    }
+    if show_progress {
+        eprintln!("\r窗 {num_windows}/{num_windows} 完成");
     }
 
     let oos_equity_curve = compound_returns_to_curve(&oos_returns, cfg.engine.initial_cash);

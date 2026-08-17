@@ -42,3 +42,11 @@ csv = "1"
 thiserror = "1"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+# SPEC-M11-增量.md §1：着色依赖二选一（anstyle/owo-colors），协调者已批准，选 anstyle——
+# clap 自己的 `--help` 上色已经间接依赖它（`anstyle`/`anstyle-query` 已在 Cargo.lock 里），
+# 加到白名单等于把一个已经在依赖树里的 crate 显式提升为本项目自己直接使用的依赖，
+# 不引入新的供应链面。只提供“构造 ANSI 转义序列”的类型安全 API（`Style`/`AnsiColor`/
+# `Effects`），本身不做任何 TTY/环境探测——那部分（NO_COLOR、是否是终端）由
+# qb-cli 自己判断（见 crates/qb-cli/src/color.rs），anstyle 只管“怎么上色”，不管
+# “要不要上色”。
+anstyle = "1"

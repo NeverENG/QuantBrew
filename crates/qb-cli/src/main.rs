@@ -1,7 +1,9 @@
 //! qb-cli：`quantbrew` 二进制薄壳（SPEC §7，SPEC-M3-增量.md §3.5 策略库+配置校验，
 //! SPEC-M4-增量.md walk-forward 样本外验证）。CLI 无交互、幂等，错误信息清晰可定位。
 
+mod add_symbol;
 mod backtest;
+mod color;
 mod config;
 mod library;
 mod paper;
@@ -32,6 +34,7 @@ use library::DataSummary;
     name = "quantbrew",
     about = "QuantBrew：A 股量化回测内核 CLI（确定性、可复现、不下真实订单）。",
     after_help = "常用顺序（从零到第一份报告，见仓库根 README.md）：
+  quantbrew add-symbol 600941                          # 0. 想接入新标的先跑这个（可选）
   quantbrew check data/ashare/510300_daily.csv         # 1. 先质检数据
   quantbrew run configs/momentum_10.toml --out r.json  # 2. 跑一次回测
   quantbrew library ./my_library                       # 3. 看历史运行对比表
@@ -129,6 +132,29 @@ scripts/paper_daily.sh）跑一次 `quantbrew paper step <config>`，不传 --as
         #[command(subcommand)]
         action: PaperAction,
     },
+    /// 一键接入新标的（SPEC-M10-M11-增量.md M10）：抓取 -> 分层事件提取 -> 四项验证 ->
+    /// 写 data/ashare/{code}_daily.csv + _events.csv，调用既有 Python 数据管道
+    /// （scripts/process_m3_target.py，只读调用，不复刻抓取逻辑）。
+    #[command(after_help = "示例：
+  quantbrew add-symbol 600941
+  quantbrew add-symbol 600941 300750           # 一次可多只，逐个处理，互不影响
+  quantbrew add-symbol 600941 --confirm-events # 检出公司行为事件后放行写入
+
+代码规范化：6 位数字自动推断市场前缀（6 开头→sh，0/3 开头→sz），也接受显式 sh/sz
+前缀（如 sh600941）。必须在仓库根目录下运行（脚本路径 scripts/process_m3_target.py
+是相对路径，同 `quantbrew paper step` 等既有约定）。
+
+新事件闸门语义与 scripts/daily_update.py 相同：抓到的历史里如果有公司行为事件
+（分红/送转），默认不写入（打印检出的事件表，退出码非 0），只有显式加
+--confirm-events 才放行——初次接入一个标的时，人工确认一次抽取到的事件是否合理，
+比事后错账更便宜。")]
+    AddSymbol {
+        /// 股票/ETF 代码：6 位数字（自动推断 sh/sz 前缀）或显式 sh/sz 前缀，可传多个。
+        codes: Vec<String>,
+        /// 放行本次检出的新公司行为事件（默认拦停，语义同 `daily_update.py`）。
+        #[arg(long)]
+        confirm_events: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -171,12 +197,16 @@ fn main() -> ExitCode {
             PaperAction::Step { config, as_of, rebase } => paper::step_cmd(&config, as_of, rebase),
             PaperAction::Status { config } => paper::status_cmd(&config),
         },
+        Command::AddSymbol { codes, confirm_events } => add_symbol::add_symbol_cmd(&codes, confirm_events),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // `{:#}` 把 anyhow 的 context 链打平成一行链式说明，比默认 Debug 更清晰。
-            eprintln!("Error: {e:#}");
+            // SPEC-M11-增量.md §1："错误红"——同 `run` 报告表一样，只在 stderr 真的是
+            // TTY 且没设 NO_COLOR 时上色（`color::stderr_colorize()`，不是 stdout 的
+            // 判断，见该函数文档：两个流要独立探测）。
+            eprintln!("{}", color::error(&format!("Error: {e:#}"), color::stderr_colorize()));
             ExitCode::FAILURE
         }
     }
@@ -265,7 +295,15 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library
     let benchmark_result = backtest::run_backtest(&cfg, &market_data, &cfg.benchmark, "benchmark", None, backtest::Role::Benchmark)?;
 
     let report = qb_report::build_report(&strategy_result, &benchmark_result);
-    println!("{}", qb_report::render_table(&report));
+    // SPEC-M11-增量.md §1/§3/§5：着色只在 stdout 真的是 TTY 且没设 NO_COLOR 时才发生
+    // （`color::stdout_colorize()` 是这条判断唯一的入口）；黑盒测试用 `Command::output()`
+    // 走管道，这里永远落到 `render_table`（不着色）分支，逐字节等于 M9 基线。
+    let table = if color::stdout_colorize() {
+        qb_report::render_table_colored(&report)
+    } else {
+        qb_report::render_table(&report)
+    };
+    println!("{table}");
 
     // SPEC-M7-增量.md §1：`[significance]` 整段可选，缺省时这一段完全跳过——不计算、
     // 不打印、JSON 里也不会多出这个 key（零回归：不配置时 report.json 逐字节不变，

@@ -13,6 +13,7 @@
 mod fingerprint;
 mod ledger;
 mod reconcile;
+mod snapshot;
 
 pub use ledger::LedgerEntry;
 
@@ -26,6 +27,7 @@ use qb_data::CheckMode;
 use qb_report::RunResult;
 
 use crate::backtest::{run_backtest, Role};
+use crate::color;
 use crate::config::{Config, PaperConfig};
 use crate::validate;
 
@@ -188,7 +190,7 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
 
     if existing.iter().any(|e| e.date == as_of_date) {
         println!("今日 ({as_of_date}) 已记账，无变化（幂等：不重复追加台账）。");
-        print_snapshot(&as_of_date, &sliced, &strategy_result, &benchmark_result, &paper);
+        print_snapshot(&as_of_date, &sliced, &strategy_result, &benchmark_result, &existing);
         return Ok(());
     }
 
@@ -196,7 +198,7 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
     ledger::append_entry(&ledger_file, &entry)?;
 
     println!("对账通过：台账已有 {} 条记录与本次重跑逐日一致（数据指纹未变）。", existing.len());
-    print_snapshot(&as_of_date, &sliced, &strategy_result, &benchmark_result, &paper);
+    print_snapshot(&as_of_date, &sliced, &strategy_result, &benchmark_result, &existing);
     println!("已追加台账记录: {}（现有 {} 条）", ledger_file.display(), existing.len() + 1);
 
     Ok(())
@@ -294,46 +296,51 @@ fn build_frontier_entry(
     })
 }
 
-fn print_snapshot(date: &NaiveDate, sliced: &qb_data::MarketData, strategy_result: &RunResult, benchmark_result: &RunResult, _paper: &PaperConfig) {
+/// SPEC-M11-增量.md §2：`step` 的快照渲染，跟 `status_cmd` 共用
+/// `paper::snapshot::{render_overview_line, render_positions_table, render_plan_block}`
+/// 三个纯函数——这里只负责把"重跑刚产出的内存结果"整理成那三个函数要的形状
+/// （现价表直接从 `sliced`——本来就是这次重跑用到的切片数据——里取，不需要
+/// 像 `status_cmd` 那样单独再加载一遍行情）。`prev_equity` 从 `existing`
+/// （追加/对账之前的台账）里找严格早于 `date` 的最后一条记录，覆盖"今天是
+/// 第一天"（`None`）和"幂等重复 step 同一天"（用倒数第二条而不是最后一条）两种情形。
+fn print_snapshot(date: &NaiveDate, sliced: &qb_data::MarketData, strategy_result: &RunResult, benchmark_result: &RunResult, existing: &[LedgerEntry]) {
+    let color_on = color::stdout_colorize();
     let equity = strategy_result.equity_curve.iter().find(|(d, _)| d == date).map(|(_, v)| *v).unwrap_or(0.0);
     let cash = strategy_result.cash_curve.iter().find(|(d, _)| d == date).map(|(_, v)| *v).unwrap_or(0.0);
     let bench_equity = benchmark_result.equity_curve.iter().find(|(d, _)| d == date).map(|(_, v)| *v);
+    let prev_equity = existing.iter().rev().find(|e| e.date < *date).map(|e| e.equity);
 
     println!("本日 ({date}) 快照:");
-    match bench_equity {
-        Some(be) if be > 0.0 => {
-            let excess = equity / be - 1.0;
-            println!(
-                "  权益: {:.2}   现金: {:.2}   基准权益: {:.2}   （策略/基准 相对差: {:+.2}%）",
-                equity,
-                cash,
-                be,
-                excess * 100.0
-            );
+    println!("{}", snapshot::render_overview_line(*date, equity, cash, prev_equity, bench_equity, color_on));
+
+    let positions = &strategy_result.final_portfolio.positions;
+    let mut prices: BTreeMap<Symbol, f64> = BTreeMap::new();
+    for symbol in positions.keys() {
+        if let Some(bar) = sliced.bar_on(symbol, *date) {
+            prices.insert(symbol.clone(), bar.close);
         }
-        _ => println!("  权益: {equity:.2}   现金: {cash:.2}"),
     }
+    print!("{}", snapshot::render_positions_table(positions, &prices, equity, color_on));
 
     let fills_today: Vec<_> = strategy_result.fills.iter().filter(|f| f.date == *date).collect();
     if fills_today.is_empty() {
-        println!("  当日成交: 无");
+        println!("当日成交: 无");
     } else {
-        println!("  当日成交 ({} 笔):", fills_today.len());
+        println!("当日成交 ({} 笔):", fills_today.len());
         for f in &fills_today {
-            println!("    {:<4} {:<8} x {:>10.1} @ {:>10.3}  手续费 {:.2}", f.side, f.symbol, f.shares, f.price, f.fee);
+            println!("  {:<4} {:<8} x {:>10.1} @ {:>10.3}  手续费 {:.2}", f.side, f.symbol, f.shares, f.price, f.fee);
         }
     }
 
-    let planned = &strategy_result.pending_orders;
-    if planned.is_empty() {
-        println!("  明日计划订单: 无");
-    } else {
-        println!("  明日计划订单 ({} 笔，参考价=当日收盘价):", planned.len());
-        for o in planned.iter() {
-            let ref_price = sliced.bar_on(&o.symbol, *date).map(|b| b.close).unwrap_or(0.0);
-            println!("    {:<4} {:<8} x {:>10.1}  参考价 {:>10.3}", o.side, o.symbol, o.shares, ref_price);
+    // 明日操作计划：参考价=当日收盘价，跟持仓表的现价表是同一份（`sliced.bar_on`
+    // 在同一天查询，不需要单独再建一份）。
+    let mut ref_prices = prices;
+    for o in &strategy_result.pending_orders {
+        if let Some(bar) = sliced.bar_on(&o.symbol, *date) {
+            ref_prices.insert(o.symbol.clone(), bar.close);
         }
     }
+    print!("{}", snapshot::render_plan_block(&strategy_result.pending_orders, &ref_prices, color_on));
 
     let corp: Vec<_> = strategy_result.corporate_events.iter().filter(|c| c.date == *date).collect();
     println!("  当日公司行为: {}", if corp.is_empty() { "无".to_string() } else { format!("{corp:?}") });
@@ -370,45 +377,42 @@ pub fn status_cmd(config_path: &Path) -> anyhow::Result<()> {
     let first = entries.first().expect("非空则必有首个元素");
     println!("  记录数: {} （{} ~ {}）", entries.len(), first.date, latest.date);
 
+    let color_on = color::stdout_colorize();
+    // SPEC-M11-增量.md §2 第 2 条要求持仓表带现价/盈亏%/仓位%，但台账本身不携带现价
+    // （`LedgerEntry.positions` 只有 shares/avg_cost/sellable，见 `paper::ledger`
+    // 文档）——`status` 的架构原则是"纯读台账、不重跑引擎"，这里退一步但不违反那条
+    // 原则：只加载行情数据取当日收盘价（不重跑回测/不触碰策略状态），加载失败或
+    // 缺数据时优雅退化——持仓表照常打印，只是现价/盈亏%/仓位% 那几列变成 N/A，
+    // 不是让整个 `status` 命令报错退出（这是裁量决定，见回报）。
+    let mut prices: BTreeMap<Symbol, f64> = BTreeMap::new();
+    if !latest.positions.is_empty() {
+        let files: BTreeMap<Symbol, PathBuf> = cfg.data.files.iter().map(|(s, p)| (Symbol::from(s.clone()), p.clone())).collect();
+        match qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref()) {
+            Ok(market_data) => {
+                for symbol in latest.positions.keys() {
+                    if let Some(bar) = market_data.bar_on(symbol, latest.date) {
+                        prices.insert(symbol.clone(), bar.close);
+                    }
+                }
+            }
+            Err(e) => {
+                println!("{}", color::warn(&format!("  注意：加载行情数据失败（{e}），持仓表将不含现价/盈亏%/仓位%"), color_on));
+            }
+        }
+    }
+
+    let prev_equity = entries.iter().rev().find(|e| e.date < latest.date).map(|e| e.equity);
     println!("最新快照 ({}):", latest.date);
-    match latest.benchmark_equity {
-        Some(be) if be > 0.0 => {
-            let excess = latest.equity / be - 1.0;
-            println!(
-                "  权益: {:.2}   现金: {:.2}   基准权益: {:.2}   （策略/基准 相对差: {:+.2}%）",
-                latest.equity,
-                latest.cash,
-                be,
-                excess * 100.0
-            );
-        }
-        _ => println!("  权益: {:.2}   现金: {:.2}", latest.equity, latest.cash),
-    }
-
-    if latest.positions.is_empty() {
-        println!("  持仓: 空仓");
-    } else {
-        println!("  持仓 ({} 个标的):", latest.positions.len());
-        for (symbol, pos) in &latest.positions {
-            println!("    {symbol:<8} {:>10.1} 股 @ 均价 {:>10.3}", pos.shares, pos.avg_cost);
-        }
-    }
-
-    if latest.planned_orders.is_empty() {
-        println!("  待执行订单: 无");
-    } else {
-        println!("  待执行订单 ({} 笔):", latest.planned_orders.len());
-        for o in &latest.planned_orders {
-            println!("    {:<4} {:<8} x {:>10.1}", o.side, o.symbol, o.shares);
-        }
-    }
+    println!("{}", snapshot::render_overview_line(latest.date, latest.equity, latest.cash, prev_equity, latest.benchmark_equity, color_on));
+    print!("{}", snapshot::render_positions_table(&latest.positions, &prices, latest.equity, color_on));
+    print!("{}", snapshot::render_plan_block(&latest.planned_orders, &prices, color_on));
 
     println!(
-        "  当日公司行为: {}",
+        "当日公司行为: {}",
         if latest.corporate_events_today.is_empty() { "无".to_string() } else { format!("{:?}", latest.corporate_events_today) }
     );
     println!(
-        "  当日风控干预: {}",
+        "当日风控干预: {}",
         if latest.risk_events_today.is_empty() { "无".to_string() } else { format!("{:?}", latest.risk_events_today) }
     );
 

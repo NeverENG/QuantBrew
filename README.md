@@ -177,6 +177,31 @@ buffer=2 这一档）：
 比例，再对全部记录求算术平均——即"这个因子平均占了多大的选股决定权重"，不是
 简单对原始贡献值取平均（那样正负号会抵消）。
 
+### 9. 一键接入新标的（SPEC-M10-M11-增量.md M10）
+
+```bash
+cargo run -p qb-cli -- add-symbol 600941           # 一次可多只：600941 300750
+cargo run -p qb-cli -- add-symbol 600941 --confirm-events   # 放行检出的公司行为事件
+```
+
+代码规范化：6 位数字自动推断市场前缀（6 开头→sh，0/3 开头→sz），也接受显式 `sh`/`sz`
+前缀。底层调用既有 Python 数据管道 `scripts/process_m3_target.py`（子进程，只读——不在
+Rust 里复刻抓取/事件提取算法），四项验证结果（数据质检/实时锚点/事件 sanity/独立重构
+验证）原样透传到终端。**新事件闸门默认拦停**（同 `scripts/daily_update.py` 语义）：抓到
+的历史里如果有公司行为事件，第一次运行会打印检出的事件表并回滚这次写入，需要人工核对
+后加 `--confirm-events` 放行——初次接入时确认一次抽取到的分红/送转是否合理，比事后
+错账更便宜。成功后会打印一份最小可跑的持仓管理配置片段（单票 + 均值回归择时 + 风控，
+基准 = 该票买入持有），复制保存即可直接 `quantbrew run`。必须在仓库根目录下运行。
+
+### 10. CLI 着色（SPEC-M11-增量.md §1）
+
+`run` 报告表、`paper step`/`status` 快照在真终端（TTY）下会给盈亏/结论行上色，**A 股习惯
+涨红跌绿**（不是国际通行的"涨绿跌红"，这里特意按 A 股市场惯例）。两种情况自动降级为
+纯文本，逐字节不受影响：① 输出被重定向/管道（`> file`、`| less` 等，脚本消费的场景）；
+② 设置了 `NO_COLOR` 环境变量（不看具体值，只看是否存在，同 https://no-color.org 约定）。
+`walkforward`/`add-symbol` 这类多秒操作会在真终端下往 stderr 打印简洁进度行（"窗 i/N"/
+"[i/N] 处理 xxx"），同样只在 TTY 下出现，不影响脚本重定向的输出。
+
 ## 配置从哪抄
 
 - `configs/TEMPLATE-注释版.toml`——全字段带中文注释的教学模板，直接复制改造。
@@ -197,16 +222,18 @@ buffer=2 这一档）：
 | `quantbrew library <dir>` | 读策略库历史运行，按策略分组对比 |
 | `quantbrew walkforward <config> [--out]` | 样本外验证，报告过拟合缺口与参数稳定性 |
 | `quantbrew paper init/step/status <config>` | A股模拟盘：建立/每日重跑对账/查看台账摘要 |
+| `quantbrew add-symbol <代码>... [--confirm-events]` | 一键接入新标的（抓取+四项验证+写数据文件） |
 | `quantbrew schema` | 输出配置 JSON Schema |
 
 ## 数据从哪来
 
-`data/ashare/` 下已有 10 个标的的历史日线 + 公司行为事件（2015 至今）。CSV 表头
+`data/ashare/` 下已有若干标的的历史日线 + 公司行为事件（2015 至今）。CSV 表头
 `date,open,high,low,close,volume,amount,adj_close`（`adj_close` 是后复权收盘价，
 直存不是乘法因子）；公司行为事件是同目录下的 `{symbol}_events.csv`
-（`ex_date,cash_per_share,share_ratio`）。要接新标的，按同样的两个文件命名约定放进
-`data/` 即可，`scripts/` 目录有抓取/校验这批数据用的 Python 脚本（数据侧工具，
-跟 Rust 内核本身是两回事）。
+（`ex_date,cash_per_share,share_ratio`）。要接新标的，最简单的方式是
+`quantbrew add-symbol <代码>`（见上）；`scripts/` 目录本身也有抓取/校验这批数据用的
+Python 脚本（数据侧工具，跟 Rust 内核本身是两回事，`add-symbol` 只是在上面包了一层
+CLI 集成）。
 
 ## 文档地图
 

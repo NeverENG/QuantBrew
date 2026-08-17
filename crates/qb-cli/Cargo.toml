@@ -21,6 +21,7 @@ toml.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 clap.workspace = true
+anstyle.workspace = true
 
 [dev-dependencies]
 qb-testkit.workspace = true

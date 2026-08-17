@@ -505,8 +505,71 @@ pub fn factor_attribution_summary(attribution: &[RebalanceAttribution]) -> Vec<(
         .collect()
 }
 
-/// 终端对齐表格：策略 vs 基准两列。
+/// 终端对齐表格：策略 vs 基准两列。逐字节确定性输出（SPEC 红线：不配色时的既有
+/// 契约，任何调用方——尤其非 TTY/`NO_COLOR` 场景——都必须拿到跟这个函数完全一样的
+/// 字节）。
 pub fn render_table(report: &Report) -> String {
+    render_table_impl(report, false)
+}
+
+/// SPEC-M11-增量.md §1/§3：着色版本——盈亏正红负绿（A 股习惯，README 已注明）、
+/// 表头加粗、超额结论行醒目化。是否调用这个函数 vs. 上面的 `render_table` 完全由
+/// 调用方决定（TTY 探测 + `NO_COLOR` 判断是 qb-cli 的职责，见 `qb-cli/src/color.rs`）——
+/// 本 crate 不做任何环境探测，只提供"给定要不要上色，产出对应字符串"这一个纯函数，
+/// 保持"qb-report 不碰 IO/环境"这条既有边界（SPEC 原文，见模块文档）。
+pub fn render_table_colored(report: &Report) -> String {
+    render_table_impl(report, true)
+}
+
+/// 上色策略：非负（含 0）按 A 股"涨=红"处理，负数按"跌=绿"处理——跟金额/百分比的
+/// 正负号本身绑定，不依赖任何格式化后的字符串再解析一遍（`value` 直接来自
+/// `Metrics` 的原始 `f64`/`Option<f64>` 字段；`text` 只是已经排好版的展示字符串，
+/// 颜色包裹在排版**之后**做，不影响 `{:>col_w$}` 的宽度计算——ANSI 转义序列本身
+/// 不是"可见字符"，但如果在 pad 之前就包上转义码，`.chars().count()`/宽度计算会把
+/// 转义字节也算进去，导致对齐错位；这里"先排版、后上色"的顺序是刻意的）。
+fn paint_sign(value: f64, text: &str) -> String {
+    let style = if value >= 0.0 { red() } else { green() };
+    colorize(style, text)
+}
+
+fn red() -> anstyle::Style {
+    anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::Red.into()))
+}
+
+fn green() -> anstyle::Style {
+    anstyle::Style::new().fg_color(Some(anstyle::AnsiColor::Green.into()))
+}
+
+fn bold() -> anstyle::Style {
+    anstyle::Style::new().effects(anstyle::Effects::BOLD)
+}
+
+fn bold_sign(value: f64) -> anstyle::Style {
+    let base = if value >= 0.0 { red() } else { green() };
+    base.effects(anstyle::Effects::BOLD)
+}
+
+fn colorize(style: anstyle::Style, text: &str) -> String {
+    format!("{style}{text}{style:#}")
+}
+
+/// 每一行"要不要上色、按哪个原始值的符号上色"的单一事实源——只有这里列出的行才会
+/// 在 `render_table_colored` 里被着色，别处（计数类、无正负意义的行）保持原样。
+/// `None` = 这一侧不上色（比如 Alpha 行的基准列恒为字面量 "N/A"，不是数字，着色
+/// 没有意义）。
+fn color_spec_for(label: &str, report: &Report) -> (Option<f64>, Option<f64>) {
+    match label {
+        "总收益率" => (Some(report.strategy_metrics.total_return), Some(report.benchmark_metrics.total_return)),
+        "年化收益率" => (
+            Some(report.strategy_metrics.annualized_return),
+            Some(report.benchmark_metrics.annualized_return),
+        ),
+        "Alpha(年化)" => (report.strategy_metrics.alpha, None),
+        _ => (None, None),
+    }
+}
+
+fn render_table_impl(report: &Report, color: bool) -> String {
     let mut out = String::new();
     let rows: Vec<(&str, String, String)> = vec![
         (
@@ -629,14 +692,26 @@ pub fn render_table(report: &Report) -> String {
         .max(10)
         + 2;
 
-    out.push_str(&format!(
-        "{:<label_w$}{:>col_w$}{:>col_w$}\n",
-        "指标", report.strategy_name, report.benchmark_name
-    ));
+    let header_line = format!("{:<label_w$}{:>col_w$}{:>col_w$}\n", "指标", report.strategy_name, report.benchmark_name);
+    out.push_str(&if color { colorize(bold(), &header_line) } else { header_line });
     out.push_str(&"-".repeat(label_w + col_w + col_w));
     out.push('\n');
     for (label, s, b) in rows {
-        out.push_str(&format!("{label:<label_w$}{s:>col_w$}{b:>col_w$}\n"));
+        // 先排版（padding 基于纯文本长度），再决定要不要给已经排好版的整格上色——
+        // 顺序反过来会让 ANSI 转义字节被 `{:>col_w$}` 当成"可见字符"参与宽度计算，
+        // 破坏对齐（见 `paint_sign` 文档注释）。
+        let s_cell = format!("{s:>col_w$}");
+        let b_cell = format!("{b:>col_w$}");
+        let (s_cell, b_cell) = if color {
+            let (sc, bc) = color_spec_for(label, report);
+            (
+                sc.map(|v| paint_sign(v, &s_cell)).unwrap_or(s_cell),
+                bc.map(|v| paint_sign(v, &b_cell)).unwrap_or(b_cell),
+            )
+        } else {
+            (s_cell, b_cell)
+        };
+        out.push_str(&format!("{label:<label_w$}{s_cell}{b_cell}\n"));
     }
 
     // SPEC-M5.5-打磨.md §3："终端报告尾部追加一行结论提示：策略相对基准的年化超额"。
@@ -649,12 +724,15 @@ pub fn render_table(report: &Report) -> String {
     // 处理"找不到匹配记录"等一系列新分支——超出"不引入复杂状态"这条限速带，所以只做
     // 前半句，如 SPEC 原文允许的那样。
     let excess_return = report.strategy_metrics.annualized_return - report.benchmark_metrics.annualized_return;
-    out.push_str(&format!(
+    let conclusion_line = format!(
         "\n结论：{} 相对 {} 的年化超额收益为 {}\n",
         report.strategy_name,
         report.benchmark_name,
         fmt_pct_signed(excess_return)
-    ));
+    );
+    // SPEC-M11-增量.md §3："超额结论行醒目化"：加粗 + 按符号上色（这一行本来就是
+    // `render_table` 尾部唯一的"一句话结论"，粗体让它在滚动输出里更容易被一眼找到）。
+    out.push_str(&if color { colorize(bold_sign(excess_return), &conclusion_line) } else { conclusion_line });
 
     // SPEC-M9-增量.md §2："终端不打印全量，只在报告尾部加一行摘要"。只有真的产出过
     // 归因记录（`FactorCombo`）时才加这一行——`rebalance_attribution` 为空时（绝大多数
@@ -1232,5 +1310,77 @@ mod tests {
         assert!(table.contains("Beta"));
         assert!(table.contains("结论"), "应该有结论提示行: {table}");
         assert!(table.contains("年化超额收益"), "结论行应该提到年化超额收益: {table}");
+    }
+
+    // SPEC-M11-增量.md §1/§5：着色是纯函数式的加法特性——`render_table`（不着色）必须
+    // 跟着色重构之前逐字节相同（下面这条测试就是"重构没有动既有输出"的证据），
+    // `render_table_colored` 只在专门调用时才会产出 ANSI 转义序列。
+
+    #[test]
+    fn render_table_colored_contains_ansi_escape_but_render_table_does_not() {
+        let strategy = result_with_returns("strategy(x)", &[0.02, 0.01, -0.01, 0.03], 100.0);
+        let benchmark = result_with_returns("benchmark(y)", &[0.01, 0.005, -0.005, 0.01], 100.0);
+        let report = build_report(&strategy, &benchmark);
+
+        let plain = render_table(&report);
+        assert!(!plain.contains('\x1b'), "render_table 不应该产出任何 ANSI 转义序列: {plain:?}");
+
+        let colored = render_table_colored(&report);
+        assert!(colored.contains('\x1b'), "render_table_colored 应该产出 ANSI 转义序列");
+    }
+
+    #[test]
+    fn render_table_colored_matches_render_table_after_stripping_ansi_codes() {
+        // 上色只是"包一层转义序列"，不应该改变任何可见字符/排版宽度——把 ANSI 转义码
+        // 剥掉之后，着色版本必须跟不着色版本逐字节相同。这是"先排版、后上色"这条
+        // 实现纪律（见 paint_sign 文档注释）的黑盒验证：如果谁不小心在 pad 之前上色，
+        // 这条测试会因为宽度错位而失败。
+        fn strip_ansi(s: &str) -> String {
+            let mut out = String::with_capacity(s.len());
+            let mut chars = s.chars();
+            while let Some(c) = chars.next() {
+                if c == '\x1b' {
+                    // 跳过 CSI 序列直到遇到结尾字母（这里只会是 anstyle 产出的
+                    // `\x1b[...m`，用最简单的"跳到 'm'"就够了，不需要一个完整的
+                    // ANSI 解析器）。
+                    for c2 in chars.by_ref() {
+                        if c2 == 'm' {
+                            break;
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        }
+
+        let strategy = result_with_returns("strategy(x)", &[0.02, 0.01, -0.01, 0.03], 100.0);
+        let benchmark = result_with_returns("benchmark(y)", &[0.01, 0.005, -0.005, 0.01], 100.0);
+        let report = build_report(&strategy, &benchmark);
+
+        let plain = render_table(&report);
+        let colored = render_table_colored(&report);
+        assert_eq!(strip_ansi(&colored), plain);
+    }
+
+    #[test]
+    fn negative_total_return_is_colored_differently_from_positive() {
+        // 不直接断言"红"还是"绿"具体是哪个 ANSI 码（那是把测试绑死在 anstyle 的内部
+        // 渲染细节上），只断言：正收益策略和负收益策略在"总收益率"这一格上产出的
+        // 转义序列不同——这才是"正负着色"这条需求真正要锁住的行为。
+        let winning = result_with_returns("winner", &[0.05, 0.05], 100.0);
+        let losing = result_with_returns("loser", &[-0.05, -0.05], 100.0);
+        let benchmark = result_with_returns("bench", &[0.0, 0.0], 100.0);
+
+        let report_win = build_report(&winning, &benchmark);
+        let report_lose = build_report(&losing, &benchmark);
+
+        let table_win = render_table_colored(&report_win);
+        let table_lose = render_table_colored(&report_lose);
+
+        let line_win = table_win.lines().find(|l| l.contains("总收益率")).unwrap();
+        let line_lose = table_lose.lines().find(|l| l.contains("总收益率")).unwrap();
+        assert_ne!(line_win, line_lose, "正收益和负收益的总收益率行应该用不同的着色");
     }
 }

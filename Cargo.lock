@@ -215,6 +215,7 @@ dependencies = [
 name = "qb-cli"
 version = "0.1.0"
 dependencies = [
+ "anstyle",
  "anyhow",
  "chrono",
  "clap",
@@ -267,6 +268,7 @@ dependencies = [
 name = "qb-report"
 version = "0.1.0"
 dependencies = [
+ "anstyle",
  "chrono",
  "qb-core",
  "serde",
