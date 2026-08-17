@@ -85,7 +85,8 @@ crates/
   进网格。实现在 `crates/qb-cli/src/walkforward.rs` 的 `slice_for_candidate`，
   测试 `grid_mixing_one_shot_and_periodic_strategies_both_trade_in_same_window`
   （`crates/qb-cli/tests/walkforward.rs`）验证一次性策略和周期性策略同网格内都能
-  真实交易。没有已知的待决问题了。
+  真实交易（断言落在训练段选参路径；测试段路径调用的是同一个 `slice_for_candidate`，
+  结构相同，未单独断言）。M4 §5 相关的问题目前已全部结清。
 
 ## 更多细节
 

@@ -125,7 +125,12 @@ walk-forward 试图诚实复现却复现不出来的那部分——这正是"过
    `grid_mixing_one_shot_and_periodic_strategies_both_trade_in_same_window`
    （`crates/qb-cli/tests/walkforward.rs`）——网格里同时放 `cs_momentum` 和
    `buy_and_hold`，断言两者在同一训练窗内都产生了真实（非零、符号正确）交易，
-   而不是 `buy_and_hold` 被预热吞掉信号后精确的 0.0。`cargo test --workspace`
+   而不是 `buy_and_hold` 被预热吞掉信号后精确的 0.0。断言落在训练段选参路径
+   （`train_metric_matrix`）——这份 demo 里 `buy_and_hold(0.5)` 的仓位严格被
+   `cs_momentum(0.9)`/`cs_momentum(0.1)` 两端压制，从未真正赢得一个窗口，所以
+   "一次性策略赢得测试段、走到测试段回测"这条路径没有被单独断言覆盖；不过测试段
+   调用的是同一个 `slice_for_candidate` 函数、同一段代码路径，结构上跟训练段完全
+   一致，不是另一套逻辑。`cargo test --workspace`
    全绿（新增这 1 个测试后共 142 项断言），clippy 零警告。真实 10 标的 demo 的
    网格本身全部是 `cs_momentum`（`required_history>0`），套用统一裁决后数字跟
    裁决前逐字节相同——这条裁决对当前 demo 是无操作的、纯粹是为将来往网格里加
