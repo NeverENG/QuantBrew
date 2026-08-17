@@ -1,0 +1,35 @@
+[
+  {
+    "type": "feishu",
+    "url": "https://open.feishu.cn/open-apis/bot/v2/hook/替换成你的飞书自定义机器人-Hook-ID",
+    "secret": "可选，飞书机器人安全设置里的签名校验密钥；不需要签名就删掉这一行"
+  },
+  {
+    "type": "dingtalk",
+    "url": "https://oapi.dingtalk.com/robot/send?access_token=替换成你的钉钉机器人Token",
+    "secret": "可选，钉钉机器人安全设置里的“加签”密钥（SEC开头）；不需要加签就删掉这一行"
+  },
+  {
+    "type": "bark",
+    "url": "https://api.day.app/替换成你的Bark-Key",
+    "params": { "group": "quantbrew", "level": "timeSensitive" }
+  },
+  {
+    "type": "generic",
+    "url": "https://example.com/你的自建webhook地址",
+    "extra": { "source": "quantbrew-paper" }
+  }
+]
+
+/*
+用法：
+1. 复制这个文件为 scripts/notify_config.json（去掉 .template 后缀），删掉上面这段
+   注释（标准 JSON 不支持注释，notify_config.json 本身必须是纯 JSON）。
+2. 只保留你实际要用的渠道（数组里留几个都行，全删光等于没配置通知——静默跳过）。
+3. 也可以不建文件，改用环境变量 NOTIFY_TYPE / NOTIFY_URL / NOTIFY_SECRET
+   （只能配单一渠道，适合最简单的部署场景）。
+4. 用 --dry-run 先跑一遍确认载荷格式：
+   python3 scripts/paper_notify.py snapshot --config scripts/notify_config.json --dry-run
+5. 完整说明见 scripts/paper_notify.py 顶部的 docstring，或
+   docs/P2-数据源笔记.md 的"模拟盘 webhook 通知（M12）"一节。
+*/
