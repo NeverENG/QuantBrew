@@ -25,7 +25,7 @@ use qb_core::Symbol;
 use qb_data::CheckMode;
 use qb_report::RunResult;
 
-use crate::backtest::run_backtest;
+use crate::backtest::{run_backtest, Role};
 use crate::config::{Config, PaperConfig};
 use crate::validate;
 
@@ -173,9 +173,9 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
     let dates: Vec<NaiveDate> = sliced.dates().to_vec();
 
     let strat_cfg = cfg.strategy.as_ref().expect("validate_paper_config 已确认 [strategy] 存在");
-    let strategy_result = run_backtest(&cfg, &sliced, strat_cfg, "strategy", None, false)
+    let strategy_result = run_backtest(&cfg, &sliced, strat_cfg, "strategy", None, Role::Strategy)
         .with_context(|| "重跑策略回测失败".to_string())?;
-    let benchmark_result = run_backtest(&cfg, &sliced, &cfg.benchmark, "benchmark", None, true)
+    let benchmark_result = run_backtest(&cfg, &sliced, &cfg.benchmark, "benchmark", None, Role::Benchmark)
         .with_context(|| "重跑基准回测失败".to_string())?;
 
     if rebase {
@@ -227,9 +227,9 @@ fn rebase_ledger(
         if sliced.dates().is_empty() {
             anyhow::bail!("--rebase 重跑到 {date} 时发现没有任何交易日数据（inception_date 是否被改动过？）");
         }
-        let strategy_result = run_backtest(cfg, &sliced, strat_cfg, "strategy", None, false)
+        let strategy_result = run_backtest(cfg, &sliced, strat_cfg, "strategy", None, Role::Strategy)
             .with_context(|| format!("--rebase 重跑策略回测失败（date={date}）"))?;
-        let benchmark_result = run_backtest(cfg, &sliced, &cfg.benchmark, "benchmark", None, true)
+        let benchmark_result = run_backtest(cfg, &sliced, &cfg.benchmark, "benchmark", None, Role::Benchmark)
             .with_context(|| format!("--rebase 重跑基准回测失败（date={date}）"))?;
         let entry = build_frontier_entry(&sliced, symbols, *date, &strategy_result, &benchmark_result)?;
         new_entries.push(entry);

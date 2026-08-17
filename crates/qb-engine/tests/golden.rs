@@ -701,6 +701,9 @@ fn golden_halt_gap_rejects_orders_and_falls_back_equity_snapshot() {
         "拒单原因应提及停牌/无行情: {}",
         rej.reason
     );
+    // M7.5 架构巡检：光有字符串还不够——结构化原因（`reason_kind`）才是统计
+    // （`halt_rejections`）真正依赖的东西，这里钉住它确实是 `Halt`。
+    assert_eq!(rej.reason_kind, qb_core::RejectReason::Halt);
 
     // --- 公司行为：停牌期间照常入账 ---
     assert_eq!(out.corporate_events.len(), 1, "应恰好一笔公司行为处理记录: {:?}", out.corporate_events);

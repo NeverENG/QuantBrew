@@ -4,7 +4,7 @@
 //! `EngineOutput` 等价数据（这里用 `RunResult`），不重新触碰 qb-data/qb-engine。
 
 use chrono::{Datelike, NaiveDate};
-use qb_core::{CorporateEventRecord, Fill, Order, Portfolio, Rejection, RiskEvent, Symbol};
+use qb_core::{CorporateEventRecord, Fill, Order, Portfolio, RejectReason, Rejection, RiskEvent, Symbol};
 use serde::{Deserialize, Serialize};
 
 /// 单次回测（策略或基准）跑完之后，qb-cli 组装出来喂给本 crate 的数据。
@@ -64,8 +64,11 @@ pub struct Metrics {
     /// 年化换手率（SPEC-M3-增量.md §3.4 公式）：Σ|成交额|/2/日均权益×252/天数。
     /// 天数=0 或日均权益<=0 时为 `None`（除零防护），不产生 Inf/NaN。
     pub turnover: Option<f64>,
-    /// 停牌拒单计数（SPEC-M3-增量.md §3.4）：`Rejection.reason` 含"停牌"字样的条数
-    /// （引擎里"当日无 bar，无法撮合"这条路径的措辞固定含"停牌"二字，见 qb-engine）。
+    /// 停牌拒单计数（SPEC-M3-增量.md §3.4）：`Rejection.reason_kind == RejectReason::Halt`
+    /// 的条数。M7.5 架构巡检修订：旧版靠 `Rejection.reason` 是否含"停牌"二字这个
+    /// 字符串匹配来判定（CLAUDE.md 禁令 1 的真实反例——改一下措辞就会悄悄破坏这项
+    /// 统计），现在统计一律走 `qb_core::RejectReason` 结构化枚举，跟展示用的
+    /// `reason` 字符串完全解耦。
     pub halt_rejections: usize,
     /// Sortino 比率（SPEC-M5.5-打磨.md §3，rf=0）：跟 Sharpe 同一个分子（日收益率
     /// 均值），分母换成"下行波动"——只用日收益率 < 0 的那些点，样本标准差(ddof=1)，
@@ -161,7 +164,7 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
 
     let turnover = compute_turnover(result, curve);
 
-    let halt_rejections = result.rejections.iter().filter(|r| r.reason.contains("停牌")).count();
+    let halt_rejections = result.rejections.iter().filter(|r| r.reason_kind == RejectReason::Halt).count();
 
     let sortino = compute_sortino(&daily_returns, mean);
     let monthly_returns = compute_monthly_returns(curve, initial);
@@ -805,7 +808,13 @@ mod tests {
     }
 
     #[test]
-    fn halt_rejections_only_counts_reason_containing_halt_keyword() {
+    fn halt_rejections_counts_by_reason_kind_not_by_reason_string() {
+        // M7.5 架构巡检：`halt_rejections` 改成看 `reason_kind == RejectReason::Halt`，
+        // 不再靠 `reason` 字符串里有没有"停牌"二字。这里刻意构造两条"文本和分类对不上"
+        // 的记录来证明这一点：一条文本提到"停牌"但分类是 PriceLimit（不该被计入）；
+        // 一条文本完全没提"停牌"但分类确实是 Halt（应该被计入）。如果统计逻辑还在
+        // 靠字符串匹配，这个测试就会失败——这是区分"真的换了实现"和"只是加了个没人用
+        // 的字段"的关键测试。
         let result = RunResult {
             name: "t".to_string(),
             equity_curve: vec![(d(1), 100.0)],
@@ -818,7 +827,9 @@ mod tests {
                         shares: 100.0,
                         signal_date: d(1),
                     },
-                    reason: "AAA 当日无行情（停牌/无数据），无法撮合".to_string(),
+                    // 文本里没有"停牌"字样，但结构化分类确实是 Halt——应该被计入。
+                    reason: "AAA 当日无行情（无数据），无法撮合".to_string(),
+                    reason_kind: RejectReason::Halt,
                     date: d(1),
                 },
                 Rejection {
@@ -828,7 +839,21 @@ mod tests {
                         shares: 100.0,
                         signal_date: d(1),
                     },
-                    reason: "涨停拒单：开盘价 11.10 较昨收 10.00 涨幅 11.00% >= 9.90%".to_string(),
+                    // 文本里提到"停牌"，但结构化分类是 PriceLimit——不应该被计入
+                    // （旧版靠字符串匹配的实现会在这里数错）。
+                    reason: "涨停拒单（当日非停牌，纯粹是文本里塞了这两个字用来测试）".to_string(),
+                    reason_kind: RejectReason::PriceLimit,
+                    date: d(1),
+                },
+                Rejection {
+                    order: qb_core::Order {
+                        symbol: Symbol::from("CCC"),
+                        side: qb_core::Side::Sell,
+                        shares: 100.0,
+                        signal_date: d(1),
+                    },
+                    reason: "T+1 可卖检查未通过".to_string(),
+                    reason_kind: RejectReason::InsufficientSellable,
                     date: d(1),
                 },
             ],
@@ -839,7 +864,7 @@ mod tests {
             ..Default::default()
         };
         let m = compute_metrics(&result);
-        assert_eq!(m.halt_rejections, 1, "只有含“停牌”字样的那一条才算停牌拒单");
+        assert_eq!(m.halt_rejections, 1, "只有 reason_kind == Halt 的那一条才算停牌拒单");
     }
 
     fn minimal_result(name: &str, risk_events: Vec<qb_core::RiskEvent>) -> RunResult {

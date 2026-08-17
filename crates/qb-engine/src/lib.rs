@@ -253,6 +253,7 @@ impl<'a> Engine<'a> {
         let Some(today_bar) = today_bars.get(&order.symbol) else {
             rejections.push(Rejection {
                 reason: format!("{} 当日无行情（停牌/无数据），无法撮合", order.symbol),
+                reason_kind: qb_core::RejectReason::Halt,
                 order,
                 date,
             });
@@ -266,8 +267,8 @@ impl<'a> Engine<'a> {
 
         let validated = self.rules.validate(&order, position.as_ref(), prev_close, today_bar);
         let candidate = match validated {
-            Validated::Reject(reason) => {
-                rejections.push(Rejection { order, reason, date });
+            Validated::Reject(reason_kind, reason) => {
+                rejections.push(Rejection { order, reason, reason_kind, date });
                 return;
             }
             Validated::Pass(o) => o,
@@ -292,6 +293,7 @@ impl<'a> Engine<'a> {
                             rejections.push(Rejection {
                                 order: candidate,
                                 reason: "现金不足：按可用现金缩量后不足一手，拒单".to_string(),
+                                reason_kind: qb_core::RejectReason::InsufficientCash,
                                 date,
                             });
                             return;
@@ -368,7 +370,7 @@ impl<'a> Engine<'a> {
             let v = self.rules.validate(&probe, position, prev_close, today_bar);
             let rounded_shares = match v {
                 Validated::Pass(o) | Validated::Adjusted(o, _) => o.shares,
-                Validated::Reject(_) => 0.0,
+                Validated::Reject(_, _) => 0.0,
             };
             let fee = self.cost_model.fee(Side::Buy, rounded_shares * price);
             (rounded_shares, fee)

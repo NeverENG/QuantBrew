@@ -58,7 +58,13 @@ pub fn write_to_library(
         .with_context(|| format!("创建策略库目录 {} 失败", reports_dir.display()))?;
 
     let run_at = run_at_string();
-    let params_bytes = serde_json::to_vec(strat_cfg).context("序列化策略参数失败（用于计算指纹）")?;
+    // M7.5 架构巡检：指纹算法 v2——改用规范化序列化（`canonical_params_value`，
+    // 键排序 JSON）的字节表示算指纹，不再直接对 `StrategyConfig` struct 序列化
+    // （那样字节顺序等于字段声明顺序，重排字段就会悄悄改变指纹，CLAUDE.md 禁令 3
+    // 的真实反例）。指纹值本身因此会变——已授权、已披露的行为变化（不是回归）：
+    // 旧库（`index.jsonl`）里已经写过的历史条目，`report_path` 是当时算出来的
+    // 完整路径字符串，原样保留、仍然可读；只有"以后新算的指纹"用新算法。
+    let params_bytes = serde_json::to_vec(&canonical_params_value(strat_cfg)).context("序列化策略参数失败（用于计算指纹）")?;
     let fingerprint = short_fingerprint(&params_bytes);
 
     let report_filename = format!("{}_{}_{}.json", strat_cfg.kind, fingerprint, run_at);
@@ -196,52 +202,96 @@ fn render_library_table(records: &[IndexRecord]) -> String {
     out
 }
 
-/// 供 `walkforward.rs` 复用（同一套"参数摘要"逻辑，网格里每一项也是 `StrategyConfig`）。
-pub(crate) fn summarize_params(p: &StrategyConfig) -> String {
-    let opt = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
-    let opt_u = |v: Option<usize>| v.map(|v| v.to_string()).unwrap_or_default();
-    match p.kind.as_str() {
-        "sma_cross" => format!(
-            "fast={},slow={},weight={}",
-            opt_u(p.fast),
-            opt_u(p.slow),
-            opt(p.weight)
-        ),
-        "buy_and_hold" => format!("weight={}", opt(p.weight)),
-        // SPEC-M3-增量.md §3.1/§3.3 新增策略：对比表要能看出真正的参数差异，不能只
-        // 落回 "kind=xxx"——协调者反馈过一次类似问题（对比表缺标的列），这里同样的
-        // 教训提前应用：新策略接进来时，参数摘要也要跟着接，不能遗漏。
-        "cs_momentum" => format!(
-            "lookback={},top_k={},rebalance_days={},weight={}",
-            opt_u(p.lookback),
-            opt_u(p.top_k),
-            opt_u(p.rebalance_days),
-            opt(p.weight)
-        ),
-        "equal_weight_hold" => format!("weight={}", opt(p.weight)),
-        // SPEC-M5-增量.md §2：factor_combo 的参数差异全在 `factors` 列表里
-        // （不同因子组合、不同 lookback/weight），同样不能落回 "kind=xxx"。
-        "factor_combo" => {
-            let factors_str = p
-                .factors
-                .as_ref()
-                .map(|fs| {
-                    fs.iter()
-                        .map(|f| format!("{}(lb={},w={})", f.name, f.lookback, f.weight))
-                        .collect::<Vec<_>>()
-                        .join("+")
-                })
-                .unwrap_or_default();
-            format!(
-                "factors=[{}],top_k={},rebalance_days={},weight={}",
-                factors_str,
-                opt_u(p.top_k),
-                opt_u(p.rebalance_days),
-                opt(p.weight)
-            )
-        }
-        other => format!("kind={other}"),
+/// 规范化序列化：把 `StrategyConfig` 转成 `serde_json::Value`（本 workspace 没有开
+/// serde_json 的 `preserve_order` feature——见 `Cargo.toml`，`serde_json = { ...,
+/// features = ["float_roundtrip"] }`——所以 `Value::Object` 底层是 `BTreeMap`，键
+/// 天然按字典序排列）。这是策略指纹（`write_to_library` 里的 `fingerprint`）和
+/// 参数摘要（`summarize_params`，下面）共用的基础设施：两者都不再依赖
+/// `StrategyConfig` struct 字段声明顺序这个偶然实现细节（CLAUDE.md 禁令 3），
+/// 重排 struct 字段不会变指纹、也不会变摘要文本。
+pub(crate) fn canonical_params_value(p: &StrategyConfig) -> serde_json::Value {
+    serde_json::to_value(p).expect("StrategyConfig 没有自定义 Serialize 实现，序列化不应失败")
+}
+
+/// 摘要里各字段的展示顺序（人工登记，不是从 struct 反射出来的）——这是"契约"而不是
+/// "偶然实现细节"（CLAUDE.md 禁令 3 说的是后者，不禁止前者）：新增字段不登记在这里
+/// 也不会丢，只是会排在下面"未登记字段"那段、按字母序追加，不会像旧版 match 分支
+/// 那样忘记接就静默回落成 "kind=xxx"。顺序取自 M7.5 之前每个策略手写分支的既有顺序
+/// （零回归要求：这次重构不改变任何一份现有 walk-forward 报告里 `*_params_summary`
+/// 字段的字节内容）。
+const PARAM_DISPLAY_ORDER: &[&str] = &["factors", "fast", "slow", "lookback", "top_k", "rebalance_days", "weight"];
+
+/// 数组元素若是"含 `name` 字段的对象"（目前只有 `factors: Vec<FactorEntryConfig>`
+/// 这一种情况），按 "name(其余字段缩写=值,...)" 渲染——`lookback`/`weight` 分别缩写
+/// 成 `lb`/`w`，这是 `FactorEntryConfig`（SPEC-M5-增量.md §2）固定的展示缩写，不是
+/// 新的"逐策略 `kind` 分支"：任何未来加进 `factors` 元素的新字段会用全名展示，不会
+/// 像旧版那样因为没人记得改 match 分支而悄悄从摘要里消失。
+fn abbreviate_key(k: &str) -> &str {
+    match k {
+        "lookback" => "lb",
+        "weight" => "w",
+        other => other,
     }
+}
+
+fn format_scalar(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        // 走 `as_f64()` + Rust 的 `f64::to_string()`（不是 `serde_json::Number` 自己的
+        // Display）：前者对整数值的浮点数省略尾随 `.0`（`1.0` -> `"1"`），后者不一定，
+        // 跟旧版手写 `v.to_string()`（Rust f64 Display）的展示口径保持一致。
+        serde_json::Value::Number(n) => n.as_f64().map(|f| f.to_string()).unwrap_or_else(|| n.to_string()),
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => format!("[{}]", items.iter().map(format_scalar).collect::<Vec<_>>().join("+")),
+        serde_json::Value::Object(obj) => {
+            if let Some(serde_json::Value::String(name)) = obj.get("name") {
+                let rest: Vec<String> = obj
+                    .iter()
+                    .filter(|(k, v)| k.as_str() != "name" && !v.is_null())
+                    .map(|(k, v)| format!("{}={}", abbreviate_key(k), format_scalar(v)))
+                    .collect();
+                format!("{name}({})", rest.join(","))
+            } else {
+                let rest: Vec<String> = obj
+                    .iter()
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|(k, v)| format!("{k}={}", format_scalar(v)))
+                    .collect();
+                format!("{{{}}}", rest.join(","))
+            }
+        }
+    }
+}
+
+/// 供 `walkforward.rs` 复用（同一套"参数摘要"逻辑，网格里每一项也是 `StrategyConfig`）。
+///
+/// M7.5 架构巡检：删除了原来"逐策略 `match p.kind.as_str() { ... }`"的手写分支
+/// （CLAUDE.md 禁令 4 的真实反例——SPEC-M5 加 `factor_combo` 时就得手动接一个新分支，
+/// 忘记接的话会静默回落成没有信息量的 `"kind=xxx"`）。现在从 `canonical_params_value`
+/// 的规范化序列化里按 `PARAM_DISPLAY_ORDER` 声明的顺序拼 `key=value`，新增字段不需要
+/// 改这个函数，只是排序位置需要显式登记（否则按字母序追加在末尾，不会丢失）。
+pub(crate) fn summarize_params(p: &StrategyConfig) -> String {
+    let value = canonical_params_value(p);
+    let obj = value.as_object().expect("StrategyConfig 序列化后一定是 JSON object");
+
+    let mut parts = Vec::new();
+    for key in PARAM_DISPLAY_ORDER {
+        if let Some(v) = obj.get(*key)
+            && !v.is_null()
+        {
+            parts.push(format!("{key}={}", format_scalar(v)));
+        }
+    }
+    // 未在 PARAM_DISPLAY_ORDER 里登记过展示顺序的字段（现在没有，给未来留口子）：
+    // 按字母序追加在后面，保证"不丢失"优先于"顺序好看"。
+    for (k, v) in obj.iter() {
+        if k == "kind" || PARAM_DISPLAY_ORDER.contains(&k.as_str()) || v.is_null() {
+            continue;
+        }
+        parts.push(format!("{k}={}", format_scalar(v)));
+    }
+    parts.join(",")
 }
 
 /// 当前时间，格式化为文件名/JSON 字段两用的紧凑字符串（毫秒精度，UTC，无冒号）。

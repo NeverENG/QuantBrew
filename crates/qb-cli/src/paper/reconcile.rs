@@ -274,6 +274,7 @@ mod tests {
             rejections: vec![qb_core::Rejection {
                 order: Order { symbol: Symbol::from("A"), side: Side::Buy, shares: 100.0, signal_date: d(2024, 1, 1) },
                 reason: "停牌".to_string(),
+                reason_kind: qb_core::RejectReason::Halt,
                 date: d(2024, 1, 2),
             }],
             ..Default::default()

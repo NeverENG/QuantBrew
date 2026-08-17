@@ -92,11 +92,50 @@ pub struct Fill {
     pub date: NaiveDate,
 }
 
+/// 拒单的结构化原因（M7.5 架构巡检，CLAUDE.md 禁令 1：语义不能靠字符串匹配承载——
+/// 旧版 `qb_report::compute_metrics` 靠 `reason.contains("停牌")` 判定"是不是停牌拒单"，
+/// 改一个字的措辞就会悄悄破坏这项统计而不报错。这里穷举拒单在引擎里真正走过的每一条
+/// 独立分支（`qb-engine::rules::AShareRules::validate` 的 5 条 + `qb-engine` 撮合循环
+/// 自己直接构造的 2 条），刻意不留一个"Other"兜底变体——留了兜底，未来新增拒单分支的人
+/// 就有了"不用改这里也能编译过"的借口，穷举匹配（`match` 不带 `_`）本身就是防止遗漏的
+/// 编译期检查。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectReason {
+    /// 当日无 bar（停牌/未上市/已退市），无法撮合。
+    Halt,
+    /// 涨停/跌停：开盘价相对昨收的涨跌幅超过规则阈值。
+    PriceLimit,
+    /// T+1 可卖检查未通过：请求卖出量超过今日可卖（`Position.sellable`）。
+    InsufficientSellable,
+    /// 卖出但当前无持仓。
+    NoPosition,
+    /// 买入或卖出数量非正。
+    NonPositiveShares,
+    /// 取整到手数后为 0（买入不足一手；或卖出非清仓且不足一手）。
+    BelowOneLot,
+    /// 现金不足：按可用现金缩量后仍不足一手，拒单。
+    InsufficientCash,
+}
+
+/// 供 `Rejection.reason_kind` 字段在（从未真正发生的）反序列化路径上占位用——见该
+/// 字段的文档注释。选哪个变体纯属武断，不代表"默认拒单原因"这种概念，只是满足
+/// `#[serde(skip, default = ...)]` 的语法要求。
+fn default_reject_reason() -> RejectReason {
+    RejectReason::Halt
+}
+
 /// 拒单记录。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rejection {
     pub order: Order,
     pub reason: String,
+    /// 结构化拒单原因（M7.5 新增）。`#[serde(skip)]`：`Rejection` 会整体序列化进
+    /// `report.json`（`Report.strategy_rejections`/`benchmark_rejections`），这个
+    /// 字段只给 Rust 内部的统计逻辑（如 `qb_report::compute_metrics` 的
+    /// `halt_rejections`）用，不改变既有 JSON 输出的形状——`reason: String` 仍然是
+    /// 唯一对外可见、给人看的展示文本，两者各司其职，互不依赖。
+    #[serde(skip, default = "default_reject_reason")]
+    pub reason_kind: RejectReason,
     pub date: NaiveDate,
 }
 
@@ -206,11 +245,21 @@ pub trait CostModel {
     fn fee(&self, side: Side, notional: f64) -> f64;
 }
 
+/// **签名分歧披露（M7.5 架构巡检）**：SPEC-M1-调度内核.md 原文写的是
+/// `Reject(String)`（无结构化原因）。M7.5 派发明确要求清除
+/// "`halt_rejections` 靠字符串匹配'停牌'判定"这个胶水点——`AShareRules::validate`
+/// 是这 5 种拒单原因（涨跌停/T+1/无持仓/数量非正/不足一手）真正被区分出来的唯一
+/// 地方，事后在 `qb-engine` 撮合循环里再从 `reason: String` 反推分类，就是把字符串
+/// 匹配从"统计层"搬到"trait 边界"，换了个地方犯同一个错误，不是修复。唯一不靠字符串
+/// 匹配就能拿到结构化原因的办法，是让产生原因的地方（这个 trait 的返回值）直接带上
+/// 它。因此这里把 `Reject` 从 `Reject(String)` 改成 `Reject(RejectReason, String)`——
+/// 这是本次巡检的既定清除对象之一，不是随意偏离契约；建议协调者据此更新
+/// `docs/SPEC-M1-调度内核.md` 里的这一行签名（本次改动边界不含 `docs/`，无法自己改）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Validated {
     Pass(Order),
     Adjusted(Order, String),
-    Reject(String),
+    Reject(RejectReason, String),
 }
 
 /// 手数取整、T+1 可卖检查、涨跌停检查——仅此三项（trait 文档即责任边界）。

@@ -1,4 +1,4 @@
-use qb_core::{Bar, Order, Position, Side, TradingRules, Validated, EPS};
+use qb_core::{Bar, Order, Position, RejectReason, Side, TradingRules, Validated, EPS};
 
 /// A股规则：整手（默认 100 股）、涨跌停（默认 ±9.9%）、T+1 可卖检查。
 ///
@@ -32,37 +32,46 @@ impl TradingRules for AShareRules {
         if prev_close > 0.0 {
             let pct = (today_bar.open - prev_close) / prev_close;
             if order.side == Side::Buy && pct >= self.limit_pct {
-                return Validated::Reject(format!(
-                    "涨停拒单：开盘价 {:.4} 较昨收 {:.4} 涨幅 {:.2}% >= {:.2}%",
-                    today_bar.open,
-                    prev_close,
-                    pct * 100.0,
-                    self.limit_pct * 100.0
-                ));
+                return Validated::Reject(
+                    RejectReason::PriceLimit,
+                    format!(
+                        "涨停拒单：开盘价 {:.4} 较昨收 {:.4} 涨幅 {:.2}% >= {:.2}%",
+                        today_bar.open,
+                        prev_close,
+                        pct * 100.0,
+                        self.limit_pct * 100.0
+                    ),
+                );
             }
             if order.side == Side::Sell && pct <= -self.limit_pct {
-                return Validated::Reject(format!(
-                    "跌停拒单：开盘价 {:.4} 较昨收 {:.4} 跌幅 {:.2}% <= -{:.2}%",
-                    today_bar.open,
-                    prev_close,
-                    pct * 100.0,
-                    self.limit_pct * 100.0
-                ));
+                return Validated::Reject(
+                    RejectReason::PriceLimit,
+                    format!(
+                        "跌停拒单：开盘价 {:.4} 较昨收 {:.4} 跌幅 {:.2}% <= -{:.2}%",
+                        today_bar.open,
+                        prev_close,
+                        pct * 100.0,
+                        self.limit_pct * 100.0
+                    ),
+                );
             }
         }
 
         match order.side {
             Side::Buy => {
                 if order.shares <= EPS {
-                    return Validated::Reject("买入数量非正".to_string());
+                    return Validated::Reject(RejectReason::NonPositiveShares, "买入数量非正".to_string());
                 }
                 let lots = (order.shares / self.lot_size).floor();
                 let rounded = lots * self.lot_size;
                 if rounded <= EPS {
-                    return Validated::Reject(format!(
-                        "买入数量 {:.4} 股不足一手（{} 股/手），拒单",
-                        order.shares, self.lot_size
-                    ));
+                    return Validated::Reject(
+                        RejectReason::BelowOneLot,
+                        format!(
+                            "买入数量 {:.4} 股不足一手（{} 股/手），拒单",
+                            order.shares, self.lot_size
+                        ),
+                    );
                 }
                 if (rounded - order.shares).abs() > EPS {
                     let mut adjusted = order.clone();
@@ -80,16 +89,19 @@ impl TradingRules for AShareRules {
             }
             Side::Sell => {
                 let Some(pos) = position else {
-                    return Validated::Reject("卖出被拒：当前无持仓".to_string());
+                    return Validated::Reject(RejectReason::NoPosition, "卖出被拒：当前无持仓".to_string());
                 };
                 if order.shares <= EPS {
-                    return Validated::Reject("卖出数量非正".to_string());
+                    return Validated::Reject(RejectReason::NonPositiveShares, "卖出数量非正".to_string());
                 }
                 if order.shares > pos.sellable + EPS {
-                    return Validated::Reject(format!(
-                        "T+1 可卖检查未通过：请求卖出 {:.4} 股，今日可卖仅 {:.4} 股",
-                        order.shares, pos.sellable
-                    ));
+                    return Validated::Reject(
+                        RejectReason::InsufficientSellable,
+                        format!(
+                            "T+1 可卖检查未通过：请求卖出 {:.4} 股，今日可卖仅 {:.4} 股",
+                            order.shares, pos.sellable
+                        ),
+                    );
                 }
                 // 清仓（卖出数量等于全部持仓）允许零股；否则向下取整到手数
                 // （SPEC 原文仅明确"清仓时允许零股"，这里反推非清仓卖出仍需取整；
@@ -102,10 +114,10 @@ impl TradingRules for AShareRules {
                     let lots = (order.shares / self.lot_size).floor();
                     let rounded = lots * self.lot_size;
                     if rounded <= EPS {
-                        return Validated::Reject(format!(
-                            "卖出数量 {:.4} 股不足一手且非清仓，拒单",
-                            order.shares
-                        ));
+                        return Validated::Reject(
+                            RejectReason::BelowOneLot,
+                            format!("卖出数量 {:.4} 股不足一手且非清仓，拒单", order.shares),
+                        );
                     }
                     if (rounded - order.shares).abs() > EPS {
                         let mut adjusted = order.clone();
@@ -191,7 +203,10 @@ mod tests {
         let rules = AShareRules::default();
         // 昨收 10.00，今开 11.10：涨幅 11% >= 9.9%
         let v = rules.validate(&buy_order(100.0), None, 10.00, &bar(11.10, 11.00));
-        assert!(matches!(v, Validated::Reject(_)), "应被涨停拒单: {v:?}");
+        match v {
+            Validated::Reject(kind, _) => assert_eq!(kind, RejectReason::PriceLimit),
+            other => panic!("应被涨停拒单: {other:?}"),
+        }
     }
 
     #[test]
@@ -204,7 +219,10 @@ mod tests {
         };
         // 昨收 10.00，今开 8.90：跌幅 11% <= -9.9%
         let v = rules.validate(&sell_order(500.0), Some(&pos), 10.00, &bar(8.90, 9.00));
-        assert!(matches!(v, Validated::Reject(_)), "应被跌停拒单: {v:?}");
+        match v {
+            Validated::Reject(kind, _) => assert_eq!(kind, RejectReason::PriceLimit),
+            other => panic!("应被跌停拒单: {other:?}"),
+        }
     }
 
     #[test]
@@ -221,7 +239,10 @@ mod tests {
     fn buy_below_one_lot_is_rejected() {
         let rules = AShareRules::default();
         let v = rules.validate(&buy_order(50.0), None, 10.00, &bar(10.00, 10.00));
-        assert!(matches!(v, Validated::Reject(_)));
+        match v {
+            Validated::Reject(kind, _) => assert_eq!(kind, RejectReason::BelowOneLot),
+            other => panic!("expected Reject, got {other:?}"),
+        }
     }
 
     #[test]
@@ -235,7 +256,10 @@ mod tests {
         };
         let v = rules.validate(&sell_order(100.0), Some(&pos), 10.00, &bar(10.00, 10.00));
         match v {
-            Validated::Reject(reason) => assert!(reason.contains("T+1")),
+            Validated::Reject(kind, reason) => {
+                assert_eq!(kind, RejectReason::InsufficientSellable);
+                assert!(reason.contains("T+1"));
+            }
             other => panic!("expected Reject, got {other:?}"),
         }
     }
@@ -244,7 +268,10 @@ mod tests {
     fn sell_rejected_when_no_position() {
         let rules = AShareRules::default();
         let v = rules.validate(&sell_order(100.0), None, 10.00, &bar(10.00, 10.00));
-        assert!(matches!(v, Validated::Reject(_)));
+        match v {
+            Validated::Reject(kind, _) => assert_eq!(kind, RejectReason::NoPosition),
+            other => panic!("expected Reject, got {other:?}"),
+        }
     }
 
     #[test]
@@ -257,6 +284,52 @@ mod tests {
         };
         let v = rules.validate(&sell_order(550.0), Some(&pos), 10.00, &bar(10.00, 10.00));
         assert!(matches!(v, Validated::Pass(_)));
+    }
+
+    // --- M7.5 架构巡检：补齐 RejectReason 每个变体各自的构造测试（原来只是隐式覆盖，
+    // 靠字符串断言；现在结构化原因是"统计一律走枚举"的唯一依据，每个分支都要有测试
+    // 钉住它产出的枚举值，防止未来改代码时悄悄错配）。
+
+    #[test]
+    fn buy_zero_shares_is_rejected_as_non_positive() {
+        let rules = AShareRules::default();
+        let v = rules.validate(&buy_order(0.0), None, 10.00, &bar(10.00, 10.00));
+        match v {
+            Validated::Reject(kind, _) => assert_eq!(kind, RejectReason::NonPositiveShares),
+            other => panic!("expected Reject, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sell_zero_shares_is_rejected_as_non_positive() {
+        let rules = AShareRules::default();
+        let pos = Position {
+            shares: 500.0,
+            avg_cost: 10.0,
+            sellable: 500.0,
+        };
+        let v = rules.validate(&sell_order(0.0), Some(&pos), 10.00, &bar(10.00, 10.00));
+        match v {
+            Validated::Reject(kind, _) => assert_eq!(kind, RejectReason::NonPositiveShares),
+            other => panic!("expected Reject, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn partial_sell_below_one_lot_is_rejected() {
+        let rules = AShareRules::default();
+        // 持仓 550 股，卖出 60 股（非清仓、且不足一手）：应走 BelowOneLot，不是
+        // `full_clear_sell_allows_odd_lot` 那条"清仓允许零股"的路径。
+        let pos = Position {
+            shares: 550.0,
+            avg_cost: 10.0,
+            sellable: 550.0,
+        };
+        let v = rules.validate(&sell_order(60.0), Some(&pos), 10.00, &bar(10.00, 10.00));
+        match v {
+            Validated::Reject(kind, _) => assert_eq!(kind, RejectReason::BelowOneLot),
+            other => panic!("expected Reject, got {other:?}"),
+        }
     }
 
     #[test]

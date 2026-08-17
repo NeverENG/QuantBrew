@@ -261,8 +261,8 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library
         .strategy
         .as_ref()
         .expect("validate_config 已确认 [strategy] 存在");
-    let strategy_result = backtest::run_backtest(&cfg, &market_data, strat_cfg, "strategy", None, false)?;
-    let benchmark_result = backtest::run_backtest(&cfg, &market_data, &cfg.benchmark, "benchmark", None, true)?;
+    let strategy_result = backtest::run_backtest(&cfg, &market_data, strat_cfg, "strategy", None, backtest::Role::Strategy)?;
+    let benchmark_result = backtest::run_backtest(&cfg, &market_data, &cfg.benchmark, "benchmark", None, backtest::Role::Benchmark)?;
 
     let report = qb_report::build_report(&strategy_result, &benchmark_result);
     println!("{}", qb_report::render_table(&report));

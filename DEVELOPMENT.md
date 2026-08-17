@@ -411,3 +411,69 @@ trading，还是直接考虑到第二层真实下单）——这是产品方向�
   真实回报 → 对账 的通路；执行层永远是台账的消费者与回报者，不碰引擎。
 - 触发条件：模拟盘正式运行期开始、用户实际按计划人工执行时，import-fills 即值得实现
   （届时人工执行的真实滑点数据还能反哺回测的滑点假设校准——额外红利）。
+
+## 七、胶水清除清单（M7.5 架构巡检，2026-08-18）
+
+用户指令"零胶水代码"纪律生效后的第一次集中清除。契约方指定的四个点全部来自
+历轮裁量决定的自我申报（M3/M5/M7 的回报里都提前点出过），CLAUDE.md 五条禁令见
+该文件本身，这里只记"清除了什么、换成了什么、代价是什么"。
+
+### 7.1 已清除的四个点（前后对照）
+
+| # | 禁令 | 旧（胶水） | 新（改抽象） | 代价/披露 |
+|---|------|-----------|-------------|-----------|
+| 1 | 禁令1：字符串承载语义 | `qb_report::compute_metrics` 用 `Rejection.reason.contains("停牌")` 判定停牌拒单——改一下措辞就悄悄数错 | `qb_core::RejectReason`（7 变体，无 `Other` 兜底）：`Halt/PriceLimit/InsufficientSellable/NoPosition/NonPositiveShares/BelowOneLot/InsufficientCash`。`Rejection` 新增 `reason_kind: RejectReason` 字段，`reason: String` 保留做展示文本，`halt_rejections` 改判 `reason_kind == RejectReason::Halt` | **`reason_kind` 字段 `#[serde(skip)]`——report.json 逐字节不受影响**（已用真实产生停牌拒单的合成场景验证，见下）。唯一的架构代价：`Validated::Reject(String)` 改成了 `Reject(RejectReason, String)`，跟 `docs/SPEC-M1-调度内核.md` 原文的签名产生了分歧——本次改动边界不含 `docs/`，无法自己改契约文档，建议协调者据此更新那一行 |
+| 2 | 禁令2：布尔参数扩散 | `backtest::run_backtest(..., is_benchmark: bool)`，从 M5 一路蔓延到 M7，12 个调用点都要记住"true=基准" | 新增 `backtest::Role { Strategy, Benchmark }` 枚举替换该参数；原来同名但含义完全不同的 `role: &str`（错误信息前缀/展示标签）改名为 `label: &str`，避免和新枚举撞名 | 纯签名重构，`Role::applies_risk()` 的判定逻辑跟旧的 `!is_benchmark \|\| risk_cfg.apply_to_benchmark` 数学等价，已验证 `report.json` 逐字节不变 |
+| 3 | 禁令3：依赖偶然实现细节 | 策略库指纹 `short_fingerprint(serde_json::to_vec(strat_cfg))`——直接对 struct 序列化，字节顺序=字段声明顺序，重排字段就变指纹 | `library::canonical_params_value(p)`：先转 `serde_json::Value`（workspace 未开 `preserve_order`，`Value::Object` 底层 `BTreeMap`，键天然字典序），指纹改算这份规范化 JSON 的字节 | **指纹算法 v2，指纹值必然改变（已授权、已披露）**：同一份 `momentum_10.toml`，旧指纹 `1f83a16421` → 新指纹 `b9c19db103`。已验证：(a) 新指纹在同进程重复运行、以及 rebuild 后都稳定不变；(b) 历史 `index.jsonl` 条目的 `report_path` 是当时落盘的完整路径字符串，原样保留、仍可读，只是"以后新算的指纹"变了 |
+| 4 | 禁令4：绕过抽象=抽象错了 | `library::summarize_params` 逐策略手写 `match p.kind.as_str() { "sma_cross"=>.., "cs_momentum"=>.., ... other=>"kind=xxx" }`——加新策略忘记接分支就静默丢参数 | 复用 #3 的 `canonical_params_value` + 人工登记的 `PARAM_DISPLAY_ORDER`（展示顺序是显式契约，不是从 struct 反射出来的偶然顺序）+ 通用 `format_scalar`（含对象/数组的通用渲染，`factors` 数组按 `name(lb=..,w=..)` 渲染靠的是"对象里有没有 `name` 字段"这个通用规则，不是 `kind=="factor_combo"` 分支） | **零回归**：`PARAM_DISPLAY_ORDER` 是刻意按旧版每个策略手写分支的既有顺序登记的（`["factors","fast","slow","lookback","top_k","rebalance_days","weight"]`），因此 `sma_cross`/`cs_momentum`/`factor_combo`/`equal_weight_hold` 的摘要字符串跟旧版逐字节相同——已用 `factor_combo_walkforward.toml`（唯一带 `factors` 数组的真实 demo）的完整 walk-forward JSON 输出验证 |
+
+### 7.2 全库巡检（禁令逐条扫过一遍，发现即处理或记录）
+
+- **禁令1（字符串语义）**：除上面 #1 外，`RiskEvent.kind: String`（取值
+  `"concentration_clamp"|"vol_target_scale"|"drawdown_breaker"|"drawdown_cooldown"`，
+  `crates/qb-core/src/lib.rs`）目前**没有**任何代码按这个字符串内容分支/统计
+  （`render_table`/`build_report` 只用 `.len()` 计数全部风控事件，不分类型）——
+  跟 `Rejection.reason` 当年的问题不是同一回事：那边是"字符串驱动统计"，这边是
+  "字符串纯展示、无人消费其语义"。**不算胶水，但记一笔预警**：如果未来有人要加
+  "分类型统计风控干预次数"，务必参照 `RejectReason` 的模式补一个枚举，不要在
+  统计代码里加 `.kind == "drawdown_breaker"` 这种匹配。
+- **禁令2（布尔参数）**：扫了全部 `fn` 签名，除已清除的 #2 外只剩两处单一 `bool`
+  参数：`main.rs::check_cmd(.., lenient: bool)` 和 `paper/mod.rs::step_cmd(..,
+  rebase: bool)`。两处都review 过——`lenient` 在函数第一行就转换成
+  `qb_data::CheckMode` 枚举，bool 只活在"解析 CLI flag"那一行，没有向下游扩散；
+  `rebase` 对应字面意义上的 `--rebase` 命令行开关，是真正二元、不会长出"第三种
+  rebase 方式"的操作性开关（不是 `is_benchmark` 那种"角色"的伪装）。两处都不算
+  违反禁令2，不清除。
+- **禁令3（偶然实现细节）**：除已清除的 #3 外，检查了 `qb-cli/src/paper/
+  fingerprint.rs`（模拟盘"数据指纹"，跟策略参数指纹是完全不同的两个指纹）——
+  这个模块本来就手写 FNV-1a、显式按 `BTreeSet`/`BTreeMap` 的既定顺序逐字段写入
+  字节流，不经过任何 struct 的 `#[derive(Serialize)]`，天然不依赖字段声明顺序，
+  不是本次要清除的对象。
+- **禁令4（绕过抽象）**：搜了 `hack`/`workaround`/`绕过`/`FIXME`/`todo!` 等标记，
+  命中的只有测试断言消息和文档注释里"不是绕过引擎"这类正向表述（说明"没有绕过"），
+  没有发现真正意义上的绕过实现。
+- **禁令5（存量胶水记入清单）**：本轮没有发现"能确认是胶水但这次动不了"的点——
+  上面禁令1的 `RiskEvent.kind` 是预警性质（现在不是胶水，将来可能变成），不需要
+  排期，等真正有人要按类型统计风控事件时再处理。
+
+### 7.3 验证
+
+- `cargo build --workspace` 干净；`cargo test --workspace` 全绿，270 个非文档测试
+  （新增：`qb-engine` rules.rs 3 个新测试补齐 `RejectReason` 每个变体的构造覆盖，
+  多个既有测试从"只断言字符串"加强成"断言结构化枚举 + 字符串"）；
+  `/opt/homebrew/bin/cargo-clippy --workspace --all-targets -- -D warnings` 零警告。
+- 零回归证明（`git worktree`/合成场景 + MD5/diff 逐字节比较，均在本次改动前后
+  各跑一次）：
+  - `configs/momentum_10.toml`（`run`，0 停牌拒单场景）：改动前后 `report.json`
+    逐字节相同。
+  - **合成停牌场景**（临时构造：2 标的 12 交易日，其中一个标的第 6 天停牌，
+    `cs_momentum` 高频调仓强制触发真实的停牌拒单 + 不足一手拒单）：改动前后
+    `report.json` 逐字节相同——这是 #1 唯一有意义的验证（0 拒单的配置证明不了
+    `reason_kind` 字段真的不影响输出，必须用真的产生拒单的场景）。
+  - `configs/factor_combo_walkforward.toml`（`walkforward`，唯一带 `factors` 数组、
+    grid 里 `top_k`/`rebalance_days` 顺序跟 `cs_momentum` 不同的真实 demo）：改动
+    前后完整 walk-forward JSON 逐字节相同——这是 #4 摘要重构最容易出错的地方（数组
+    渲染 + 字段顺序两处都可能悄悄改字符串），验证通过。
+  - 策略库指纹（#3，唯一被授权改变的输出）：`momentum_10.toml --library` 跑三次
+    （同进程两次 + `touch`+rebuild 后一次），新指纹 `b9c19db103` 三次一致，
+    确认"确定性"这条红线在新算法下依然成立，不是巧合。

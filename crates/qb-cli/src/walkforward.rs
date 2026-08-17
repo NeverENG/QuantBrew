@@ -352,7 +352,7 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
                 grid_cfg,
                 &format!("wf-train-w{widx}-g{gi}"),
                 candidate_tsd,
-                false,
+                crate::backtest::Role::Strategy,
             )?;
             let m = qb_report::compute_metrics(&rr);
             row_scores.push(metric_value(&m, &wf_cfg.metric));
@@ -364,7 +364,7 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
         //    `slice_for_candidate` 门控。
         let winning_cfg = &wf_cfg.grid[best_idx];
         let (test_md, test_tsd) = slice_for_candidate(&market_data, winning_cfg, test_ext_start, test_end, test_trade_start);
-        let test_rr = crate::backtest::run_backtest(&cfg, &test_md, winning_cfg, &format!("wf-test-w{widx}"), test_tsd, false)?;
+        let test_rr = crate::backtest::run_backtest(&cfg, &test_md, winning_cfg, &format!("wf-test-w{widx}"), test_tsd, crate::backtest::Role::Strategy)?;
         let test_metrics = qb_report::compute_metrics(&test_rr);
         append_daily_returns(&mut oos_returns, &test_rr.equity_curve, cfg.engine.initial_cash);
 
@@ -376,7 +376,7 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
             &cfg.benchmark,
             &format!("wf-bench-w{widx}"),
             bench_tsd,
-            true,
+            crate::backtest::Role::Benchmark,
         )?;
         append_daily_returns(&mut benchmark_oos_returns, &bench_rr.equity_curve, cfg.engine.initial_cash);
 
@@ -408,7 +408,7 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
     // 传 `None`。
     let mut full_sample_scores = Vec::with_capacity(wf_cfg.grid.len());
     for (gi, grid_cfg) in wf_cfg.grid.iter().enumerate() {
-        let rr = crate::backtest::run_backtest(&cfg, &market_data, grid_cfg, &format!("wf-fullsample-g{gi}"), None, false)?;
+        let rr = crate::backtest::run_backtest(&cfg, &market_data, grid_cfg, &format!("wf-fullsample-g{gi}"), None, crate::backtest::Role::Strategy)?;
         let m = qb_report::compute_metrics(&rr);
         full_sample_scores.push(metric_value(&m, &wf_cfg.metric));
     }
@@ -424,7 +424,7 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
         let (test_ext_start, test_end) = slice_dates(dates, w.test_extended);
         let test_trade_start = dates[w.test_live_start];
         let (test_md, test_tsd) = slice_for_candidate(&market_data, &control_b_cfg, test_ext_start, test_end, test_trade_start);
-        let rr = crate::backtest::run_backtest(&cfg, &test_md, &control_b_cfg, "wf-controlb", test_tsd, false)?;
+        let rr = crate::backtest::run_backtest(&cfg, &test_md, &control_b_cfg, "wf-controlb", test_tsd, crate::backtest::Role::Strategy)?;
         append_daily_returns(&mut control_b_returns, &rr.equity_curve, cfg.engine.initial_cash);
     }
     let control_b_equity_curve = compound_returns_to_curve(&control_b_returns, cfg.engine.initial_cash);
@@ -482,7 +482,7 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
                 let (test_ext_start, test_end) = slice_dates(dates, w.test_extended);
                 let test_trade_start = dates[w.test_live_start];
                 let (test_md, test_tsd) = slice_for_candidate(&market_data, grid_cfg, test_ext_start, test_end, test_trade_start);
-                let rr = crate::backtest::run_backtest(&cfg, &test_md, grid_cfg, "wf-sig-candidate", test_tsd, false)?;
+                let rr = crate::backtest::run_backtest(&cfg, &test_md, grid_cfg, "wf-sig-candidate", test_tsd, crate::backtest::Role::Strategy)?;
                 append_daily_returns(&mut returns, &rr.equity_curve, cfg.engine.initial_cash);
             }
             if returns.len() != bench_vals.len() {

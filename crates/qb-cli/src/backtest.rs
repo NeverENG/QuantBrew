@@ -12,22 +12,48 @@ use qb_report::RunResult;
 use crate::config::{Config, StrategyConfig};
 use crate::validate;
 
+/// 回测角色：决定 `[risk]` 要不要对这次回测生效（coordinator 裁决，M5 收尾：`[risk]`
+/// 默认只作用于 `[strategy]`，除非 `risk.apply_to_benchmark == true`）。
+///
+/// M7.5 架构巡检：这里替换掉原先的 `is_benchmark: bool` 参数（CLAUDE.md 禁令 2——
+/// 布尔参数容易在语义扩散时变成"用两个 bool 拼凑第三种角色"，本项目已经有过
+/// `is_benchmark` 从 M5 一路蔓延到 M7 十几个调用点、每个都要记住"true 是基准、
+/// false 是策略"这种约定俗成才能读懂的实例）。即使当前只有两个变体，未来"网格全样本
+/// 候选"要不要算第三种角色，加一个变体即可，不用把每个调用点的布尔值重新审一遍。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// 一份"策略参数"在跑：`[strategy]` 本身、walk-forward 的网格候选/对照B/
+    /// 全样本打分——即使某些场景里参数抄自 `[benchmark]`（如对照B/网格候选把
+    /// benchmark 配置也当一组候选跑），语义上仍然是"策略"，不代表"基准"。
+    Strategy,
+    /// 这次回测代表的就是 `[benchmark]` 本身（参照系角色）。
+    Benchmark,
+}
+
+impl Role {
+    /// `[risk]` 是否对这个角色生效。
+    fn applies_risk(self, risk_cfg: &crate::config::RiskConfig) -> bool {
+        match self {
+            Role::Strategy => true,
+            Role::Benchmark => risk_cfg.apply_to_benchmark,
+        }
+    }
+}
+
 /// 用 `cfg.engine`/`cfg.cost` 组装规则与成本模型，用 `strat_cfg` 构造策略，在
-/// `market_data` 上跑一次回测，包装成 `RunResult`。`role` 只用于错误信息定位和
-/// `RunResult.name` 的展示前缀，不影响回测本身的数值。`trade_start_date` 为
-/// `Some(d)` 时启用 SPEC-M4-增量.md §5 的预热期（`quantbrew run` 恒传 `None`，
-/// walk-forward 的窗口化回测才会传 `Some`）。`is_benchmark` 标记"这次回测代表的是
-/// `[benchmark]` 本身"（不是网格候选/对照B——那些即使参数抄自基准或用来跟基准比较，
-/// 本质上仍是在跑"一份策略参数"，见 `walkforward.rs` 的调用点），决定 `[risk]` 要不要
-/// 生效——coordinator 裁决（M5 收尾）：`[risk]` 默认只作用于 `[strategy]`，除非
-/// `risk.apply_to_benchmark == true`。
+/// `market_data` 上跑一次回测，包装成 `RunResult`。`label` 只用于错误信息定位和
+/// `RunResult.name` 的展示前缀（如 "wf-train-w0-g3"），不影响回测本身的数值，也
+/// 跟 `role` 没有绑定关系（`label` 可以是任意调用点自定义的调试标签）。
+/// `trade_start_date` 为 `Some(d)` 时启用 SPEC-M4-增量.md §5 的预热期（`quantbrew
+/// run` 恒传 `None`，walk-forward 的窗口化回测才会传 `Some`）。`role` 见
+/// [`Role`] 的文档。
 pub fn run_backtest(
     cfg: &Config,
     market_data: &qb_data::MarketData,
     strat_cfg: &StrategyConfig,
-    role: &str,
+    label: &str,
     trade_start_date: Option<NaiveDate>,
-    is_benchmark: bool,
+    role: Role,
 ) -> anyhow::Result<RunResult> {
     let rules: Box<dyn qb_core::TradingRules> = match cfg.engine.rules.as_str() {
         "ashare" => Box::new(AShareRules::default()),
@@ -43,8 +69,8 @@ pub fn run_backtest(
     });
 
     let symbol_count = cfg.data.files.len();
-    let mut strategy = validate::build_strategy(strat_cfg, role, symbol_count)
-        .with_context(|| format!("构造 {role} 策略失败（kind={}）", strat_cfg.kind))?;
+    let mut strategy = validate::build_strategy(strat_cfg, label, symbol_count)
+        .with_context(|| format!("构造 {label} 策略失败（kind={}）", strat_cfg.kind))?;
 
     let mut engine = Engine::new(market_data, rules, cost, cfg.engine.slippage_bps);
     if let Some(tsd) = trade_start_date {
@@ -55,14 +81,14 @@ pub fn run_backtest(
     // （`equal_weight_hold`/`buy_and_hold` 这类一次性策略清仓后不会重新入场）会失去
     // 可比性；`risk.apply_to_benchmark=true` 时恢复"两侧同风控"。
     if let Some(risk_cfg) = &cfg.risk
-        && (!is_benchmark || risk_cfg.apply_to_benchmark)
+        && role.applies_risk(risk_cfg)
     {
         engine = engine.with_risk_config(build_risk_config(risk_cfg));
     }
     let out = engine.run(strategy.as_mut(), cfg.engine.initial_cash);
 
     Ok(RunResult {
-        name: format!("{}({})", role, strategy.name()),
+        name: format!("{}({})", label, strategy.name()),
         equity_curve: out.equity_curve,
         holdings_curve: out.holdings_curve,
         fills: out.fills,

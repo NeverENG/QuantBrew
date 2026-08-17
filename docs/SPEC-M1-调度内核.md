@@ -81,7 +81,10 @@ pub trait CostModel {
     fn fee(&self, side: Side, notional: f64) -> f64;
 }
 
-pub enum Validated { Pass(Order), Adjusted(Order, String), Reject(String) }
+pub enum Validated { Pass(Order), Adjusted(Order, String), Reject(RejectReason, String) }
+// M7.5 修订(2026-08-18)：拒单原因结构化为 RejectReason 枚举（7 变体），String 保留为
+// 展示文本。理由：validate() 是拒因被区分的唯一位置，枚举必须诞生在此处；
+// 下游统计一律走枚举，禁止字符串匹配（CLAUDE.md 零胶水禁令#1）。
 pub trait TradingRules {
     /// 手数取整、T+1可卖检查、涨跌停检查（prev_close 为昨收，bar 为成交日bar）
     fn validate(&self, order: &Order, position: Option<&Position>,
