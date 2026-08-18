@@ -9,20 +9,28 @@
 //! 打码纪律（SPEC 原文："secret/url 永不完整出现在 stdout/日志"）：
 //! - `show`：url 只显示后 8 位，secret 全打码（只显示"已设置"/"未设置"，不显示
 //!   长度、不显示任何字符）。
-//! - `test`：子进程 `paper_notify.py` 自己的输出里可能包含完整 url（比如
-//!   `_post_json` 的 `--dry-run` 分支会打印完整 url；`quantbrew notify test`
-//!   不使用 `--dry-run`，用真实发送，但即使如此也不能假设子进程输出永远不会
-//!   泄露——统一做法是：拿到子进程的完整 stdout/stderr 后，把已知的真实
-//!   url/secret 字符串**原样替换**成打码形式，再打印给用户，不管子进程原本
-//!   打印了多完整。
+//! - `test`：不转发子进程 `paper_notify.py` 的原始 stdout/stderr（见 `test_cmd`
+//!   文档注释里记录的踩坑：那条路一开始想靠"精确字符串替换已知 url/secret"打码，
+//!   但 `paper_notify.py` 自己会把 url 截断到前 60 个字符再打印，精确匹配对截断后
+//!   的文本根本不命中，等于白打码），只打印我们自己拼出的打码摘要。
+//!
+//! 路径参数化（不用 `std::env::set_current_dir`）：每个公开函数都显式接一个
+//! `base_dir: &Path`，配置文件/脚本路径都从这个参数 join 出来，不依赖进程级的
+//! 当前工作目录。这不只是测试并行安全的需要（`set_current_dir` 是进程全局状态，
+//! 多个 `#[test]` 线程并行切目录会互相踩——最初的实现踩过这个坑，用 `Mutex`
+//! 序列化"糊"过去了；根本修法是让"从哪个目录找配置"变成显式参数，而不是隐式读一个
+//! 全局可变状态），也更贴合"零胶水"纪律本身：依赖进程全局 CWD 就是一种隐式依赖。
+//! 生产入口（`main.rs`）传 `Path::new(".")`（跟以前的相对路径行为完全一致，零回归）；
+//! 测试直接传临时目录的绝对路径，不再需要碰 `set_current_dir`。
 
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-const NOTIFY_CONFIG_PATH: &str = "scripts/notify_config.json";
+const NOTIFY_CONFIG_REL_PATH: &str = "scripts/notify_config.json";
+const PAPER_NOTIFY_SCRIPT_REL_PATH: &str = "scripts/paper_notify.py";
 const VALID_TYPES: [&str; 4] = ["feishu", "dingtalk", "bark", "generic"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,19 +52,23 @@ enum NotifyConfigFile {
     Multiple(Vec<NotifyChannel>),
 }
 
-fn config_path() -> &'static Path {
-    Path::new(NOTIFY_CONFIG_PATH)
+fn notify_config_path(base_dir: &Path) -> PathBuf {
+    base_dir.join(NOTIFY_CONFIG_REL_PATH)
+}
+
+fn paper_notify_script_path(base_dir: &Path) -> PathBuf {
+    base_dir.join(PAPER_NOTIFY_SCRIPT_REL_PATH)
 }
 
 /// 读取现有配置，规范化成 `Vec<NotifyChannel>`；文件不存在 = 未配置，返回空
 /// `Vec`（不是错误——同 `paper_notify.py` 的"未配置就静默跳过"惯例，只是这里
 /// 由调用方决定要不要把"空"当成一种需要报错的状态）。
-fn read_channels() -> anyhow::Result<Vec<NotifyChannel>> {
-    let path = config_path();
+fn read_channels(base_dir: &Path) -> anyhow::Result<Vec<NotifyChannel>> {
+    let path = notify_config_path(base_dir);
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("读取 {} 失败: {e}", path.display()))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("读取 {} 失败: {e}", path.display()))?;
     let parsed: NotifyConfigFile = serde_json::from_str(&text).map_err(|e| {
         anyhow::anyhow!(
             "解析 {} 失败: {e}。下一步：这个文件应该是 paper_notify.py 能读的 JSON（单个对象或对象数组），\
@@ -91,11 +103,13 @@ fn mask_secret(secret: &Option<String>) -> &'static str {
     }
 }
 
-fn require_repo_root() -> anyhow::Result<()> {
-    if !Path::new("scripts/paper_notify.py").exists() {
+fn require_repo_root(base_dir: &Path) -> anyhow::Result<()> {
+    let script = paper_notify_script_path(base_dir);
+    if !script.exists() {
         anyhow::bail!(
-            "当前工作目录下找不到 scripts/paper_notify.py。下一步：`quantbrew notify` 必须在仓库根目录下运行\
-            （跟 `quantbrew add-symbol`/`quantbrew paper step` 等既有命令的相对路径约定一致）。"
+            "{} 不存在。下一步：`quantbrew notify` 必须在仓库根目录下运行\
+            （跟 `quantbrew add-symbol`/`quantbrew paper step` 等既有命令的相对路径约定一致）。",
+            script.display()
         );
     }
     Ok(())
@@ -105,8 +119,8 @@ fn require_repo_root() -> anyhow::Result<()> {
 /// `scripts/notify_config.json`（单个对象，不是数组——只管理一个渠道；如果之前
 /// 手工维护了多渠道数组，这个命令会把它替换成单渠道，属于预期行为，`set` 本来
 /// 就是"设置我要用的这一个"，不是"追加一个"）。
-pub fn set_cmd(kind: &str, url: &str, secret: Option<&str>) -> anyhow::Result<()> {
-    require_repo_root()?;
+pub fn set_cmd(base_dir: &Path, kind: &str, url: &str, secret: Option<&str>) -> anyhow::Result<()> {
+    require_repo_root(base_dir)?;
 
     if !VALID_TYPES.contains(&kind) {
         anyhow::bail!(
@@ -124,9 +138,9 @@ pub fn set_cmd(kind: &str, url: &str, secret: Option<&str>) -> anyhow::Result<()
         secret: secret.map(|s| s.to_string()),
     };
     let json = serde_json::to_string_pretty(&channel).context_msg("序列化配置失败")?;
-    let path = config_path();
-    std::fs::write(path, format!("{json}\n")).map_err(|e| anyhow::anyhow!("写入 {} 失败: {e}", path.display()))?;
-    set_permissions_600(path)?;
+    let path = notify_config_path(base_dir);
+    std::fs::write(&path, format!("{json}\n")).map_err(|e| anyhow::anyhow!("写入 {} 失败: {e}", path.display()))?;
+    set_permissions_600(&path)?;
 
     println!("已写入 {}（权限已设为 600）：", path.display());
     println!("  type: {kind}");
@@ -151,14 +165,14 @@ fn set_permissions_600(_path: &Path) -> anyhow::Result<()> {
 }
 
 /// `quantbrew notify show`：显示当前配置，url/secret 打码。
-pub fn show_cmd() -> anyhow::Result<()> {
-    require_repo_root()?;
-    let channels = read_channels()?;
+pub fn show_cmd(base_dir: &Path) -> anyhow::Result<()> {
+    require_repo_root(base_dir)?;
+    let channels = read_channels(base_dir)?;
     if channels.is_empty() {
         println!("未配置任何通知渠道。下一步：`quantbrew notify set --type <feishu|dingtalk|bark|generic> --url <URL>`");
         return Ok(());
     }
-    println!("已配置 {} 个通知渠道（{}）：", channels.len(), config_path().display());
+    println!("已配置 {} 个通知渠道（{}）：", channels.len(), notify_config_path(base_dir).display());
     for (i, ch) in channels.iter().enumerate() {
         println!("  [{}] type: {}", i + 1, ch.kind);
         println!("      url:  {}", mask_url(&ch.url));
@@ -170,14 +184,14 @@ pub fn show_cmd() -> anyhow::Result<()> {
 /// `quantbrew notify off [--yes]`：删除配置文件。无交互 CLI 的既有惯例
 /// （`--confirm-events`/`--rebase`/`--force-deploy`）——"确认后删除"用显式 flag
 /// 实现，不做 stdin y/n 交互式确认（`main.rs` 顶部文档：CLI 无交互）。
-pub fn off_cmd(yes: bool) -> anyhow::Result<()> {
-    require_repo_root()?;
-    let path = config_path();
+pub fn off_cmd(base_dir: &Path, yes: bool) -> anyhow::Result<()> {
+    require_repo_root(base_dir)?;
+    let path = notify_config_path(base_dir);
     if !path.exists() {
         println!("{} 本来就不存在，无需删除（幂等）。", path.display());
         return Ok(());
     }
-    let channels = read_channels().unwrap_or_default();
+    let channels = read_channels(base_dir).unwrap_or_default();
     if !yes {
         println!("将删除 {}，当前包含 {} 个渠道：", path.display(), channels.len());
         for ch in &channels {
@@ -185,7 +199,7 @@ pub fn off_cmd(yes: bool) -> anyhow::Result<()> {
         }
         anyhow::bail!("未加 --yes，不会真的删除。下一步：确认无误后加 `--yes` 重跑。");
     }
-    std::fs::remove_file(path).map_err(|e| anyhow::anyhow!("删除 {} 失败: {e}", path.display()))?;
+    std::fs::remove_file(&path).map_err(|e| anyhow::anyhow!("删除 {} 失败: {e}", path.display()))?;
     println!("已删除 {}。", path.display());
     Ok(())
 }
@@ -197,9 +211,9 @@ pub fn off_cmd(yes: bool) -> anyhow::Result<()> {
 /// 走正常的"日报"措辞，构造一条最小的合成台账记录（空持仓、无成交、无计划）传给
 /// 它，发出来的消息形态跟真实的每日快照一致，最贴近"测试环境是否配置正确"这件事
 /// 本身要验证的东西。
-pub fn test_cmd() -> anyhow::Result<()> {
-    require_repo_root()?;
-    let channels = read_channels()?;
+pub fn test_cmd(base_dir: &Path) -> anyhow::Result<()> {
+    require_repo_root(base_dir)?;
+    let channels = read_channels(base_dir)?;
     if channels.is_empty() {
         anyhow::bail!(
             "未配置任何通知渠道，没有可测试的对象。下一步：先 `quantbrew notify set --type <类型> --url <URL>`。"
@@ -238,12 +252,12 @@ pub fn test_cmd() -> anyhow::Result<()> {
     }
 
     let output = Command::new("python3")
-        .arg("scripts/paper_notify.py")
+        .arg(paper_notify_script_path(base_dir))
         .arg("snapshot")
         .arg("--ledger")
         .arg(&tmp_ledger)
         .arg("--config")
-        .arg(NOTIFY_CONFIG_PATH)
+        .arg(notify_config_path(base_dir))
         .arg("--title")
         .arg("QuantBrew 测试消息")
         .output();
@@ -277,8 +291,9 @@ pub fn test_cmd() -> anyhow::Result<()> {
         anyhow::bail!(
             "至少一个渠道发送失败（scripts/paper_notify.py 退出码 {}）。下一步：详细原始日志（含具体 HTTP 错误）\
             没有转发到这里显示，因为其中可能包含未打码的 url 片段——如需排查，自行运行\
-            `python3 scripts/paper_notify.py snapshot --ledger <台账> --config {NOTIFY_CONFIG_PATH}` 手动查看。",
-            output.status
+            `python3 scripts/paper_notify.py snapshot --ledger <台账> --config {}` 手动查看。",
+            output.status,
+            notify_config_path(base_dir).display()
         );
     }
 }
@@ -300,13 +315,24 @@ impl<T, E: std::fmt::Display> ContextMsg<T> for Result<T, E> {
 mod tests {
     use super::*;
 
-    /// `std::env::current_dir`/`set_current_dir` 是进程级全局状态（Rust 的
-    /// `#[test]` 默认多线程并行跑），这里凡是要切目录的测试都必须先拿到这把锁，
-    /// 不然线程 A 切到自己的临时目录、线程 B 也切到它自己的临时目录，两者互相
-    /// 覆盖，读到的是"另一个测试的相对路径"——踩过这个坑（第一版没加锁，
-    /// `read_channels_parses_array_shape`/`off_without_yes_refuses_to_delete_existing_config`
-    /// 等测试并行跑时随机失败），所以显式序列化。
-    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// 每个测试各自拿一个独立的临时目录当 `base_dir`，不碰
+    /// `std::env::current_dir`/`set_current_dir`（进程全局状态，`#[test]` 默认
+    /// 并行跑，第一版曾经用它 + `Mutex` 序列化"糊"过去，根本修法是让"从哪个目录找
+    /// 配置"变成显式参数——这个测试模块因此不需要任何跨测试的锁）。
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("qb-notify-test-{tag}-{}-{}", std::process::id(), scratch_seq()));
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(paper_notify_script_path(&dir), "# stub for require_repo_root").unwrap();
+        dir
+    }
+
+    /// 同一个测试进程里可能有好几个测试用同一个 `tag` 调 `scratch_dir`（不同线程
+    /// 并行），仅靠 `process::id()` 不足以区分——加一个进程内自增计数器，保证每次
+    /// 调用都拿到独一无二的目录名。
+    fn scratch_seq() -> u64 {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
 
     #[test]
     fn mask_url_shows_only_last_8_chars() {
@@ -335,63 +361,43 @@ mod tests {
 
     #[test]
     fn read_channels_parses_single_object_shape() {
-        let _cwd_lock = CWD_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("qb-notify-test-single-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cwd_guard = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        std::fs::create_dir_all("scripts").unwrap();
-        std::fs::write("scripts/paper_notify.py", "# stub for require_repo_root").unwrap();
+        let dir = scratch_dir("single");
         std::fs::write(
-            NOTIFY_CONFIG_PATH,
+            notify_config_path(&dir),
             r#"{"type": "generic", "url": "https://example.com/webhook"}"#,
         )
         .unwrap();
 
-        let channels = read_channels().unwrap();
+        let channels = read_channels(&dir).unwrap();
         assert_eq!(channels.len(), 1);
         assert_eq!(channels[0].kind, "generic");
 
-        std::env::set_current_dir(&cwd_guard).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn read_channels_parses_array_shape() {
-        let _cwd_lock = CWD_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("qb-notify-test-array-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cwd_guard = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        std::fs::create_dir_all("scripts").unwrap();
-        std::fs::write("scripts/paper_notify.py", "# stub").unwrap();
+        let dir = scratch_dir("array");
         std::fs::write(
-            NOTIFY_CONFIG_PATH,
+            notify_config_path(&dir),
             r#"[{"type": "bark", "url": "https://api.day.app/key"}, {"type": "generic", "url": "https://example.com/x", "secret": "s"}]"#,
         )
         .unwrap();
 
-        let channels = read_channels().unwrap();
+        let channels = read_channels(&dir).unwrap();
         assert_eq!(channels.len(), 2);
         assert_eq!(channels[0].kind, "bark");
         assert_eq!(channels[1].secret.as_deref(), Some("s"));
 
-        std::env::set_current_dir(&cwd_guard).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn set_then_show_round_trips_and_masks_output() {
-        let _cwd_lock = CWD_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("qb-notify-test-roundtrip-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cwd_guard = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        std::fs::create_dir_all("scripts").unwrap();
-        std::fs::write("scripts/paper_notify.py", "# stub").unwrap();
+        let dir = scratch_dir("roundtrip");
 
-        set_cmd("feishu", "https://open.feishu.cn/open-apis/bot/v2/hook/abcdef1234567890", Some("mysecret")).unwrap();
-        let channels = read_channels().unwrap();
+        set_cmd(&dir, "feishu", "https://open.feishu.cn/open-apis/bot/v2/hook/abcdef1234567890", Some("mysecret")).unwrap();
+        let channels = read_channels(&dir).unwrap();
         assert_eq!(channels.len(), 1);
         assert_eq!(channels[0].kind, "feishu");
         assert_eq!(channels[0].secret.as_deref(), Some("mysecret"));
@@ -399,83 +405,54 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(config_path()).unwrap().permissions().mode();
+            let mode = std::fs::metadata(notify_config_path(&dir)).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "文件权限应该是 600");
         }
 
-        std::env::set_current_dir(&cwd_guard).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn set_rejects_unknown_type_and_bad_url() {
-        let _cwd_lock = CWD_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("qb-notify-test-invalid-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cwd_guard = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        std::fs::create_dir_all("scripts").unwrap();
-        std::fs::write("scripts/paper_notify.py", "# stub").unwrap();
+        let dir = scratch_dir("invalid");
 
-        assert!(set_cmd("wechat", "https://example.com", None).is_err());
-        assert!(set_cmd("feishu", "ftp://example.com", None).is_err());
-        assert!(!config_path().exists(), "校验失败不应该写文件");
+        assert!(set_cmd(&dir, "wechat", "https://example.com", None).is_err());
+        assert!(set_cmd(&dir, "feishu", "ftp://example.com", None).is_err());
+        assert!(!notify_config_path(&dir).exists(), "校验失败不应该写文件");
 
-        std::env::set_current_dir(&cwd_guard).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn off_is_idempotent_when_nothing_configured() {
-        let _cwd_lock = CWD_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("qb-notify-test-off-idempotent-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cwd_guard = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        std::fs::create_dir_all("scripts").unwrap();
-        std::fs::write("scripts/paper_notify.py", "# stub").unwrap();
+        let dir = scratch_dir("off-idempotent");
 
-        assert!(off_cmd(true).is_ok());
-        assert!(off_cmd(false).is_ok());
+        assert!(off_cmd(&dir, true).is_ok());
+        assert!(off_cmd(&dir, false).is_ok());
 
-        std::env::set_current_dir(&cwd_guard).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn off_without_yes_refuses_to_delete_existing_config() {
-        let _cwd_lock = CWD_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("qb-notify-test-off-refuse-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cwd_guard = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        std::fs::create_dir_all("scripts").unwrap();
-        std::fs::write("scripts/paper_notify.py", "# stub").unwrap();
-        set_cmd("generic", "https://example.com/hook", None).unwrap();
+        let dir = scratch_dir("off-refuse");
+        set_cmd(&dir, "generic", "https://example.com/hook", None).unwrap();
 
-        assert!(off_cmd(false).is_err(), "没有 --yes 不应该真的删除");
-        assert!(config_path().exists(), "文件应该还在");
-        assert!(off_cmd(true).is_ok());
-        assert!(!config_path().exists());
+        assert!(off_cmd(&dir, false).is_err(), "没有 --yes 不应该真的删除");
+        assert!(notify_config_path(&dir).exists(), "文件应该还在");
+        assert!(off_cmd(&dir, true).is_ok());
+        assert!(!notify_config_path(&dir).exists());
 
-        std::env::set_current_dir(&cwd_guard).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn test_cmd_gives_friendly_error_when_unconfigured() {
-        let _cwd_lock = CWD_LOCK.lock().unwrap();
-        let dir = std::env::temp_dir().join(format!("qb-notify-test-unconfigured-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cwd_guard = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        std::fs::create_dir_all("scripts").unwrap();
-        std::fs::write("scripts/paper_notify.py", "# stub").unwrap();
+        let dir = scratch_dir("unconfigured");
 
-        let err = test_cmd().unwrap_err();
+        let err = test_cmd(&dir).unwrap_err();
         assert!(format!("{err:#}").contains("未配置任何通知渠道"), "{err:#}");
 
-        std::env::set_current_dir(&cwd_guard).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 }

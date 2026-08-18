@@ -14,7 +14,7 @@ mod validate;
 mod walkforward;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
@@ -245,11 +245,15 @@ fn main() -> ExitCode {
             PaperAction::Status { config } => paper::status_cmd(&config),
         },
         Command::AddSymbol { codes, confirm_events } => add_symbol::add_symbol_cmd(&codes, confirm_events),
+        // `Path::new(".")`：跟改造前的相对路径行为完全一致（生产运行约定 CWD=仓库
+        // 根目录，同 `add-symbol`/`paper` 等既有命令）；测试侧不再需要
+        // `set_current_dir`，直接传临时目录，见 crates/qb-cli/src/notify.rs 模块
+        // 文档。
         Command::Notify { action } => match action {
-            NotifyAction::Set { r#type, url, secret } => notify::set_cmd(&r#type, &url, secret.as_deref()),
-            NotifyAction::Show => notify::show_cmd(),
-            NotifyAction::Test => notify::test_cmd(),
-            NotifyAction::Off { yes } => notify::off_cmd(yes),
+            NotifyAction::Set { r#type, url, secret } => notify::set_cmd(Path::new("."), &r#type, &url, secret.as_deref()),
+            NotifyAction::Show => notify::show_cmd(Path::new(".")),
+            NotifyAction::Test => notify::test_cmd(Path::new(".")),
+            NotifyAction::Off { yes } => notify::off_cmd(Path::new("."), yes),
         },
     };
     match result {
