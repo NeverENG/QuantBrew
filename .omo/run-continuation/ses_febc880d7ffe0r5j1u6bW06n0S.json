@@ -1,0 +1,11 @@
+{
+  "sessionID": "ses_febc880d7ffe0r5j1u6bW06n0S",
+  "updatedAt": "2026-08-18T09:34:45.870Z",
+  "sources": {
+    "background-task": {
+      "state": "active",
+      "reason": "background completion wake pending",
+      "updatedAt": "2026-08-18T09:34:45.870Z"
+    }
+  }
+}

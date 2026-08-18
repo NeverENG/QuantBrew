@@ -190,3 +190,12 @@ momentum(120,3,20)+rank_buffer=2：换手156%、年化超额+3.51%、P(超额>0)
   退出码来自管道末端,cargo 失败被吞,导致一次带偶发失败测试的提交（3a729a9）。
   纪律修正：验证命令必须独立评估退出码（cargo test && ... 或 pipefail）,
   绿色字样不是证据,退出码才是。
+
+### D17 macOS TCC 拦截 launchd 访问 Desktop（2026-08-18）
+- **现象**：launchd 任务加载成功（launchctl list 可见）,实际触发时 bash 报
+  Operation not permitted（退出码 126）——Desktop/Documents/Downloads 受 TCC 保护,
+  后台上下文无权限。"安装成功"≠"跑得动",验收定时任务必须真实触发一次看退出码。
+- **处置**：本机 launchd 方案放弃（已卸载）;每日运行改由终端上下文手动/会话触发
+  （数据管道自动补齐缺失日,幂等追赶）;根治=Linux 服务器部署（无 TCC,deploy.sh 就绪）。
+- **备选未采用**：给 /bin/bash 开全盘访问（安全面过大）;迁移目录出 Desktop（破坏
+  会话工作目录约束）。
