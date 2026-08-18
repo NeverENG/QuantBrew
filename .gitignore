@@ -15,5 +15,9 @@ paper_ledger/
 paper_daily.log
 paper_daily.err.log
 
+# webhook 通知密钥（SPEC-M13-增量.md §2：quantbrew notify set 写入的真实密钥文件，
+# 绝不能入库——scripts/notify_config.json.template 是不含密钥的示例，照常入库）。
+scripts/notify_config.json
+
 # 系统文件
 .DS_Store

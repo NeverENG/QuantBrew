@@ -202,6 +202,45 @@ Rust 里复刻抓取/事件提取算法），四项验证结果（数据质检/�
 `walkforward`/`add-symbol` 这类多秒操作会在真终端下往 stderr 打印简洁进度行（"窗 i/N"/
 "[i/N] 处理 xxx"），同样只在 TTY 下出现，不影响脚本重定向的输出。
 
+### 11. Linux 服务器部署（SPEC-M13-增量.md §1）
+
+```bash
+./scripts/deploy.sh --repo-dir ~/quant --local-src /path/to/本机源码 --yes
+```
+
+一次性把 QuantBrew（+ 姊妹项目 QuantScout）部署到一台 Linux 服务器：数据源可达性
+探测（放最前，fail fast——海外 VPS 连不上境内行情接口是真实风险）→ 前置工具检查
+（git/curl/python3；没有 cargo 会提示用官方脚本装 rustup）→ 拉取双仓库（配了
+`--repo-url` 就 git clone/pull，否则 `--local-src` 打印 rsync 命令模板，两种都不配
+就跳过并提示手动准备）→ `cargo build --release -p qb-cli` → 台账迁移指引 → 检测
+`.env`/`scripts/notify_config.json` 缺失只打印模板路径，**不自动生成含密钥的文件**
+→ 幂等安装 crontab（16:20 scout_daily、16:40 paper_daily，工作日；用
+`# quantbrew-managed: ...` 标记注释行识别自己的条目，重复运行替换而非追加，不会
+越装越多）→ 完成自检（`quantbrew --version`/`paper status`）。全程 `set -euo
+pipefail`，只用 bash 3.x 也有的语法（没有关联数组/`${var,,}`/`mapfile`），因为
+服务器可能是精简发行版的老 bash——**本仓库只能在 macOS 上做语法级验证**
+（`bash -n`/`shellcheck` 干净），没有在真实 Linux 机器上跑过完整部署，第一次上生产
+建议不带 `--yes` 逐步确认。`--force-deploy` 可以跳过数据源探测失败的中止（不建议）。
+
+### 12. webhook 通知配置（SPEC-M13-增量.md §2）
+
+```bash
+quantbrew notify set --type feishu --url https://open.feishu.cn/open-apis/bot/v2/hook/xxx
+quantbrew notify show   # url 只显示后 8 位，secret 全打码
+quantbrew notify test   # 发一条真实测试消息（子进程调 scripts/paper_notify.py）
+quantbrew notify off --yes
+```
+
+替代"手改 `scripts/notify_config.json`"：写入前校验 `--type`（feishu/dingtalk/bark/
+generic 四选一，跟 `paper_notify.py` 的 `SENDERS` 注册表一致）和 `--url`（必须
+`http(s)://` 开头），文件权限自动设为 600。**url/secret 任何时候都不会完整出现在
+终端输出里**：`show` 只显示 url 最后 8 位、secret 只显示"已设置/未设置"；`test`
+不转发子进程的原始 stdout/stderr（`paper_notify.py` 自己的日志格式会截断 url 到前
+60 个字符，对完整 url 做字符串替换根本"擦"不掉那段截断后的前缀——所以干脆不转发,
+只打印我们自己重新拼出来的打码摘要）。`off` 默认只预览会删除什么，加 `--yes`
+才真的删除（CLI 无交互，跟 `--confirm-events`/`--rebase` 同一套"确认用显式 flag"
+的既有惯例，不用交互式 y/n）。
+
 ## 配置从哪抄
 
 - `configs/TEMPLATE-注释版.toml`——全字段带中文注释的教学模板，直接复制改造。
@@ -223,6 +262,7 @@ Rust 里复刻抓取/事件提取算法），四项验证结果（数据质检/�
 | `quantbrew walkforward <config> [--out]` | 样本外验证，报告过拟合缺口与参数稳定性 |
 | `quantbrew paper init/step/status <config>` | A股模拟盘：建立/每日重跑对账/查看台账摘要 |
 | `quantbrew add-symbol <代码>... [--confirm-events]` | 一键接入新标的（抓取+四项验证+写数据文件） |
+| `quantbrew notify set/show/test/off` | webhook 通知配置管理（打码显示，权限 600） |
 | `quantbrew schema` | 输出配置 JSON Schema |
 
 ## 数据从哪来

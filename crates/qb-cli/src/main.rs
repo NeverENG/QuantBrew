@@ -6,6 +6,7 @@ mod backtest;
 mod color;
 mod config;
 mod library;
+mod notify;
 mod paper;
 mod schema;
 mod significance;
@@ -32,6 +33,12 @@ use library::DataSummary;
 #[derive(Parser)]
 #[command(
     name = "quantbrew",
+    // SPEC-M13-增量.md §1 步骤 7："完成自检：quantbrew --version"——部署脚本拿这个
+    // 作为"编译产物是不是真的能跑"的最基本自检，之前没有 `version` 属性时 clap 根本
+    // 不认识 `--version`/`-V`（`deploy.sh` 语法验证阶段跑出来的真实发现，不是纸面
+    // 推测——见回报）。`version.workspace = true`（Cargo.toml 里 0.1.0）就是这里
+    // 打印的版本号。
+    version,
     about = "QuantBrew：A 股量化回测内核 CLI（确定性、可复现、不下真实订单）。",
     after_help = "常用顺序（从零到第一份报告，见仓库根 README.md）：
   quantbrew add-symbol 600941                          # 0. 想接入新标的先跑这个（可选）
@@ -155,6 +162,46 @@ scripts/paper_daily.sh）跑一次 `quantbrew paper step <config>`，不传 --as
         #[arg(long)]
         confirm_events: bool,
     },
+    /// webhook 通知配置管理（SPEC-M13-增量.md §2）：不用手改 scripts/notify_config.json。
+    #[command(after_help = "示例：
+  quantbrew notify set --type feishu --url https://open.feishu.cn/open-apis/bot/v2/hook/xxx
+  quantbrew notify set --type dingtalk --url https://oapi.dingtalk.com/robot/send?access_token=xxx --secret SECxxx
+  quantbrew notify show
+  quantbrew notify test
+  quantbrew notify off --yes
+
+写入 scripts/notify_config.json（权限自动设为 600），字段形状跟 scripts/paper_notify.py
+的读取约定一致。url/secret 任何时候都不会完整出现在终端输出里：show 只显示 url 最后
+8 位，secret 全打码。")]
+    Notify {
+        #[command(subcommand)]
+        action: NotifyAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum NotifyAction {
+    /// 写入/覆盖通知配置（单一渠道）。
+    Set {
+        /// 渠道类型：feishu | dingtalk | bark | generic。
+        #[arg(long)]
+        r#type: String,
+        /// webhook 地址（必须以 http:// 或 https:// 开头）。
+        #[arg(long)]
+        url: String,
+        /// 可选：签名密钥（飞书/钉钉的"加签"）。
+        #[arg(long)]
+        secret: Option<String>,
+    },
+    /// 显示当前配置（url/secret 已打码）。
+    Show,
+    /// 发一条真实测试消息（子进程调用 scripts/paper_notify.py）。
+    Test,
+    /// 删除配置文件（需要 --yes 才会真的删除，否则只预览）。
+    Off {
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -198,6 +245,12 @@ fn main() -> ExitCode {
             PaperAction::Status { config } => paper::status_cmd(&config),
         },
         Command::AddSymbol { codes, confirm_events } => add_symbol::add_symbol_cmd(&codes, confirm_events),
+        Command::Notify { action } => match action {
+            NotifyAction::Set { r#type, url, secret } => notify::set_cmd(&r#type, &url, secret.as_deref()),
+            NotifyAction::Show => notify::show_cmd(),
+            NotifyAction::Test => notify::test_cmd(),
+            NotifyAction::Off { yes } => notify::off_cmd(yes),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
