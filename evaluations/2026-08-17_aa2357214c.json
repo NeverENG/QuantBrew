@@ -1,0 +1,52 @@
+{
+  "as_of": "2026-08-17",
+  "source_file": "/Users/4ge0/Desktop/code/Project/QuantScout/data/recommendations/2026-08-17.json",
+  "source_fingerprint": "aa2357214c",
+  "top_n": 2,
+  "evaluations": [
+    {
+      "symbol": "301130",
+      "scout_score": 0.989317,
+      "scout_reasons": [
+        "换手率 前5%",
+        "中小市值 前5%"
+      ],
+      "provenance": {
+        "source_file": "/Users/4ge0/Desktop/code/Project/QuantScout/data/recommendations/2026-08-17.json",
+        "source_fingerprint": "aa2357214c",
+        "rank_in_list": 1
+      },
+      "verdict": "Reject",
+      "rows": 1089,
+      "first_date": "2022-02-23",
+      "last_date": "2026-08-18",
+      "oos_excess_annualized": -0.02587013842419328,
+      "p_excess_positive": 0.3075,
+      "corrected_p": 0.6296851574212894,
+      "oos_max_drawdown": 0.1696618177451282,
+      "benchmark_max_drawdown": 0.4123759773791953
+    },
+    {
+      "symbol": "300929",
+      "scout_score": 0.982936,
+      "scout_reasons": [
+        "换手率 前5%",
+        "中小市值 前5%"
+      ],
+      "provenance": {
+        "source_file": "/Users/4ge0/Desktop/code/Project/QuantScout/data/recommendations/2026-08-17.json",
+        "source_fingerprint": "aa2357214c",
+        "rank_in_list": 2
+      },
+      "verdict": "Reject",
+      "rows": 1351,
+      "first_date": "2021-01-20",
+      "last_date": "2026-08-18",
+      "oos_excess_annualized": -0.09438750136946905,
+      "p_excess_positive": 0.23,
+      "corrected_p": 0.7541229385307346,
+      "oos_max_drawdown": 0.23602614228220914,
+      "benchmark_max_drawdown": 0.532695264896671
+    }
+  ]
+}

@@ -371,7 +371,9 @@ pub(crate) fn run_at_string() -> String {
 }
 
 /// FNV-1a 64 位哈希（自实现，不引依赖，SPEC-M3-增量.md §3.5-A 要点 4）。
-fn fnv1a_hash(bytes: &[u8]) -> u64 {
+/// `pub(crate)`：SPEC-M14-增量.md 的 `evaluate` 命令复用它给推荐清单 JSON 算"清单
+/// 指纹"（provenance 回链的一部分）——同一份哈希实现，不是分头各写一个。
+pub(crate) fn fnv1a_hash(bytes: &[u8]) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut hash = FNV_OFFSET_BASIS;
@@ -385,7 +387,7 @@ fn fnv1a_hash(bytes: &[u8]) -> u64 {
 /// 取 FNV-1a 64 位哈希的十六进制表示，截断到 10 个字符（40 bit）作为"短哈希"——
 /// 策略库是小规模场景（同一策略的少量参数组合），碰撞概率可忽略；截断纯粹是为了让
 /// 文件名不至于因为一串 16 位全量哈希而显得笨重（裁量决定，见回报里的裁量决定清单）。
-fn short_fingerprint(bytes: &[u8]) -> String {
+pub(crate) fn short_fingerprint(bytes: &[u8]) -> String {
     let hex = format!("{:016x}", fnv1a_hash(bytes));
     hex[..10].to_string()
 }

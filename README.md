@@ -241,6 +241,43 @@ generic 四选一，跟 `paper_notify.py` 的 `SENDERS` 注册表一致）和 `-
 才真的删除（CLI 无交互，跟 `--confirm-events`/`--rebase` 同一套"确认用显式 flag"
 的既有惯例，不用交互式 y/n）。
 
+### 13. 侦察→内核评估流水线（SPEC-M14-增量.md）
+
+```bash
+quantbrew evaluate recommendations.json --top 3
+quantbrew evaluate recommendations.json --top 3 --confirm-events --library ./my_library
+```
+
+打通 QuantScout（选股侦察，独立仓库）推荐清单到 QuantBrew 验证的最后一环——两项目
+仍只以**文件契约**衔接：`evaluate` 只读一份 QuantScout 产出的推荐清单 JSON（结构见
+其 `docs/PRD-选股侦察.md` §0：`{as_of, candidates: [{symbol, score, reasons}]}`），
+零代码依赖。对清单里前 `--top N`（默认 5，按清单原始顺序，不按 score 重排）个候选
+逐个跑：
+
+1. **接入**：等价 `add-symbol`（复用同一个模块，事件闸门/回滚/幂等语义完全一致，
+   未 `--confirm-events` 时该标的标记"待确认事件"，跳过评估但不中断整批）。
+2. **标准评估电池**（每个候选完全相同的流程，结果才可以横向比较）：基准 =
+   该标的 `buy_and_hold`；择时 = `mean_reversion`（`lookback=20,entry_z=-2.0,
+   exit_z=0.0,weight=0.95`）的 walk-forward（`train_days=504,test_days=126`，
+   网格 `lookback∈{10,20,40}`）+ 显著性检验（bootstrap 2000 次，seed 42）。
+   历史交易日数 `< train_days+test_days+warmup_days`（504+126+46=676）的标的
+   直接判"数据不足"，不硬跑一次注定预热不够的 walk-forward。
+3. **终端裁决表**：代码 | 侦察分 | OOS超额 | P(超额>0) | 校正p | 判级。**判级规则
+   写死，不随数据变化**：
+   - **★★ 候选** = P(超额>0) ≥ 85% 且校正后 p ≤ 0.15
+   - **★ 观察** = P(超额>0) ≥ 70%（不满足 ★★ 的条件）
+   - **✗ 淘汰** = 其余
+   - 特殊判级：数据不足（历史太短）、待确认事件（事件闸门拦停）、评估失败（附原因，
+     单标的失败不中断整批）
+   - **判级仅为筛选参考，★★ 候选须再经模拟盘 20 交易日验证再拍板——本命令不会
+     自动把任何候选加进模拟盘（人拍板原则）。**
+4. **归档**：每次运行都写 `evaluations/{清单as_of}_{清单指纹}.json`（provenance
+   回链：来源清单文件路径 + 指纹 + 该标的在**原始清单**里的排名，不是 `--top`
+   子集里的序号），同一份清单重跑会覆盖同一个文件（幂等，不越攒越多）；
+   `--library <dir>` 额外把每个候选的 walk-forward 结果按既有策略库格式入库
+   （`StrategyConfig` 用网格里全历史最优的参数，`Metrics` 用真实 OOS 表现，不是
+   那组参数自己在全历史上可能虚高的账面数字）。
+
 ## 配置从哪抄
 
 - `configs/TEMPLATE-注释版.toml`——全字段带中文注释的教学模板，直接复制改造。
@@ -263,6 +300,7 @@ generic 四选一，跟 `paper_notify.py` 的 `SENDERS` 注册表一致）和 `-
 | `quantbrew paper init/step/status <config>` | A股模拟盘：建立/每日重跑对账/查看台账摘要 |
 | `quantbrew add-symbol <代码>... [--confirm-events]` | 一键接入新标的（抓取+四项验证+写数据文件） |
 | `quantbrew notify set/show/test/off` | webhook 通知配置管理（打码显示，权限 600） |
+| `quantbrew evaluate <清单.json> [--top N] [--confirm-events] [--library]` | 侦察清单→接入→标准评估→裁决表 |
 | `quantbrew schema` | 输出配置 JSON Schema |
 
 ## 数据从哪来

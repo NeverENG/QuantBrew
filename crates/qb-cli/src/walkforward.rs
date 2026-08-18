@@ -296,10 +296,31 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
         )
     })?;
 
+    let report = compute_walkforward_report(&cfg, &market_data)?;
+
+    println!("{}", render_report(&report));
+
+    if let Some(out_path) = out {
+        let json = serde_json::to_string_pretty(&report).context("序列化 walkforward 报告 JSON 失败")?;
+        std::fs::write(out_path, &json).with_context(|| format!("写入 {} 失败", out_path.display()))?;
+        println!("报告已写入: {}", out_path.display());
+    }
+
+    Ok(())
+}
+
+/// 抽出的纯计算核心（SPEC-M14-增量.md："评估走 run_backtest/walkforward 既有装配，
+/// 不造第二套"）：`walkforward_cmd`（CLI 入口，负责加载/校验配置、打印、落盘）和
+/// `evaluate`（编排层，每个候选标的现造一份 walk-forward 配置、拿到 `WalkForwardReport`
+/// 后只读关键数字组裁决表，不需要终端渲染/落盘）共用这一个函数——两处如果各自维护
+/// 一份"怎么跑 walk-forward"的逻辑，后续任何一处修一个 bug 都可能悄悄分叉，见项目
+/// 一贯的"零胶水/不造第二套装配"纪律。要求调用方自己先校验过 `cfg.walkforward.is_some()`
+/// （`validate_walkforward_config` 或 `evaluate` 自己拼出的配置本来就带着这个字段）。
+pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_data::MarketData) -> anyhow::Result<WalkForwardReport> {
     let wf_cfg = cfg
         .walkforward
         .as_ref()
-        .expect("validate_walkforward_config 已确认 [walkforward] 存在");
+        .expect("调用方需要先确认 [walkforward] 存在（validate_walkforward_config 或自己拼的配置）");
 
     let dates = market_data.dates();
     if dates.len() < wf_cfg.warmup_days + wf_cfg.train_days + wf_cfg.test_days {
@@ -355,9 +376,9 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
         //    §5 残留问题的裁决，见模块顶部注释）。
         let mut row_scores = Vec::with_capacity(wf_cfg.grid.len());
         for (gi, grid_cfg) in wf_cfg.grid.iter().enumerate() {
-            let (candidate_md, candidate_tsd) = slice_for_candidate(&market_data, grid_cfg, train_ext_start, train_end, train_trade_start);
+            let (candidate_md, candidate_tsd) = slice_for_candidate(market_data, grid_cfg, train_ext_start, train_end, train_trade_start);
             let rr = crate::backtest::run_backtest(
-                &cfg,
+                cfg,
                 &candidate_md,
                 grid_cfg,
                 &format!("wf-train-w{widx}-g{gi}"),
@@ -373,15 +394,15 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
         // 2. 选中的参数在测试段独立回测（记录逐日收益供 OOS 拼接），同样按
         //    `slice_for_candidate` 门控。
         let winning_cfg = &wf_cfg.grid[best_idx];
-        let (test_md, test_tsd) = slice_for_candidate(&market_data, winning_cfg, test_ext_start, test_end, test_trade_start);
-        let test_rr = crate::backtest::run_backtest(&cfg, &test_md, winning_cfg, &format!("wf-test-w{widx}"), test_tsd, crate::backtest::Role::Strategy)?;
+        let (test_md, test_tsd) = slice_for_candidate(market_data, winning_cfg, test_ext_start, test_end, test_trade_start);
+        let test_rr = crate::backtest::run_backtest(cfg, &test_md, winning_cfg, &format!("wf-test-w{widx}"), test_tsd, crate::backtest::Role::Strategy)?;
         let test_metrics = qb_report::compute_metrics(&test_rr);
         append_daily_returns(&mut oos_returns, &test_rr.equity_curve, cfg.engine.initial_cash);
 
         // 3. 基准策略在同一测试段独立回测（对照 A 的原始材料），同样门控。
-        let (bench_md, bench_tsd) = slice_for_candidate(&market_data, &cfg.benchmark, test_ext_start, test_end, test_trade_start);
+        let (bench_md, bench_tsd) = slice_for_candidate(market_data, &cfg.benchmark, test_ext_start, test_end, test_trade_start);
         let bench_rr = crate::backtest::run_backtest(
-            &cfg,
+            cfg,
             &bench_md,
             &cfg.benchmark,
             &format!("wf-bench-w{widx}"),
@@ -421,7 +442,7 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
     // 传 `None`。
     let mut full_sample_scores = Vec::with_capacity(wf_cfg.grid.len());
     for (gi, grid_cfg) in wf_cfg.grid.iter().enumerate() {
-        let rr = crate::backtest::run_backtest(&cfg, &market_data, grid_cfg, &format!("wf-fullsample-g{gi}"), None, crate::backtest::Role::Strategy)?;
+        let rr = crate::backtest::run_backtest(cfg, market_data, grid_cfg, &format!("wf-fullsample-g{gi}"), None, crate::backtest::Role::Strategy)?;
         let m = qb_report::compute_metrics(&rr);
         full_sample_scores.push(metric_value(&m, &wf_cfg.metric));
     }
@@ -436,8 +457,8 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
     for w in &windows {
         let (test_ext_start, test_end) = slice_dates(dates, w.test_extended);
         let test_trade_start = dates[w.test_live_start];
-        let (test_md, test_tsd) = slice_for_candidate(&market_data, &control_b_cfg, test_ext_start, test_end, test_trade_start);
-        let rr = crate::backtest::run_backtest(&cfg, &test_md, &control_b_cfg, "wf-controlb", test_tsd, crate::backtest::Role::Strategy)?;
+        let (test_md, test_tsd) = slice_for_candidate(market_data, &control_b_cfg, test_ext_start, test_end, test_trade_start);
+        let rr = crate::backtest::run_backtest(cfg, &test_md, &control_b_cfg, "wf-controlb", test_tsd, crate::backtest::Role::Strategy)?;
         append_daily_returns(&mut control_b_returns, &rr.equity_curve, cfg.engine.initial_cash);
     }
     let control_b_equity_curve = compound_returns_to_curve(&control_b_returns, cfg.engine.initial_cash);
@@ -494,8 +515,8 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
             for w in &windows {
                 let (test_ext_start, test_end) = slice_dates(dates, w.test_extended);
                 let test_trade_start = dates[w.test_live_start];
-                let (test_md, test_tsd) = slice_for_candidate(&market_data, grid_cfg, test_ext_start, test_end, test_trade_start);
-                let rr = crate::backtest::run_backtest(&cfg, &test_md, grid_cfg, "wf-sig-candidate", test_tsd, crate::backtest::Role::Strategy)?;
+                let (test_md, test_tsd) = slice_for_candidate(market_data, grid_cfg, test_ext_start, test_end, test_trade_start);
+                let rr = crate::backtest::run_backtest(cfg, &test_md, grid_cfg, "wf-sig-candidate", test_tsd, crate::backtest::Role::Strategy)?;
                 append_daily_returns(&mut returns, &rr.equity_curve, cfg.engine.initial_cash);
             }
             if returns.len() != bench_vals.len() {
@@ -563,15 +584,7 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
         reality_check_best_params_summary,
     };
 
-    println!("{}", render_report(&report));
-
-    if let Some(out_path) = out {
-        let json = serde_json::to_string_pretty(&report).context("序列化 walkforward 报告 JSON 失败")?;
-        std::fs::write(out_path, &json).with_context(|| format!("写入 {} 失败", out_path.display()))?;
-        println!("报告已写入: {}", out_path.display());
-    }
-
-    Ok(())
+    Ok(report)
 }
 
 fn fmt_pct(x: f64) -> String {

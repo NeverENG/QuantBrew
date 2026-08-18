@@ -26,18 +26,21 @@ const SCRIPT_PATH: &str = "scripts/process_m3_target.py";
 const SHORT_HISTORY_DAYS: i64 = 365;
 
 /// 代码规范化结果：`code` 是纯 6 位数字（用于文件名/展示），`sym` 是带市场前缀的
-/// 腾讯接口符号（用于喂给 `process_m3_target.py`）。
+/// 腾讯接口符号（用于喂给 `process_m3_target.py`）。`pub(crate)`：SPEC-M14-增量.md
+/// 的 `evaluate` 命令复用这个类型 + `normalize_code`/`process_one`——"接入走
+/// add_symbol 模块，不造第二套"（契约原文），同一个 crate 内提升可见性即可，不需要
+/// 拆一个独立的公共 API。
 #[derive(Debug, Clone, PartialEq)]
-struct NormalizedCode {
-    code: String,
-    sym: String,
+pub(crate) struct NormalizedCode {
+    pub(crate) code: String,
+    pub(crate) sym: String,
 }
 
 /// SPEC-M10-M11-增量.md M10 第 1 条："6 位数字自动推断市场前缀（6 开头→sh，0/3 开头
 /// →sz），也接受显式 sh/sz 前缀。" 前缀推断规则跟 `scripts/daily_update.py` 里手写的
 /// `SYMBOL_MAP`（该脚本目前的 10 个标的：6 开头全是 sh，0/3 开头全是 sz）一致，
 /// 不是凭空发明的规则。
-fn normalize_code(raw: &str) -> Result<NormalizedCode, String> {
+pub(crate) fn normalize_code(raw: &str) -> Result<NormalizedCode, String> {
     let lower = raw.trim().to_lowercase();
 
     if let Some(digits) = lower.strip_prefix("sh").or_else(|| lower.strip_prefix("sz")) {
@@ -74,11 +77,11 @@ fn normalize_code(raw: &str) -> Result<NormalizedCode, String> {
     })
 }
 
-fn daily_path(code: &str) -> PathBuf {
+pub(crate) fn daily_path(code: &str) -> PathBuf {
     Path::new(DATA_DIR).join(format!("{code}_daily.csv"))
 }
 
-fn events_path(code: &str) -> PathBuf {
+pub(crate) fn events_path(code: &str) -> PathBuf {
     Path::new(DATA_DIR).join(format!("{code}_events.csv"))
 }
 
@@ -168,7 +171,12 @@ cooldown_days = 10
     )
 }
 
-enum Outcome {
+/// `pub(crate)`：`evaluate`（SPEC-M14-增量.md）复用这个类型——两个命令共享同一套
+/// "接入结果"分类，不各自发明一套。`evaluate` 需要"历史是否够长"这类数据时，直接
+/// 在接入成功后自己再 `qb_data::load_market_data` 一次（本来评估电池也要加载这份
+/// 数据），不需要 `Added` 额外携带 rows/date_range——单一数据来源（磁盘上的 CSV），
+/// 不是"这里返回一份、那里再读一份、两边可能不一致"。
+pub(crate) enum Outcome {
     AlreadyExists,
     Blocked { reason_summary: String },
     Added,
@@ -177,8 +185,12 @@ enum Outcome {
 
 /// 处理单个（已规范化的）代码。返回 `Ok(Outcome)`——包括"闸门拦停"/"数据本身被隔离"
 /// 这些"命令本身没有崩，只是这个标的没能成功接入"的情形——只有真正意外的失败（子进程
-/// 起不来、JSON 解不出来、当前目录不对）才走 `Err`。
-fn process_one(python_bin: &str, normalized: &NormalizedCode, confirm_events: bool) -> anyhow::Result<Outcome> {
+/// 起不来、JSON 解不出来、当前目录不对）才走 `Err`。`verbose`：`add-symbol` 自己传
+/// `true`（既有的完整四项验证展示 + 下一步配置片段，零回归）；`evaluate`
+/// （SPEC-M14-增量.md）传 `false`——评估流水线批量跑多个标的时，每个标的都打印一遍
+/// "下一步配置片段"是噪声（`evaluate` 自己接着就要跑评估，不需要这个建议），只保留
+/// 评估流程自己需要的返回值。
+pub(crate) fn process_one(python_bin: &str, normalized: &NormalizedCode, confirm_events: bool, verbose: bool) -> anyhow::Result<Outcome> {
     let code = &normalized.code;
     let daily = daily_path(code);
     let events = events_path(code);
@@ -249,27 +261,29 @@ fn process_one(python_bin: &str, normalized: &NormalizedCode, confirm_events: bo
     let sanity_issues = result.get("sanity_issues").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
     let matched_event_dates = result.get("matched_event_dates").and_then(|v| v.as_u64()).unwrap_or(0);
 
-    println!("标的 {code}（{}）接入成功：", normalized.sym);
-    println!("  1) 数据质检: 通过（{rows} 行行情，{first_date} ~ {last_date}）");
-    match rel_diff {
-        Some(d) => println!("  2) 实时锚点对比: 相对差 {:.4}%", d * 100.0),
-        None => println!("  2) 实时锚点对比: 实时行情抓取失败，跳过（不影响已写入的历史数据）"),
-    }
-    println!(
-        "  3) 事件 sanity: {} 项提示（{} 条事件，其中 {} 条的除权日落在行情日期轴内）",
-        sanity_issues,
-        event_rows.len(),
-        matched_event_dates
-    );
-    println!("  4) 独立重构验证: 最大相对偏差 {max_recon:.2e}（从磁盘重新读回文件计算，不是内存里的中间结果）");
-    println!("  已写入: {} / {}", daily.display(), events.display());
+    if verbose {
+        println!("标的 {code}（{}）接入成功：", normalized.sym);
+        println!("  1) 数据质检: 通过（{rows} 行行情，{first_date} ~ {last_date}）");
+        match rel_diff {
+            Some(d) => println!("  2) 实时锚点对比: 相对差 {:.4}%", d * 100.0),
+            None => println!("  2) 实时锚点对比: 实时行情抓取失败，跳过（不影响已写入的历史数据）"),
+        }
+        println!(
+            "  3) 事件 sanity: {} 项提示（{} 条事件，其中 {} 条的除权日落在行情日期轴内）",
+            sanity_issues,
+            event_rows.len(),
+            matched_event_dates
+        );
+        println!("  4) 独立重构验证: 最大相对偏差 {max_recon:.2e}（从磁盘重新读回文件计算，不是内存里的中间结果）");
+        println!("  已写入: {} / {}", daily.display(), events.display());
 
-    let warning = short_history_warning(&first_date, &last_date, rows);
-    if let Some(w) = &warning {
-        println!("{}", color::warn(w, color::stdout_colorize()));
-    }
+        let warning = short_history_warning(&first_date, &last_date, rows);
+        if let Some(w) = &warning {
+            println!("{}", color::warn(w, color::stdout_colorize()));
+        }
 
-    println!("\n下一步（最小可跑的持仓管理配置，复制保存为 .toml 即可）：\n{}", next_step_snippet(code));
+        println!("\n下一步（最小可跑的持仓管理配置，复制保存为 .toml 即可）：\n{}", next_step_snippet(code));
+    }
 
     Ok(Outcome::Added)
 }
@@ -335,7 +349,7 @@ pub fn add_symbol_cmd(codes: &[String], confirm_events: bool) -> anyhow::Result<
                 continue;
             }
         };
-        match process_one("python3", &normalized, confirm_events) {
+        match process_one("python3", &normalized, confirm_events, true) {
             Ok(Outcome::AlreadyExists) => {
                 println!(
                     "标的 {} 已存在于 {}，不重复抓取（幂等）。如果想强制刷新已有数据，用 \

@@ -5,6 +5,7 @@ mod add_symbol;
 mod backtest;
 mod color;
 mod config;
+mod evaluate;
 mod library;
 mod notify;
 mod paper;
@@ -177,6 +178,32 @@ scripts/paper_daily.sh）跑一次 `quantbrew paper step <config>`，不传 --as
         #[command(subcommand)]
         action: NotifyAction,
     },
+    /// 侦察→内核评估流水线（SPEC-M14-增量.md）：读 QuantScout 推荐清单，逐个标的
+    /// 接入 + 标准评估电池 + 裁决表。
+    #[command(after_help = "示例：
+  quantbrew evaluate recommendations.json --top 3
+  quantbrew evaluate recommendations.json --top 3 --confirm-events --library ./my_library
+
+输入是 QuantScout 产出的推荐清单 JSON（结构见其 docs/PRD-选股侦察.md §0：
+{as_of, candidates: [{symbol, score, reasons}]}），只读那份文件，不依赖 QuantScout
+的代码。评估电池对每个候选跑同一套标准流程：buy_and_hold 基准 + mean_reversion
+(lookback=20,entry_z=-2.0,exit_z=0.0,weight=0.95) 的 walk-forward
+（train=504/test=126,网格 lookback∈{10,20,40}）+ 显著性检验，判级规则/阈值见
+README「侦察→内核评估流水线」一节。单标的失败/待确认事件/历史不足都不会中断整批，
+终端裁决表 + evaluations/{as_of}_{清单指纹}.json 归档里都会如实体现。")]
+    Evaluate {
+        /// QuantScout 推荐清单 JSON 路径。
+        recommendations: PathBuf,
+        /// 评估清单里的前 N 个候选（按清单原始顺序，不是按 score 重新排序）。
+        #[arg(long, default_value_t = evaluate::DEFAULT_TOP)]
+        top: usize,
+        /// 放行接入阶段检出的新公司行为事件（语义同 `add-symbol --confirm-events`）。
+        #[arg(long)]
+        confirm_events: bool,
+        /// 同时把每个候选的评估结果写入策略库（同 `run --library`）。
+        #[arg(long)]
+        library: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -255,6 +282,9 @@ fn main() -> ExitCode {
             NotifyAction::Test => notify::test_cmd(Path::new(".")),
             NotifyAction::Off { yes } => notify::off_cmd(Path::new("."), yes),
         },
+        Command::Evaluate { recommendations, top, confirm_events, library } => {
+            evaluate::evaluate_cmd(&recommendations, top, confirm_events, library.as_deref())
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
