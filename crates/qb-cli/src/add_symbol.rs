@@ -43,7 +43,10 @@ pub(crate) struct NormalizedCode {
 pub(crate) fn normalize_code(raw: &str) -> Result<NormalizedCode, String> {
     let lower = raw.trim().to_lowercase();
 
-    if let Some(digits) = lower.strip_prefix("sh").or_else(|| lower.strip_prefix("sz")) {
+    if let Some(digits) = lower
+        .strip_prefix("sh")
+        .or_else(|| lower.strip_prefix("sz"))
+    {
         let market = &lower[..2];
         if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_digit()) {
             return Err(format!(
@@ -104,7 +107,8 @@ fn invoke_process_m3(python_bin: &str, code: &str, sym: &str) -> anyhow::Result<
         })?;
 
     let stdout_text = String::from_utf8_lossy(&output.stdout).to_string();
-    let mut stream = serde_json::Deserializer::from_str(&stdout_text).into_iter::<serde_json::Value>();
+    let mut stream =
+        serde_json::Deserializer::from_str(&stdout_text).into_iter::<serde_json::Value>();
     match stream.next() {
         Some(Ok(value)) => Ok(value),
         Some(Err(e)) => anyhow::bail!(
@@ -190,7 +194,12 @@ pub(crate) enum Outcome {
 /// （SPEC-M14-增量.md）传 `false`——评估流水线批量跑多个标的时，每个标的都打印一遍
 /// "下一步配置片段"是噪声（`evaluate` 自己接着就要跑评估，不需要这个建议），只保留
 /// 评估流程自己需要的返回值。
-pub(crate) fn process_one(python_bin: &str, normalized: &NormalizedCode, confirm_events: bool, verbose: bool) -> anyhow::Result<Outcome> {
+pub(crate) fn process_one(
+    python_bin: &str,
+    normalized: &NormalizedCode,
+    confirm_events: bool,
+    verbose: bool,
+) -> anyhow::Result<Outcome> {
     let code = &normalized.code;
     let daily = daily_path(code);
     let events = events_path(code);
@@ -201,21 +210,32 @@ pub(crate) fn process_one(python_bin: &str, normalized: &NormalizedCode, confirm
 
     let daily_existed_before = daily.exists();
     let events_existed_before = events.exists();
-    debug_assert!(!daily_existed_before, "上面已经 return 过了，这里不可能为 true");
+    debug_assert!(
+        !daily_existed_before,
+        "上面已经 return 过了，这里不可能为 true"
+    );
 
     let result = invoke_process_m3(python_bin, code, &normalized.sym)?;
-    let status = result.get("status").and_then(|v| v.as_str()).unwrap_or("unknown");
+    let status = result
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
 
     match status {
         "passed" => {}
         "isolated" | "error" | "no_data" => {
-            let reason = result.get("reason").and_then(|v| v.as_str()).unwrap_or("未知原因（脚本未给出 reason 字段）");
+            let reason = result
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("未知原因（脚本未给出 reason 字段）");
             return Ok(Outcome::Rejected {
                 reason: friendly_isolation_reason(status, reason),
             });
         }
         other => {
-            anyhow::bail!("{SCRIPT_PATH} 返回了未知的 status=\"{other}\"（既不是 passed/isolated/error/no_data）: {result}");
+            anyhow::bail!(
+                "{SCRIPT_PATH} 返回了未知的 status=\"{other}\"（既不是 passed/isolated/error/no_data）: {result}"
+            );
         }
     }
 
@@ -226,9 +246,13 @@ pub(crate) fn process_one(python_bin: &str, normalized: &NormalizedCode, confirm
     // `qb_data::load_events_csv`——跟引擎自己加载公司行为事件走的是同一个函数，不会
     // 出现"两处各自解析、悄悄分叉"的风险。
     let symbol = qb_core::Symbol::from(code.clone());
-    let event_rows = qb_data::load_events_csv(&events, &symbol, CheckMode::Lenient).map_err(|e| {
-        anyhow::anyhow!("读取刚写入的 {} 失败: {e}（这不应该发生：脚本自己也会独立重构验证这份文件）", events.display())
-    })?;
+    let event_rows =
+        qb_data::load_events_csv(&events, &symbol, CheckMode::Lenient).map_err(|e| {
+            anyhow::anyhow!(
+                "读取刚写入的 {} 失败: {e}（这不应该发生：脚本自己也会独立重构验证这份文件）",
+                events.display()
+            )
+        })?;
 
     if !event_rows.is_empty() && !confirm_events {
         // 闸门拦停：回滚"这次调用之前不存在"的文件，不动本来就存在的（这里已知两个
@@ -240,26 +264,51 @@ pub(crate) fn process_one(python_bin: &str, normalized: &NormalizedCode, confirm
         if !events_existed_before && events.exists() {
             let _ = std::fs::remove_file(&events);
         }
-        let mut summary = format!("检出 {} 条公司行为事件（默认拦停，写入已回滚）：\n", event_rows.len());
+        let mut summary = format!(
+            "检出 {} 条公司行为事件（默认拦停，写入已回滚）：\n",
+            event_rows.len()
+        );
         for e in &event_rows {
-            summary.push_str(&format!("  {}  现金分红 {:.4} 元/股  送转比 {:.4}\n", e.ex_date, e.cash_per_share, e.share_ratio));
+            summary.push_str(&format!(
+                "  {}  现金分红 {:.4} 元/股  送转比 {:.4}\n",
+                e.ex_date, e.cash_per_share, e.share_ratio
+            ));
         }
-        summary.push_str(&format!("下一步：核对以上事件后，重新运行 `quantbrew add-symbol {code} --confirm-events`"));
-        return Ok(Outcome::Blocked { reason_summary: summary });
+        summary.push_str(&format!(
+            "下一步：核对以上事件后，重新运行 `quantbrew add-symbol {code} --confirm-events`"
+        ));
+        return Ok(Outcome::Blocked {
+            reason_summary: summary,
+        });
     }
 
     // 放行（无事件，或已 --confirm-events）：整理"四项验证结果透传显示"。
     let rows = result.get("rows").and_then(|v| v.as_u64()).unwrap_or(0);
     let date_range = result.get("date_range").and_then(|v| v.as_array());
     let (first_date, last_date) = match date_range {
-        Some(arr) if arr.len() == 2 => (arr[0].as_str().unwrap_or("?").to_string(), arr[1].as_str().unwrap_or("?").to_string()),
+        Some(arr) if arr.len() == 2 => (
+            arr[0].as_str().unwrap_or("?").to_string(),
+            arr[1].as_str().unwrap_or("?").to_string(),
+        ),
         _ => ("?".to_string(), "?".to_string()),
     };
     let anchor = result.get("anchor");
-    let rel_diff = anchor.and_then(|a| a.get("rel_diff")).and_then(|v| v.as_f64());
-    let max_recon = result.get("max_reconstruction_rel_dev").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
-    let sanity_issues = result.get("sanity_issues").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
-    let matched_event_dates = result.get("matched_event_dates").and_then(|v| v.as_u64()).unwrap_or(0);
+    let rel_diff = anchor
+        .and_then(|a| a.get("rel_diff"))
+        .and_then(|v| v.as_f64());
+    let max_recon = result
+        .get("max_reconstruction_rel_dev")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(f64::NAN);
+    let sanity_issues = result
+        .get("sanity_issues")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let matched_event_dates = result
+        .get("matched_event_dates")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
 
     if verbose {
         println!("标的 {code}（{}）接入成功：", normalized.sym);
@@ -274,7 +323,9 @@ pub(crate) fn process_one(python_bin: &str, normalized: &NormalizedCode, confirm
             event_rows.len(),
             matched_event_dates
         );
-        println!("  4) 独立重构验证: 最大相对偏差 {max_recon:.2e}（从磁盘重新读回文件计算，不是内存里的中间结果）");
+        println!(
+            "  4) 独立重构验证: 最大相对偏差 {max_recon:.2e}（从磁盘重新读回文件计算，不是内存里的中间结果）"
+        );
         println!("  已写入: {} / {}", daily.display(), events.display());
 
         let warning = short_history_warning(&first_date, &last_date, rows);
@@ -282,7 +333,10 @@ pub(crate) fn process_one(python_bin: &str, normalized: &NormalizedCode, confirm
             println!("{}", color::warn(w, color::stdout_colorize()));
         }
 
-        println!("\n下一步（最小可跑的持仓管理配置，复制保存为 .toml 即可）：\n{}", next_step_snippet(code));
+        println!(
+            "\n下一步（最小可跑的持仓管理配置，复制保存为 .toml 即可）：\n{}",
+            next_step_snippet(code)
+        );
     }
 
     Ok(Outcome::Added)
@@ -294,9 +348,13 @@ fn friendly_isolation_reason(status: &str, reason: &str) -> String {
             format!("网络请求失败：{reason}。下一步：检查网络连接，稍后重试。")
         }
         "isolated" if reason.contains("无重叠原始价") => {
-            format!("未找到该代码的行情数据（{reason}）。下一步：核对代码是否正确、是否已上市——刚上市不足几个月的新股也可能出现这个情况，过一段时间再试。")
+            format!(
+                "未找到该代码的行情数据（{reason}）。下一步：核对代码是否正确、是否已上市——刚上市不足几个月的新股也可能出现这个情况，过一段时间再试。"
+            )
         }
-        "no_data" => format!("本次抓取无数据：{reason}。下一步：稍后重试（通常是接口临时故障，不是代码本身有问题）。"),
+        "no_data" => format!(
+            "本次抓取无数据：{reason}。下一步：稍后重试（通常是接口临时故障，不是代码本身有问题）。"
+        ),
         _ => format!("数据被隔离，未写入文件：{reason}"),
     }
 }
@@ -365,11 +423,19 @@ pub fn add_symbol_cmd(codes: &[String], confirm_events: bool) -> anyhow::Result<
                 had_failure = true;
             }
             Ok(Outcome::Rejected { reason }) => {
-                eprintln!("标的 {} 未接入: {}", normalized.code, color::error(&reason, color::stderr_colorize()));
+                eprintln!(
+                    "标的 {} 未接入: {}",
+                    normalized.code,
+                    color::error(&reason, color::stderr_colorize())
+                );
                 had_failure = true;
             }
             Err(e) => {
-                eprintln!("标的 {} 处理失败: {}", normalized.code, color::error(&format!("{e:#}"), color::stderr_colorize()));
+                eprintln!(
+                    "标的 {} 处理失败: {}",
+                    normalized.code,
+                    color::error(&format!("{e:#}"), color::stderr_colorize())
+                );
                 had_failure = true;
             }
         }
@@ -409,7 +475,10 @@ mod tests {
     fn normalize_code_rejects_unknown_leading_digit() {
         let err = normalize_code("700000").unwrap_err();
         assert!(err.contains("无法从代码"), "{err}");
-        assert!(err.contains("sh700000") || err.contains("sz700000"), "{err}");
+        assert!(
+            err.contains("sh700000") || err.contains("sz700000"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -424,7 +493,12 @@ mod tests {
     /// 友好（不是裸的 `os error 2`）。
     #[test]
     fn invoke_process_m3_gives_friendly_error_when_python_binary_is_missing() {
-        let err = invoke_process_m3("/definitely/not/a/real/python3/binary", "600941", "sh600941").unwrap_err();
+        let err = invoke_process_m3(
+            "/definitely/not/a/real/python3/binary",
+            "600941",
+            "sh600941",
+        )
+        .unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("确认 python3 已安装"), "{msg}");
     }
@@ -449,7 +523,8 @@ print("  2020-01-01  D=1.0000  s=1.0000  (dividend)")
             return;
         };
         let stdout_text = String::from_utf8_lossy(&output.stdout).to_string();
-        let mut stream = serde_json::Deserializer::from_str(&stdout_text).into_iter::<serde_json::Value>();
+        let mut stream =
+            serde_json::Deserializer::from_str(&stdout_text).into_iter::<serde_json::Value>();
         let value = stream.next().unwrap().unwrap();
         assert_eq!(value["status"], "passed");
         assert_eq!(value["rows"], 42);
@@ -466,33 +541,57 @@ print("  2020-01-01  D=1.0000  s=1.0000  (dividend)")
     /// 回测，全程复用既有仓库数据（600519，已经在仓库里、经过质检）。
     #[test]
     fn generated_snippet_parses_validates_and_backtests() {
+        // D18（M16 技术打磨）："同 D16 对 notify.rs 的修法"——不碰
+        // `std::env::set_current_dir`（进程全局状态，`#[test]` 默认并行跑，多个
+        // 测试各自切目录会互相踩；D16 已经在 notify.rs 上根除过一次，这里是 grep
+        // 全库发现的第二处，同一条修法：把"相对于仓库根目录"的相对路径原地替换成
+        // 绝对路径，而不是把整个进程的当前目录切过去再切回来）。
+        // `next_step_snippet` 生成给真实用户看的片段本身必须保持相对路径（用户从
+        // 仓库根目录运行 `quantbrew` 是既有约定，见 README），这里只对**测试用的
+        // 副本**做替换，不改函数本身的输出。
         let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(|p| p.parent())
             .expect("crates/qb-cli 的两级父目录应该是仓库根目录")
             .to_path_buf();
-        let cwd_guard = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&workspace_root).expect("切换到仓库根目录失败");
 
         let snippet = next_step_snippet("600519");
-        let tmp = std::env::temp_dir().join(format!("qb-add-symbol-snippet-test-{}.toml", std::process::id()));
+        let snippet = snippet.replace(
+            "data/ashare/",
+            &format!("{}/data/ashare/", workspace_root.display()),
+        );
+        let tmp = std::env::temp_dir().join(format!(
+            "qb-add-symbol-snippet-test-{}.toml",
+            std::process::id()
+        ));
         std::fs::write(&tmp, &snippet).unwrap();
 
         let cfg = crate::config::load_config(&tmp).expect("生成的配置应该能被解析");
         crate::validate::validate_config(&cfg).expect("生成的配置应该通过校验");
 
-        let files: std::collections::BTreeMap<qb_core::Symbol, std::path::PathBuf> =
-            cfg.data.files.iter().map(|(s, p)| (qb_core::Symbol::from(s.clone()), p.clone())).collect();
-        let market_data = qb_data::load_market_data(&files, qb_data::CheckMode::Strict, cfg.data.sanity.as_ref())
-            .expect("生成的配置引用的既有仓库数据应该能加载");
+        let files: std::collections::BTreeMap<qb_core::Symbol, std::path::PathBuf> = cfg
+            .data
+            .files
+            .iter()
+            .map(|(s, p)| (qb_core::Symbol::from(s.clone()), p.clone()))
+            .collect();
+        let market_data =
+            qb_data::load_market_data(&files, qb_data::CheckMode::Strict, cfg.data.sanity.as_ref())
+                .expect("生成的配置引用的既有仓库数据应该能加载");
         let strat_cfg = cfg.strategy.as_ref().expect("已校验过 [strategy] 存在");
-        let strategy_result = crate::backtest::run_backtest(&cfg, &market_data, strat_cfg, "strategy", None, crate::backtest::Role::Strategy)
-            .expect("生成的配置应该能真的跑完一次回测（不是空转）");
+        let strategy_result = crate::backtest::run_backtest(
+            &cfg,
+            &market_data,
+            strat_cfg,
+            "strategy",
+            None,
+            crate::backtest::Role::Strategy,
+        )
+        .expect("生成的配置应该能真的跑完一次回测（不是空转）");
         // 至少要有权益曲线（哪怕全程空仓，equity_curve 也不会是空的——真正要防的是
         // "配置直接跑崩"或"策略在 n=1 截面上退化"这类问题，不是断言一定发生交易）。
         assert!(!strategy_result.equity_curve.is_empty());
 
         std::fs::remove_file(&tmp).ok();
-        std::env::set_current_dir(&cwd_guard).unwrap();
     }
 }

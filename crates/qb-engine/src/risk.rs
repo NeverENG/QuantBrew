@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use chrono::NaiveDate;
-use qb_core::{Bar, Portfolio, RiskEvent, Signal, Symbol};
+use qb_core::{Bar, Portfolio, RiskEvent, RiskEventKind, Signal, Symbol};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConcentrationConfig {
@@ -126,7 +126,12 @@ impl RiskOverlay {
         // 提前判断不改变"没有触发时"的行为：触发与否只看权益/峰值，跟集中度钳制/
         // 波动率缩放的中间结果无关，先判断和按 SPEC 字面顺序放在最后判断，结果等价。
         if let Some(dd_cfg) = self.cfg.drawdown {
-            let snapshot = DaySnapshot { date, portfolio, today_bars, equity };
+            let snapshot = DaySnapshot {
+                date,
+                portfolio,
+                today_bars,
+                equity,
+            };
             if let Some(forced) = self.drawdown_gate(&signals, &snapshot, dd_cfg, &mut events) {
                 return (forced, events);
             }
@@ -144,11 +149,13 @@ impl RiskOverlay {
             if !clamped.is_empty() {
                 let summary: Vec<String> = clamped
                     .iter()
-                    .map(|(i, before, after)| format!("{}: {before:.4}->{after:.4}", signals[*i].symbol))
+                    .map(|(i, before, after)| {
+                        format!("{}: {before:.4}->{after:.4}", signals[*i].symbol)
+                    })
                     .collect();
                 events.push(RiskEvent {
                     date,
-                    kind: "concentration_clamp".to_string(),
+                    kind: RiskEventKind::ConcentrationClamp,
                     detail: format!(
                         "max_position_weight={}；钳制 {} 个标的：{}",
                         c.max_position_weight,
@@ -163,18 +170,27 @@ impl RiskOverlay {
         if let (Some(v), Some(scale)) = (self.cfg.vol_target, vol_scale)
             && scale < 1.0 - 1e-12
         {
-            let before: Vec<(usize, f64)> = signals.iter().enumerate().map(|(i, s)| (i, s.target_weight)).collect();
+            let before: Vec<(usize, f64)> = signals
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i, s.target_weight))
+                .collect();
             for s in signals.iter_mut() {
                 s.target_weight *= scale;
             }
             if !before.is_empty() {
                 let summary: Vec<String> = before
                     .iter()
-                    .map(|(i, w)| format!("{}: {w:.4}->{:.4}", signals[*i].symbol, signals[*i].target_weight))
+                    .map(|(i, w)| {
+                        format!(
+                            "{}: {w:.4}->{:.4}",
+                            signals[*i].symbol, signals[*i].target_weight
+                        )
+                    })
                     .collect();
                 events.push(RiskEvent {
                     date,
-                    kind: "vol_target_scale".to_string(),
+                    kind: RiskEventKind::VolTargetScale,
                     detail: format!(
                         "vol_target_annual={}, scale={scale:.6}；{}",
                         v.vol_target_annual,
@@ -231,14 +247,24 @@ impl RiskOverlay {
     /// 回撤熔断闸门：`Some(forced)` 表示"今天要整体覆盖"，`forced` 就是最终该返回的
     /// 信号列表（可能是空的，若持仓和信号都为空）；`None` 表示今天没有触发/不在冷静
     /// 期，外层应该继续走集中度钳制/波动率缩放的正常流程。
-    fn drawdown_gate(&mut self, signals: &[Signal], snap: &DaySnapshot<'_>, dd_cfg: DrawdownConfig, events: &mut Vec<RiskEvent>) -> Option<Vec<Signal>> {
+    fn drawdown_gate(
+        &mut self,
+        signals: &[Signal],
+        snap: &DaySnapshot<'_>,
+        dd_cfg: DrawdownConfig,
+        events: &mut Vec<RiskEvent>,
+    ) -> Option<Vec<Signal>> {
         if self.cooldown_left > 0 {
             let (forced, summary) = force_liquidate_signals(signals, snap);
             if !summary.is_empty() {
                 events.push(RiskEvent {
                     date: snap.date,
-                    kind: "drawdown_cooldown".to_string(),
-                    detail: format!("冷静期内强制清仓（剩余 {} 天）；{}", self.cooldown_left, summary.join(", ")),
+                    kind: RiskEventKind::DrawdownCooldown,
+                    detail: format!(
+                        "冷静期内强制清仓（剩余 {} 天）；{}",
+                        self.cooldown_left,
+                        summary.join(", ")
+                    ),
                 });
             }
             self.cooldown_left -= 1;
@@ -265,7 +291,7 @@ impl RiskOverlay {
                 if !summary.is_empty() {
                     events.push(RiskEvent {
                         date: snap.date,
-                        kind: "drawdown_breaker".to_string(),
+                        kind: RiskEventKind::DrawdownBreaker,
                         detail: format!(
                             "peak={peak:.4}, equity={:.4}, drawdown={:.4}% > max_drawdown={}；{}",
                             snap.equity,
@@ -311,14 +337,25 @@ struct DaySnapshot<'a> {
 /// 返回值：`(强制信号列表, 摘要字符串列表)`；两者都为空表示"没有持仓也没有信号"，
 /// 调用方据此决定要不要产生 `RiskEvent`（沿用既有裁量：没有实际清零任何东西的
 /// 空转日不记录事件，避免"风控干预次数"被冷静期里的沉默日虚增）。
-fn force_liquidate_signals(signals: &[Signal], snap: &DaySnapshot<'_>) -> (Vec<Signal>, Vec<String>) {
+fn force_liquidate_signals(
+    signals: &[Signal],
+    snap: &DaySnapshot<'_>,
+) -> (Vec<Signal>, Vec<String>) {
     let mut before: BTreeMap<Symbol, f64> = BTreeMap::new();
     for (symbol, pos) in &snap.portfolio.positions {
         if pos.shares <= qb_core::EPS {
             continue;
         }
-        let price = snap.today_bars.get(symbol).map(|b| b.close).unwrap_or(pos.avg_cost);
-        let weight = if snap.equity > 0.0 { pos.shares * price / snap.equity } else { 0.0 };
+        let price = snap
+            .today_bars
+            .get(symbol)
+            .map(|b| b.close)
+            .unwrap_or(pos.avg_cost);
+        let weight = if snap.equity > 0.0 {
+            pos.shares * price / snap.equity
+        } else {
+            0.0
+        };
         before.insert(symbol.clone(), weight);
     }
     for s in signals {
@@ -332,7 +369,10 @@ fn force_liquidate_signals(signals: &[Signal], snap: &DaySnapshot<'_>) -> (Vec<S
             target_weight: 0.0,
         })
         .collect();
-    let summary: Vec<String> = before.iter().map(|(sym, w)| format!("{sym}: {w:.4}->0")).collect();
+    let summary: Vec<String> = before
+        .iter()
+        .map(|(sym, w)| format!("{sym}: {w:.4}->0"))
+        .collect();
     (forced, summary)
 }
 
@@ -389,7 +429,13 @@ mod tests {
     #[test]
     fn empty_config_is_identity_transform() {
         let mut overlay = RiskOverlay::new(RiskConfig::default());
-        let (out, events) = overlay.apply(d(1), vec![sig("AAA", 0.9), sig("BBB", 0.0)], 100_000.0, &empty_portfolio(), &empty_bars());
+        let (out, events) = overlay.apply(
+            d(1),
+            vec![sig("AAA", 0.9), sig("BBB", 0.0)],
+            100_000.0,
+            &empty_portfolio(),
+            &empty_bars(),
+        );
         assert_eq!(out, vec![sig("AAA", 0.9), sig("BBB", 0.0)]);
         assert!(events.is_empty());
     }
@@ -399,25 +445,47 @@ mod tests {
     #[test]
     fn concentration_clamp_caps_only_the_signal_above_the_limit() {
         let cfg = RiskConfig {
-            concentration: Some(ConcentrationConfig { max_position_weight: 0.40 }),
+            concentration: Some(ConcentrationConfig {
+                max_position_weight: 0.40,
+            }),
             ..Default::default()
         };
         let mut overlay = RiskOverlay::new(cfg);
-        let (out, events) = overlay.apply(d(1), vec![sig("AAA", 0.60), sig("BBB", 0.30)], 100_000.0, &empty_portfolio(), &empty_bars());
-        assert!((out[0].target_weight - 0.40).abs() < 1e-9, "AAA 应被钳到上限 0.40");
-        assert!((out[1].target_weight - 0.30).abs() < 1e-9, "BBB 低于上限，不变");
+        let (out, events) = overlay.apply(
+            d(1),
+            vec![sig("AAA", 0.60), sig("BBB", 0.30)],
+            100_000.0,
+            &empty_portfolio(),
+            &empty_bars(),
+        );
+        assert!(
+            (out[0].target_weight - 0.40).abs() < 1e-9,
+            "AAA 应被钳到上限 0.40"
+        );
+        assert!(
+            (out[1].target_weight - 0.30).abs() < 1e-9,
+            "BBB 低于上限，不变"
+        );
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].kind, "concentration_clamp");
+        assert_eq!(events[0].kind, RiskEventKind::ConcentrationClamp);
     }
 
     #[test]
     fn concentration_clamp_no_op_when_all_signals_within_limit() {
         let cfg = RiskConfig {
-            concentration: Some(ConcentrationConfig { max_position_weight: 0.40 }),
+            concentration: Some(ConcentrationConfig {
+                max_position_weight: 0.40,
+            }),
             ..Default::default()
         };
         let mut overlay = RiskOverlay::new(cfg);
-        let (out, events) = overlay.apply(d(1), vec![sig("AAA", 0.30)], 100_000.0, &empty_portfolio(), &empty_bars());
+        let (out, events) = overlay.apply(
+            d(1),
+            vec![sig("AAA", 0.30)],
+            100_000.0,
+            &empty_portfolio(),
+            &empty_bars(),
+        );
         assert!((out[0].target_weight - 0.30).abs() < 1e-9);
         assert!(events.is_empty(), "未触发钳制时不应产生 RiskEvent");
     }
@@ -439,19 +507,37 @@ mod tests {
         let mut overlay = RiskOverlay::new(cfg);
 
         // day1: 建立 prev_equity=100.0，窗口还没有任何收益率，不缩放。
-        let (out1, ev1) = overlay.apply(d(1), vec![sig("AAA", 0.9)], 100.0, &empty_portfolio(), &empty_bars());
+        let (out1, ev1) = overlay.apply(
+            d(1),
+            vec![sig("AAA", 0.9)],
+            100.0,
+            &empty_portfolio(),
+            &empty_bars(),
+        );
         assert!((out1[0].target_weight - 0.9).abs() < 1e-9);
         assert!(ev1.is_empty());
 
         // day2: ret = (101.0-100.0)/100.0 = 0.01。窗口长度=1 < vol_lookback=2，还不缩放。
-        let (out2, ev2) = overlay.apply(d(2), vec![sig("AAA", 0.9)], 101.0, &empty_portfolio(), &empty_bars());
+        let (out2, ev2) = overlay.apply(
+            d(2),
+            vec![sig("AAA", 0.9)],
+            101.0,
+            &empty_portfolio(),
+            &empty_bars(),
+        );
         assert!((out2[0].target_weight - 0.9).abs() < 1e-9);
         assert!(ev2.is_empty());
 
         // day3: ret = (99.99-101.0)/101.0 = -0.01（精确：101*0.01=1.01=101-99.99）。
         // 窗口=[0.01,-0.01]，长度=2=vol_lookback，开始缩放。
         let equity_day3 = 101.0 - 1.01;
-        let (out3, ev3) = overlay.apply(d(3), vec![sig("AAA", 0.9)], equity_day3, &empty_portfolio(), &empty_bars());
+        let (out3, ev3) = overlay.apply(
+            d(3),
+            vec![sig("AAA", 0.9)],
+            equity_day3,
+            &empty_portfolio(),
+            &empty_bars(),
+        );
 
         let returns = [0.01_f64, -0.01_f64];
         let n = returns.len() as f64;
@@ -467,7 +553,7 @@ mod tests {
             out3[0].target_weight
         );
         assert_eq!(ev3.len(), 1);
-        assert_eq!(ev3[0].kind, "vol_target_scale");
+        assert_eq!(ev3[0].kind, RiskEventKind::VolTargetScale);
     }
 
     #[test]
@@ -480,8 +566,17 @@ mod tests {
             ..Default::default()
         };
         let mut overlay = RiskOverlay::new(cfg);
-        let (out, events) = overlay.apply(d(1), vec![sig("AAA", 0.9)], 100.0, &empty_portfolio(), &empty_bars());
-        assert!((out[0].target_weight - 0.9).abs() < 1e-9, "历史不足 vol_lookback，scale=1，不缩放");
+        let (out, events) = overlay.apply(
+            d(1),
+            vec![sig("AAA", 0.9)],
+            100.0,
+            &empty_portfolio(),
+            &empty_bars(),
+        );
+        assert!(
+            (out[0].target_weight - 0.9).abs() < 1e-9,
+            "历史不足 vol_lookback，scale=1，不缩放"
+        );
         assert!(events.is_empty());
     }
 
@@ -521,19 +616,30 @@ mod tests {
         // （模拟 FactorCombo 非再平衡日的沉默），但持仓里还有 900 股 AAA——
         // 熔断必须依然合成清零信号，这正是本测试要证明的行为。
         let (out3, ev3) = overlay.apply(d(3), vec![], 70.0, &holding, &bars_70);
-        assert_eq!(out3.len(), 1, "即使策略沉默，持仓里的 AAA 也应该被合成清零信号");
+        assert_eq!(
+            out3.len(),
+            1,
+            "即使策略沉默，持仓里的 AAA 也应该被合成清零信号"
+        );
         assert_eq!(out3[0].symbol, Symbol::from("AAA"));
         assert_eq!(out3[0].target_weight, 0.0);
         assert_eq!(ev3.len(), 1);
-        assert_eq!(ev3[0].kind, "drawdown_breaker");
-        assert!(ev3[0].detail.contains("AAA"), "干预记录应该提到具体标的: {}", ev3[0].detail);
+        assert_eq!(ev3[0].kind, RiskEventKind::DrawdownBreaker);
+        assert!(
+            ev3[0].detail.contains("AAA"),
+            "干预记录应该提到具体标的: {}",
+            ev3[0].detail
+        );
 
         // d4: 仍在冷静期（cooldown_left 2->1）；假设 d3 的清仓单已经在引擎里于 d4
         // 开盘成交，此时 Portfolio 里 AAA 已经没了——用空持仓模拟这一点，验证"没有
         // 持仓也没有信号"时不产生空转事件（沿用既有裁量）。
         let (out4, ev4) = overlay.apply(d(4), vec![], 70.0, &empty_portfolio(), &bars_70);
         assert!(out4.is_empty());
-        assert!(ev4.is_empty(), "没有持仓也没有信号时不应产生空转的 RiskEvent");
+        assert!(
+            ev4.is_empty(),
+            "没有持仓也没有信号时不应产生空转的 RiskEvent"
+        );
 
         // d5: 冷静期最后一天（cooldown_left 1->0，设置 just_recovered）。
         let (out5, ev5) = overlay.apply(d(5), vec![], 70.0, &empty_portfolio(), &bars_70);
@@ -541,13 +647,28 @@ mod tests {
         assert!(ev5.is_empty());
 
         // d6: 恢复日，峰值重置为 70.0，dd=0，信号放行（不再合成清仓）。
-        let (out6, ev6) = overlay.apply(d(6), vec![sig("AAA", 0.5)], 70.0, &empty_portfolio(), &bars_70);
-        assert!((out6[0].target_weight - 0.5).abs() < 1e-9, "恢复日应放行信号");
+        let (out6, ev6) = overlay.apply(
+            d(6),
+            vec![sig("AAA", 0.5)],
+            70.0,
+            &empty_portfolio(),
+            &bars_70,
+        );
+        assert!(
+            (out6[0].target_weight - 0.5).abs() < 1e-9,
+            "恢复日应放行信号"
+        );
         assert!(ev6.is_empty(), "恢复日没有突破，不产生事件");
 
         // d7: equity 略降到 69.0，用重置后的峰值 70.0 算 dd=(70-69)/70=1.43%，远低于 20%，
         // 不会立即二次触发——验证"峰值重置为恢复日权益"确实生效。
-        let (out7, ev7) = overlay.apply(d(7), vec![sig("AAA", 0.5)], 69.0, &empty_portfolio(), &bars_70);
+        let (out7, ev7) = overlay.apply(
+            d(7),
+            vec![sig("AAA", 0.5)],
+            69.0,
+            &empty_portfolio(),
+            &bars_70,
+        );
         assert!((out7[0].target_weight - 0.5).abs() < 1e-9);
         assert!(ev7.is_empty());
     }
@@ -595,12 +716,22 @@ mod tests {
         };
         let mut overlay = RiskOverlay::new(cfg);
         overlay.apply(d(1), vec![], 100.0, &empty_portfolio(), &empty_bars());
-        let (out2, ev2) = overlay.apply(d(2), vec![sig("BBB", 0.3)], 70.0, &empty_portfolio(), &empty_bars());
+        let (out2, ev2) = overlay.apply(
+            d(2),
+            vec![sig("BBB", 0.3)],
+            70.0,
+            &empty_portfolio(),
+            &empty_bars(),
+        );
         assert_eq!(out2.len(), 1);
         assert_eq!(out2[0].symbol, Symbol::from("BBB"));
         assert_eq!(out2[0].target_weight, 0.0);
         assert_eq!(ev2.len(), 1);
-        assert!(ev2[0].detail.contains("0.3"), "无持仓时退化用信号权重: {}", ev2[0].detail);
+        assert!(
+            ev2[0].detail.contains("0.3"),
+            "无持仓时退化用信号权重: {}",
+            ev2[0].detail
+        );
     }
 
     #[test]
@@ -621,8 +752,17 @@ mod tests {
         assert_eq!(out2[0].target_weight, 0.0);
         assert_eq!(ev2.len(), 1);
         // cooldown_days=1：触发当天即是唯一的冷静期天，下一天直接恢复。
-        let (out3, ev3) = overlay.apply(d(3), vec![sig("AAA", 0.4)], 70.0, &empty_portfolio(), &bars_70);
-        assert!((out3[0].target_weight - 0.4).abs() < 1e-9, "cooldown_days=1 时下一天就应恢复");
+        let (out3, ev3) = overlay.apply(
+            d(3),
+            vec![sig("AAA", 0.4)],
+            70.0,
+            &empty_portfolio(),
+            &bars_70,
+        );
+        assert!(
+            (out3[0].target_weight - 0.4).abs() < 1e-9,
+            "cooldown_days=1 时下一天就应恢复"
+        );
         assert!(ev3.is_empty());
     }
 }

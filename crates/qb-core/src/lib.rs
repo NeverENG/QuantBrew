@@ -205,6 +205,39 @@ pub struct CorporateEventRecord {
     pub shares_after: f64,
 }
 
+/// 风控叠加层触发种类（SPEC-M5-增量.md §3）。M7.5 架构巡检记录的预警项（M16 技术
+/// 打磨专项修复）：`RiskEvent.kind` 原本是裸 `String`，四个取值只靠文档注释里的一句
+/// 话约束，编译器不检查、也没有防呆——跟 `RejectReason` 当年从字符串匹配改成枚举
+/// 是同一类修法（CLAUDE.md 禁令 1：语义不能靠字符串承载）。
+///
+/// `#[serde(rename_all = "snake_case")]` 让四个变体名转 snake_case 之后，恰好就是
+/// 改动前手写的四个字符串字面量（`ConcentrationClamp` -> `concentration_clamp`，
+/// 以此类推）——`report.json` 里 `risk_events[].kind` 序列化结果逐字节不变，这是
+/// "报告 JSON 零变化"这条红线真正被检查的地方（黄金测试的 JSON 断言）。`Display`
+/// 手写实现产出同样的四个字符串，供任何用 `{}`/`.to_string()` 展示这个字段的地方
+/// （目前没有这样的调用点，纯粹是为了"跟 JSON 序列化结果保持同一份事实"而不是让
+/// 两边各自维护一份字符串)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskEventKind {
+    ConcentrationClamp,
+    VolTargetScale,
+    DrawdownBreaker,
+    DrawdownCooldown,
+}
+
+impl std::fmt::Display for RiskEventKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            RiskEventKind::ConcentrationClamp => "concentration_clamp",
+            RiskEventKind::VolTargetScale => "vol_target_scale",
+            RiskEventKind::DrawdownBreaker => "drawdown_breaker",
+            RiskEventKind::DrawdownCooldown => "drawdown_cooldown",
+        };
+        write!(f, "{s}")
+    }
+}
+
 /// 风控叠加层（qb-engine，SPEC-M5-增量.md §3）的一次干预记录：日期 + 类型 + 人类可读的
 /// 参数/前后权重摘要。放在 qb-core（而不是 qb-engine 自己私有）是因为 qb-report 要把它
 /// 塞进报告 JSON 的 `risk_events` 数组——跟 `CorporateEventRecord`/`Rejection` 是同一种
@@ -214,8 +247,7 @@ pub struct CorporateEventRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RiskEvent {
     pub date: NaiveDate,
-    /// "concentration_clamp" | "vol_target_scale" | "drawdown_breaker" | "drawdown_cooldown"。
-    pub kind: String,
+    pub kind: RiskEventKind,
     pub detail: String,
 }
 
@@ -332,7 +364,9 @@ pub fn approx_zero(x: f64) -> bool {
 /// 全部结构化配置错误（策略参数、风控参数、因子参数……几十个校验点）的地方，比在每个
 /// 校验函数里各自补一遍建议文字更不容易漏、也不会几处措辞不一致。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("字段 `{field}` 非法：{value}（合法范围：{expected}）。下一步：运行 `quantbrew schema` 查看完整字段说明，或参考 configs/TEMPLATE-注释版.toml 里的示例")]
+#[error(
+    "字段 `{field}` 非法：{value}（合法范围：{expected}）。下一步：运行 `quantbrew schema` 查看完整字段说明，或参考 configs/TEMPLATE-注释版.toml 里的示例"
+)]
 pub struct ConfigError {
     pub field: String,
     pub value: String,

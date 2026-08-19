@@ -76,7 +76,7 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
-use qb_core::{Bar, CorporateEvent, Side, Symbol};
+use qb_core::{Bar, CorporateEvent, RiskEventKind, Side, Symbol};
 use qb_engine::{AShareCost, AShareRules, DrawdownConfig, Engine, RiskConfig};
 use qb_testkit::ScriptedStrategy;
 
@@ -161,7 +161,10 @@ fn golden_5bar_t_plus_1_limit_up_lot_round_and_stamp_duty() {
     assert_eq!(out.equity_curve.len(), expected_equity.len());
     for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
         assert_eq!(date, edate);
-        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+        assert!(
+            (eq - eeq).abs() < EPS,
+            "equity on {date}: got {eq}, want {eeq}"
+        );
     }
 
     // --- 成交记录：T+1 开盘成交 + 手数取整 + 印花税 ---
@@ -170,9 +173,17 @@ fn golden_5bar_t_plus_1_limit_up_lot_round_and_stamp_duty() {
     let buy = &out.fills[0];
     assert_eq!(buy.date, d(2), "买单应在 d2 开盘成交（T+1）");
     assert_eq!(buy.side, Side::Buy);
-    assert!((buy.shares - 500.0).abs() < EPS, "手数取整：506 -> 500，got {}", buy.shares);
+    assert!(
+        (buy.shares - 500.0).abs() < EPS,
+        "手数取整：506 -> 500，got {}",
+        buy.shares
+    );
     assert!((buy.price - 10.00).abs() < EPS);
-    assert!((buy.fee - 5.00).abs() < EPS, "最低佣金 5.00，got {}", buy.fee);
+    assert!(
+        (buy.fee - 5.00).abs() < EPS,
+        "最低佣金 5.00，got {}",
+        buy.fee
+    );
 
     let sell = &out.fills[1];
     assert_eq!(sell.date, d(4), "卖单应在 d4 开盘成交（T+1）");
@@ -186,12 +197,21 @@ fn golden_5bar_t_plus_1_limit_up_lot_round_and_stamp_duty() {
     );
 
     // --- 拒单记录：涨停拒单 ---
-    assert_eq!(out.rejections.len(), 1, "应恰好一笔拒单: {:?}", out.rejections);
+    assert_eq!(
+        out.rejections.len(),
+        1,
+        "应恰好一笔拒单: {:?}",
+        out.rejections
+    );
     let rej = &out.rejections[0];
     assert_eq!(rej.date, d(3));
     assert_eq!(rej.order.side, Side::Buy);
     assert!((rej.order.shares - 1499.50).abs() < EPS);
-    assert!(rej.reason.contains("涨停"), "拒单原因应提及涨停: {}", rej.reason);
+    assert!(
+        rej.reason.contains("涨停"),
+        "拒单原因应提及涨停: {}",
+        rej.reason
+    );
 
     // --- 期末账户状态 ---
     assert!(out.final_portfolio.positions.is_empty(), "d4 已清仓");
@@ -225,14 +245,26 @@ fn full_weight_buy_shrinks_to_fit_cash_instead_of_rejecting() {
     let engine = Engine::new(&market_data, rules, cost, 0.0);
     let out = engine.run(&mut strategy, 20_000.00);
 
-    assert_eq!(out.rejections.len(), 0, "满仓买入应缩量成交而非被拒: {:?}", out.rejections);
+    assert_eq!(
+        out.rejections.len(),
+        0,
+        "满仓买入应缩量成交而非被拒: {:?}",
+        out.rejections
+    );
     assert_eq!(out.fills.len(), 1);
     let fill = &out.fills[0];
     // 目标股数 = 20000/10 = 2000，取整到手 2000（恰好整手），notional=20000，
     // 佣金 max(20000*0.00025,5)=5.0，总成本 20005 > 现金 20000 -> 需缩量一手到 1900。
-    assert!((fill.shares - 1900.0).abs() < EPS, "应缩量到 1900 股，got {}", fill.shares);
+    assert!(
+        (fill.shares - 1900.0).abs() < EPS,
+        "应缩量到 1900 股，got {}",
+        fill.shares
+    );
     let notional = fill.shares * fill.price;
-    assert!(notional + fill.fee <= 20_000.00 + EPS, "缩量后总成本不应超过现金");
+    assert!(
+        notional + fill.fee <= 20_000.00 + EPS,
+        "缩量后总成本不应超过现金"
+    );
 }
 
 /// SPEC-M2-增量.md v2 §5 第 1 条 a)：黄金测试新增"现金分红"场景。手算含"除息日现金
@@ -362,7 +394,10 @@ fn golden_cash_dividend_credited_before_open_auction() {
     assert_eq!(out.equity_curve.len(), expected_equity.len());
     for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
         assert_eq!(date, edate);
-        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+        assert!(
+            (eq - eeq).abs() < EPS,
+            "equity on {date}: got {eq}, want {eeq}"
+        );
     }
 
     assert_eq!(
@@ -374,7 +409,10 @@ fn golden_cash_dividend_credited_before_open_auction() {
     let ev = &out.corporate_events[0];
     assert_eq!(ev.symbol, symbol);
     assert_eq!(ev.date, d(3), "应在除息日当天、开盘撮合之前处理");
-    assert!((ev.shares_before - 500.0).abs() < EPS, "应按开盘前持仓 500 股计算");
+    assert!(
+        (ev.shares_before - 500.0).abs() < EPS,
+        "应按开盘前持仓 500 股计算"
+    );
     assert!((ev.cash_per_share - 0.48).abs() < EPS);
     assert!((ev.cash - 240.00).abs() < EPS);
     assert!((ev.share_ratio - 1.0).abs() < EPS);
@@ -391,7 +429,11 @@ fn golden_cash_dividend_credited_before_open_auction() {
     assert_eq!(sell.date, d(4));
     assert_eq!(sell.side, Side::Sell);
     assert!((sell.price - 9.60).abs() < EPS);
-    assert!((sell.fee - 7.40).abs() < EPS, "佣金5.00+印花税2.40=7.40，got {}", sell.fee);
+    assert!(
+        (sell.fee - 7.40).abs() < EPS,
+        "佣金5.00+印花税2.40=7.40，got {}",
+        sell.fee
+    );
 
     assert!(out.final_portfolio.positions.is_empty());
     assert!(
@@ -484,10 +526,18 @@ fn golden_share_split_adjusts_shares_and_avg_cost() {
     assert_eq!(out.equity_curve.len(), expected_equity.len());
     for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
         assert_eq!(date, edate);
-        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+        assert!(
+            (eq - eeq).abs() < EPS,
+            "equity on {date}: got {eq}, want {eeq}"
+        );
     }
 
-    assert_eq!(out.corporate_events.len(), 1, "应恰好一笔送转处理记录: {:?}", out.corporate_events);
+    assert_eq!(
+        out.corporate_events.len(),
+        1,
+        "应恰好一笔送转处理记录: {:?}",
+        out.corporate_events
+    );
     let ev = &out.corporate_events[0];
     assert_eq!(ev.date, d(3));
     assert!((ev.shares_before - 500.0).abs() < EPS);
@@ -511,7 +561,10 @@ fn golden_share_split_adjusts_shares_and_avg_cost() {
         (pos.shares * pos.avg_cost - 500.0 * 10.00).abs() < 1e-6,
         "成本基础应守恒：750*avg_cost 应等于 500*10.00"
     );
-    assert!((pos.sellable - 750.0).abs() < EPS, "sellable 应同比例缩放到 750（全额可卖）");
+    assert!(
+        (pos.sellable - 750.0).abs() < EPS,
+        "sellable 应同比例缩放到 750（全额可卖）"
+    );
 
     assert!((out.final_portfolio.cash - 4_995.00).abs() < EPS);
 }
@@ -599,7 +652,11 @@ fn golden_share_split_adjusts_shares_and_avg_cost() {
 /// ======================================================================
 #[test]
 fn golden_halt_gap_rejects_orders_and_falls_back_equity_snapshot() {
-    let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+    let (aaa, bbb, ccc) = (
+        Symbol::from("AAA"),
+        Symbol::from("BBB"),
+        Symbol::from("CCC"),
+    );
 
     let aaa_bars = vec![
         bar(d(1), 10.00, 10.00, 10.00, 10.00),
@@ -640,14 +697,26 @@ fn golden_halt_gap_rejects_orders_and_falls_back_equity_snapshot() {
             (
                 d(1),
                 vec![
-                    qb_core::Signal { symbol: aaa.clone(), target_weight: 0.20 },
-                    qb_core::Signal { symbol: bbb.clone(), target_weight: 0.30 },
-                    qb_core::Signal { symbol: ccc.clone(), target_weight: 0.25 },
+                    qb_core::Signal {
+                        symbol: aaa.clone(),
+                        target_weight: 0.20,
+                    },
+                    qb_core::Signal {
+                        symbol: bbb.clone(),
+                        target_weight: 0.30,
+                    },
+                    qb_core::Signal {
+                        symbol: ccc.clone(),
+                        target_weight: 0.25,
+                    },
                 ],
             ),
             (
                 d(2),
-                vec![qb_core::Signal { symbol: bbb.clone(), target_weight: 0.0 }],
+                vec![qb_core::Signal {
+                    symbol: bbb.clone(),
+                    target_weight: 0.0,
+                }],
             ),
         ],
     );
@@ -668,7 +737,10 @@ fn golden_halt_gap_rejects_orders_and_falls_back_equity_snapshot() {
     ];
     for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
         assert_eq!(date, edate);
-        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+        assert!(
+            (eq - eeq).abs() < EPS,
+            "equity on {date}: got {eq}, want {eeq}"
+        );
     }
 
     let expected_holdings = [(d(1), 0usize), (d(2), 3), (d(3), 3), (d(4), 3)];
@@ -678,8 +750,14 @@ fn golden_halt_gap_rejects_orders_and_falls_back_equity_snapshot() {
     }
 
     // --- 成交记录：d2 三笔买单 ---
-    assert_eq!(out.fills.len(), 3, "应恰好三笔成交（都在 d2）: {:?}", out.fills);
-    let by_symbol_fill: BTreeMap<Symbol, &qb_core::Fill> = out.fills.iter().map(|f| (f.symbol.clone(), f)).collect();
+    assert_eq!(
+        out.fills.len(),
+        3,
+        "应恰好三笔成交（都在 d2）: {:?}",
+        out.fills
+    );
+    let by_symbol_fill: BTreeMap<Symbol, &qb_core::Fill> =
+        out.fills.iter().map(|f| (f.symbol.clone(), f)).collect();
     assert!((by_symbol_fill[&aaa].shares - 2000.0).abs() < EPS);
     assert!((by_symbol_fill[&aaa].fee - 5.00).abs() < EPS);
     assert!((by_symbol_fill[&bbb].shares - 1500.0).abs() < EPS);
@@ -690,7 +768,12 @@ fn golden_halt_gap_rejects_orders_and_falls_back_equity_snapshot() {
     assert!((total_fee - 18.75).abs() < EPS);
 
     // --- 拒单记录：停牌拒单 ---
-    assert_eq!(out.rejections.len(), 1, "应恰好一笔拒单: {:?}", out.rejections);
+    assert_eq!(
+        out.rejections.len(),
+        1,
+        "应恰好一笔拒单: {:?}",
+        out.rejections
+    );
     let rej = &out.rejections[0];
     assert_eq!(rej.date, d(3));
     assert_eq!(rej.order.symbol, bbb);
@@ -706,19 +789,34 @@ fn golden_halt_gap_rejects_orders_and_falls_back_equity_snapshot() {
     assert_eq!(rej.reason_kind, qb_core::RejectReason::Halt);
 
     // --- 公司行为：停牌期间照常入账 ---
-    assert_eq!(out.corporate_events.len(), 1, "应恰好一笔公司行为处理记录: {:?}", out.corporate_events);
+    assert_eq!(
+        out.corporate_events.len(),
+        1,
+        "应恰好一笔公司行为处理记录: {:?}",
+        out.corporate_events
+    );
     let ev = &out.corporate_events[0];
     assert_eq!(ev.symbol, bbb);
     assert_eq!(ev.date, d(3));
     assert!((ev.shares_before - 1500.0).abs() < EPS);
     assert!((ev.cash - 750.00).abs() < EPS);
-    assert!((ev.shares_after - 1500.0).abs() < EPS, "share_ratio=1.0，股数不变");
+    assert!(
+        (ev.shares_after - 1500.0).abs() < EPS,
+        "share_ratio=1.0，股数不变"
+    );
 
     // --- 期末账户状态：BBB 因为卖单被拒，仍然持有 ---
     assert!((out.final_portfolio.cash - 25_731.25).abs() < EPS);
-    let bbb_pos = out.final_portfolio.positions.get(&bbb).expect("BBB 卖单被拒，应仍持有");
+    let bbb_pos = out
+        .final_portfolio
+        .positions
+        .get(&bbb)
+        .expect("BBB 卖单被拒，应仍持有");
     assert!((bbb_pos.shares - 1500.0).abs() < EPS);
-    assert!((bbb_pos.sellable - 1500.0).abs() < EPS, "停牌不影响 sellable 本身的数值");
+    assert!(
+        (bbb_pos.sellable - 1500.0).abs() < EPS,
+        "停牌不影响 sellable 本身的数值"
+    );
 }
 
 /// SPEC-M4-增量.md §5（"指标预热期"）：黄金测试。5 bar，`trade_start_date = d3`
@@ -810,10 +908,17 @@ fn golden_warmup_discards_pre_trade_start_signals_and_snapshots_from_trade_start
     let out = engine.run(&mut strategy, 20_000.00);
 
     let expected_equity = [(d(3), 20_000.00), (d(4), 19_995.00), (d(5), 19_995.00)];
-    assert_eq!(out.equity_curve.len(), 3, "d1/d2 是预热期，不应该出现在权益曲线里");
+    assert_eq!(
+        out.equity_curve.len(),
+        3,
+        "d1/d2 是预热期，不应该出现在权益曲线里"
+    );
     for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
         assert_eq!(date, edate);
-        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+        assert!(
+            (eq - eeq).abs() < EPS,
+            "equity on {date}: got {eq}, want {eeq}"
+        );
     }
     assert!(
         (out.equity_curve[0].1 - 20_000.00).abs() < EPS,
@@ -826,7 +931,11 @@ fn golden_warmup_discards_pre_trade_start_signals_and_snapshots_from_trade_start
         assert_eq!(n, en);
     }
 
-    assert_eq!(out.fills.len(), 1, "预热期的信号被丢弃，只有 d3 那笔信号真正成交");
+    assert_eq!(
+        out.fills.len(),
+        1,
+        "预热期的信号被丢弃，只有 d3 那笔信号真正成交"
+    );
     let fill = &out.fills[0];
     assert_eq!(fill.date, d(4), "T+1：d3 收盘信号在 d4 开盘成交");
     assert!((fill.shares - 1000.0).abs() < EPS);
@@ -842,7 +951,11 @@ fn golden_warmup_discards_pre_trade_start_signals_and_snapshots_from_trade_start
         "期末现金应为 20,000.00-10,000.00-5.00=9,995.00，got {}",
         out.final_portfolio.cash
     );
-    let pos = out.final_portfolio.positions.get(&symbol).expect("应持有 AAA");
+    let pos = out
+        .final_portfolio
+        .positions
+        .get(&symbol)
+        .expect("应持有 AAA");
     assert!((pos.shares - 1000.0).abs() < EPS);
 }
 
@@ -991,8 +1104,20 @@ fn golden_drawdown_breaker_triggers_cooldown_and_recovers_with_peak_reset() {
     let mut strategy = ScriptedStrategy::new(
         "drawdown-script",
         vec![
-            (d(1), vec![qb_core::Signal { symbol: symbol.clone(), target_weight: 0.90 }]),
-            (d(6), vec![qb_core::Signal { symbol: symbol.clone(), target_weight: 0.50 }]),
+            (
+                d(1),
+                vec![qb_core::Signal {
+                    symbol: symbol.clone(),
+                    target_weight: 0.90,
+                }],
+            ),
+            (
+                d(6),
+                vec![qb_core::Signal {
+                    symbol: symbol.clone(),
+                    target_weight: 0.50,
+                }],
+            ),
         ],
     );
 
@@ -1020,10 +1145,21 @@ fn golden_drawdown_breaker_triggers_cooldown_and_recovers_with_peak_reset() {
     assert_eq!(out.equity_curve.len(), expected_equity.len());
     for ((date, eq), (edate, eeq)) in out.equity_curve.iter().zip(expected_equity.iter()) {
         assert_eq!(date, edate);
-        assert!((eq - eeq).abs() < EPS, "equity on {date}: got {eq}, want {eeq}");
+        assert!(
+            (eq - eeq).abs() < EPS,
+            "equity on {date}: got {eq}, want {eeq}"
+        );
     }
 
-    let expected_holdings = [(d(1), 0usize), (d(2), 1), (d(3), 1), (d(4), 0), (d(5), 0), (d(6), 0), (d(7), 1)];
+    let expected_holdings = [
+        (d(1), 0usize),
+        (d(2), 1),
+        (d(3), 1),
+        (d(4), 0),
+        (d(5), 0),
+        (d(6), 0),
+        (d(7), 1),
+    ];
     for ((date, n), (edate, en)) in out.holdings_curve.iter().zip(expected_holdings.iter()) {
         assert_eq!(date, edate);
         assert_eq!(n, en, "holdings on {date}: got {n}, want {en}");
@@ -1040,22 +1176,43 @@ fn golden_drawdown_breaker_triggers_cooldown_and_recovers_with_peak_reset() {
     assert_eq!(sell.date, d(4), "熔断触发后的清仓单应在 d4 开盘成交（T+1）");
     assert_eq!(sell.side, Side::Sell);
     assert!((sell.shares - 900.0).abs() < EPS);
-    assert!((sell.fee - 47.25).abs() < EPS, "佣金15.75+印花税31.50=47.25，got {}", sell.fee);
+    assert!(
+        (sell.fee - 47.25).abs() < EPS,
+        "佣金15.75+印花税31.50=47.25，got {}",
+        sell.fee
+    );
 
     let buy2 = &out.fills[2];
     assert_eq!(buy2.date, d(7), "恢复日信号应在 d7 开盘成交（T+1）");
     assert_eq!(buy2.side, Side::Buy);
-    assert!((buy2.shares - 500.0).abs() < EPS, "手数取整：521.216...->500，got {}", buy2.shares);
+    assert!(
+        (buy2.shares - 500.0).abs() < EPS,
+        "手数取整：521.216...->500，got {}",
+        buy2.shares
+    );
     assert!((buy2.fee - 8.75).abs() < EPS);
 
-    assert!(out.rejections.is_empty(), "本场景不应产生任何拒单: {:?}", out.rejections);
+    assert!(
+        out.rejections.is_empty(),
+        "本场景不应产生任何拒单: {:?}",
+        out.rejections
+    );
 
-    assert_eq!(out.risk_events.len(), 1, "应恰好一条风控事件（只有触发日有信号可清零): {:?}", out.risk_events);
+    assert_eq!(
+        out.risk_events.len(),
+        1,
+        "应恰好一条风控事件（只有触发日有信号可清零): {:?}",
+        out.risk_events
+    );
     let ev = &out.risk_events[0];
     assert_eq!(ev.date, d(3));
-    assert_eq!(ev.kind, "drawdown_breaker");
+    assert_eq!(ev.kind, RiskEventKind::DrawdownBreaker);
 
-    let pos = out.final_portfolio.positions.get(&symbol).expect("恢复日买回后应持有 AAA");
+    let pos = out
+        .final_portfolio
+        .positions
+        .get(&symbol)
+        .expect("恢复日买回后应持有 AAA");
     assert!((pos.shares - 500.0).abs() < EPS);
     assert!((pos.avg_cost - 70.00).abs() < EPS);
     assert!((pos.sellable - 500.0).abs() < EPS);

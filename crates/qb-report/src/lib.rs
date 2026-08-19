@@ -4,7 +4,10 @@
 //! `EngineOutput` 等价数据（这里用 `RunResult`），不重新触碰 qb-data/qb-engine。
 
 use chrono::{Datelike, NaiveDate};
-use qb_core::{CorporateEventRecord, Fill, Order, Portfolio, RebalanceAttribution, RejectReason, Rejection, RiskEvent, Symbol};
+use qb_core::{
+    CorporateEventRecord, Fill, Order, Portfolio, RebalanceAttribution, RejectReason, Rejection,
+    RiskEvent, Symbol,
+};
 use serde::{Deserialize, Serialize};
 
 /// 单次回测（策略或基准）跑完之后，qb-cli 组装出来喂给本 crate 的数据。
@@ -152,23 +155,41 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
     };
 
     let total_fees: f64 = result.fills.iter().map(|f| f.fee).sum();
-    let fee_ratio = if initial > 0.0 { total_fees / initial } else { 0.0 };
+    let fee_ratio = if initial > 0.0 {
+        total_fees / initial
+    } else {
+        0.0
+    };
     let win_rate = compute_win_rate(&result.fills);
 
     let num_rebalances = {
         use std::collections::BTreeSet;
-        result.fills.iter().map(|f| f.date).collect::<BTreeSet<_>>().len()
+        result
+            .fills
+            .iter()
+            .map(|f| f.date)
+            .collect::<BTreeSet<_>>()
+            .len()
     };
 
     let avg_holdings = if result.holdings_curve.is_empty() {
         0.0
     } else {
-        result.holdings_curve.iter().map(|(_, n)| *n as f64).sum::<f64>() / result.holdings_curve.len() as f64
+        result
+            .holdings_curve
+            .iter()
+            .map(|(_, n)| *n as f64)
+            .sum::<f64>()
+            / result.holdings_curve.len() as f64
     };
 
     let turnover = compute_turnover(result, curve);
 
-    let halt_rejections = result.rejections.iter().filter(|r| r.reason_kind == RejectReason::Halt).count();
+    let halt_rejections = result
+        .rejections
+        .iter()
+        .filter(|r| r.reason_kind == RejectReason::Halt)
+        .count();
 
     let sortino = compute_sortino(&daily_returns, mean);
     let monthly_returns = compute_monthly_returns(curve, initial);
@@ -204,7 +225,11 @@ fn compute_sortino(daily_returns: &[f64], mean: f64) -> Option<f64> {
     if n < 2 {
         return None;
     }
-    let downside_sq_sum: f64 = daily_returns.iter().filter(|r| **r < 0.0).map(|r| r * r).sum();
+    let downside_sq_sum: f64 = daily_returns
+        .iter()
+        .filter(|r| **r < 0.0)
+        .map(|r| r * r)
+        .sum();
     let downside_var = downside_sq_sum / (n as f64 - 1.0);
     if downside_var <= 0.0 {
         return None;
@@ -222,14 +247,19 @@ fn compute_monthly_returns(curve: &[(NaiveDate, f64)], initial_cash: f64) -> Vec
     let mut current_key: Option<(i32, u32)> = None;
     let mut last_in_month = initial_cash;
 
-    let flush = |out: &mut Vec<MonthlyReturn>, key: (i32, u32), start_equity: f64, end_equity: f64| {
-        let ret = if start_equity > 0.0 { end_equity / start_equity - 1.0 } else { 0.0 };
-        out.push(MonthlyReturn {
-            year: key.0,
-            month: key.1,
-            return_pct: ret,
-        });
-    };
+    let flush =
+        |out: &mut Vec<MonthlyReturn>, key: (i32, u32), start_equity: f64, end_equity: f64| {
+            let ret = if start_equity > 0.0 {
+                end_equity / start_equity - 1.0
+            } else {
+                0.0
+            };
+            out.push(MonthlyReturn {
+                year: key.0,
+                month: key.1,
+                return_pct: ret,
+            });
+        };
 
     for (date, eq) in curve {
         let key = (date.year(), date.month());
@@ -272,7 +302,12 @@ fn compute_alpha_beta(strategy: &RunResult, benchmark: &RunResult) -> (Option<f6
     let n = r_s.len() as f64;
     let mean_s = r_s.iter().sum::<f64>() / n;
     let mean_b = r_b.iter().sum::<f64>() / n;
-    let cov: f64 = r_s.iter().zip(r_b.iter()).map(|(s, b)| (s - mean_s) * (b - mean_b)).sum::<f64>() / (n - 1.0);
+    let cov: f64 = r_s
+        .iter()
+        .zip(r_b.iter())
+        .map(|(s, b)| (s - mean_s) * (b - mean_b))
+        .sum::<f64>()
+        / (n - 1.0);
     let var_b: f64 = r_b.iter().map(|b| (b - mean_b).powi(2)).sum::<f64>() / (n - 1.0);
     if var_b <= 0.0 {
         return (None, None);
@@ -311,7 +346,11 @@ fn compute_turnover(result: &RunResult, curve: &[(NaiveDate, f64)]) -> Option<f6
     if mean_equity <= 0.0 {
         return None;
     }
-    let total_notional: f64 = result.fills.iter().map(|f| (f.shares * f.price).abs()).sum();
+    let total_notional: f64 = result
+        .fills
+        .iter()
+        .map(|f| (f.shares * f.price).abs())
+        .sum();
     Some(total_notional / 2.0 / mean_equity * (TRADING_DAYS_PER_YEAR / n_days as f64))
 }
 
@@ -479,13 +518,19 @@ pub fn factor_attribution_summary(attribution: &[RebalanceAttribution]) -> Vec<(
     // 按 (date, symbol) 分组，组内按 factor_name 排序保证确定性遍历。
     let mut groups: BTreeMap<(NaiveDate, Symbol), Vec<&RebalanceAttribution>> = BTreeMap::new();
     for a in attribution {
-        groups.entry((a.date, a.symbol.clone())).or_default().push(a);
+        groups
+            .entry((a.date, a.symbol.clone()))
+            .or_default()
+            .push(a);
     }
 
     let mut sum_share: BTreeMap<String, f64> = BTreeMap::new();
     let mut counted_groups: BTreeMap<String, usize> = BTreeMap::new();
     for entries in groups.values() {
-        let total: f64 = entries.iter().map(|e| e.contribution.weighted_contribution.abs()).sum();
+        let total: f64 = entries
+            .iter()
+            .map(|e| e.contribution.weighted_contribution.abs())
+            .sum();
         if total <= 0.0 {
             continue;
         }
@@ -559,7 +604,10 @@ fn colorize(style: anstyle::Style, text: &str) -> String {
 /// 没有意义）。
 fn color_spec_for(label: &str, report: &Report) -> (Option<f64>, Option<f64>) {
     match label {
-        "总收益率" => (Some(report.strategy_metrics.total_return), Some(report.benchmark_metrics.total_return)),
+        "总收益率" => (
+            Some(report.strategy_metrics.total_return),
+            Some(report.benchmark_metrics.total_return),
+        ),
         "年化收益率" => (
             Some(report.strategy_metrics.annualized_return),
             Some(report.benchmark_metrics.annualized_return),
@@ -644,8 +692,20 @@ fn render_table_impl(report: &Report, color: bool) -> String {
             // SPEC-M2 增量：分红/送转现金流在报告里必须可见，不能只藏在 JSON 的 corporate_events
             // 数组里（裁量决定：终端表格新增这一行，不在契约强制要求之内）。
             "分红现金合计",
-            fmt_money(report.strategy_corporate_events.iter().map(|d| d.cash).sum()),
-            fmt_money(report.benchmark_corporate_events.iter().map(|d| d.cash).sum()),
+            fmt_money(
+                report
+                    .strategy_corporate_events
+                    .iter()
+                    .map(|d| d.cash)
+                    .sum(),
+            ),
+            fmt_money(
+                report
+                    .benchmark_corporate_events
+                    .iter()
+                    .map(|d| d.cash)
+                    .sum(),
+            ),
         ),
         (
             "再平衡次数",
@@ -686,14 +746,24 @@ fn render_table_impl(report: &Report, color: bool) -> String {
     let col_w = [&report.strategy_name, &report.benchmark_name]
         .iter()
         .map(|s| s.chars().count())
-        .chain(rows.iter().flat_map(|(_, s, b)| [s.chars().count(), b.chars().count()]))
+        .chain(
+            rows.iter()
+                .flat_map(|(_, s, b)| [s.chars().count(), b.chars().count()]),
+        )
         .max()
         .unwrap_or(10)
         .max(10)
         + 2;
 
-    let header_line = format!("{:<label_w$}{:>col_w$}{:>col_w$}\n", "指标", report.strategy_name, report.benchmark_name);
-    out.push_str(&if color { colorize(bold(), &header_line) } else { header_line });
+    let header_line = format!(
+        "{:<label_w$}{:>col_w$}{:>col_w$}\n",
+        "指标", report.strategy_name, report.benchmark_name
+    );
+    out.push_str(&if color {
+        colorize(bold(), &header_line)
+    } else {
+        header_line
+    });
     out.push_str(&"-".repeat(label_w + col_w + col_w));
     out.push('\n');
     for (label, s, b) in rows {
@@ -723,7 +793,8 @@ fn render_table_impl(report: &Report, color: bool) -> String {
     // 时压根不涉及策略库），要做到这一点需要新增命令行参数、读取并解析另一个文件、
     // 处理"找不到匹配记录"等一系列新分支——超出"不引入复杂状态"这条限速带，所以只做
     // 前半句，如 SPEC 原文允许的那样。
-    let excess_return = report.strategy_metrics.annualized_return - report.benchmark_metrics.annualized_return;
+    let excess_return =
+        report.strategy_metrics.annualized_return - report.benchmark_metrics.annualized_return;
     let conclusion_line = format!(
         "\n结论：{} 相对 {} 的年化超额收益为 {}\n",
         report.strategy_name,
@@ -732,14 +803,21 @@ fn render_table_impl(report: &Report, color: bool) -> String {
     );
     // SPEC-M11-增量.md §3："超额结论行醒目化"：加粗 + 按符号上色（这一行本来就是
     // `render_table` 尾部唯一的"一句话结论"，粗体让它在滚动输出里更容易被一眼找到）。
-    out.push_str(&if color { colorize(bold_sign(excess_return), &conclusion_line) } else { conclusion_line });
+    out.push_str(&if color {
+        colorize(bold_sign(excess_return), &conclusion_line)
+    } else {
+        conclusion_line
+    });
 
     // SPEC-M9-增量.md §2："终端不打印全量，只在报告尾部加一行摘要"。只有真的产出过
     // 归因记录（`FactorCombo`）时才加这一行——`rebalance_attribution` 为空时（绝大多数
     // 策略）完全不触碰这段逻辑，零回归。
     if !report.rebalance_attribution.is_empty() {
         let summary = factor_attribution_summary(&report.rebalance_attribution);
-        let parts: Vec<String> = summary.iter().map(|(name, share)| format!("{name}={:.1}%", share * 100.0)).collect();
+        let parts: Vec<String> = summary
+            .iter()
+            .map(|(name, share)| format!("{name}={:.1}%", share * 100.0))
+            .collect();
         out.push_str(&format!(
             "因子贡献占比（各因子 |加权z| 占比的全期平均，口径见 README）：{}\n",
             parts.join("，")
@@ -909,7 +987,11 @@ mod tests {
             ..Default::default()
         };
         let m = compute_metrics(&result);
-        assert!((m.avg_holdings - 2.0).abs() < 1e-9, "(1+2+3)/3 = 2.0，got {}", m.avg_holdings);
+        assert!(
+            (m.avg_holdings - 2.0).abs() < 1e-9,
+            "(1+2+3)/3 = 2.0，got {}",
+            m.avg_holdings
+        );
     }
 
     #[test]
@@ -1011,7 +1093,10 @@ mod tests {
             ..Default::default()
         };
         let m = compute_metrics(&result);
-        assert_eq!(m.halt_rejections, 1, "只有 reason_kind == Halt 的那一条才算停牌拒单");
+        assert_eq!(
+            m.halt_rejections, 1,
+            "只有 reason_kind == Halt 的那一条才算停牌拒单"
+        );
     }
 
     fn minimal_result(name: &str, risk_events: Vec<qb_core::RiskEvent>) -> RunResult {
@@ -1032,7 +1117,10 @@ mod tests {
 
     #[test]
     fn report_json_omits_risk_events_fields_when_both_empty() {
-        let report = build_report(&minimal_result("strategy", vec![]), &minimal_result("benchmark", vec![]));
+        let report = build_report(
+            &minimal_result("strategy", vec![]),
+            &minimal_result("benchmark", vec![]),
+        );
         let json = serde_json::to_string(&report).unwrap();
         assert!(
             !json.contains("risk_events"),
@@ -1044,31 +1132,46 @@ mod tests {
     fn report_json_includes_risk_events_when_present() {
         let ev = qb_core::RiskEvent {
             date: d(1),
-            kind: "drawdown_breaker".to_string(),
+            kind: qb_core::RiskEventKind::DrawdownBreaker,
             detail: "test".to_string(),
         };
-        let report = build_report(&minimal_result("strategy", vec![ev]), &minimal_result("benchmark", vec![]));
+        let report = build_report(
+            &minimal_result("strategy", vec![ev]),
+            &minimal_result("benchmark", vec![]),
+        );
         let json = serde_json::to_string(&report).unwrap();
         assert!(json.contains("strategy_risk_events"));
         assert!(json.contains("drawdown_breaker"));
-        assert!(!json.contains("benchmark_risk_events"), "基准侧仍为空，字段应被跳过");
+        assert!(
+            !json.contains("benchmark_risk_events"),
+            "基准侧仍为空，字段应被跳过"
+        );
     }
 
     #[test]
     fn render_table_omits_risk_row_when_no_risk_events() {
-        let report = build_report(&minimal_result("strategy", vec![]), &minimal_result("benchmark", vec![]));
+        let report = build_report(
+            &minimal_result("strategy", vec![]),
+            &minimal_result("benchmark", vec![]),
+        );
         let table = render_table(&report);
-        assert!(!table.contains("风控干预次数"), "不配 [risk] 时终端表格不应多出这一行（零回归）");
+        assert!(
+            !table.contains("风控干预次数"),
+            "不配 [risk] 时终端表格不应多出这一行（零回归）"
+        );
     }
 
     #[test]
     fn render_table_includes_risk_row_when_risk_events_present() {
         let ev = qb_core::RiskEvent {
             date: d(1),
-            kind: "concentration_clamp".to_string(),
+            kind: qb_core::RiskEventKind::ConcentrationClamp,
             detail: "test".to_string(),
         };
-        let report = build_report(&minimal_result("strategy", vec![ev.clone(), ev]), &minimal_result("benchmark", vec![]));
+        let report = build_report(
+            &minimal_result("strategy", vec![ev.clone(), ev]),
+            &minimal_result("benchmark", vec![]),
+        );
         let table = render_table(&report);
         assert!(table.contains("风控干预次数"));
         let row = table.lines().find(|l| l.contains("风控干预次数")).unwrap();
@@ -1077,7 +1180,13 @@ mod tests {
 
     // --- SPEC-M9-增量.md §2：rebalance_attribution 报告接线 + 摘要口径 ---
 
-    fn attribution_row(date: NaiveDate, symbol: &str, factor_name: &str, z_score: f64, weight: f64) -> qb_core::RebalanceAttribution {
+    fn attribution_row(
+        date: NaiveDate,
+        symbol: &str,
+        factor_name: &str,
+        z_score: f64,
+        weight: f64,
+    ) -> qb_core::RebalanceAttribution {
         qb_core::RebalanceAttribution {
             date,
             symbol: Symbol::from(symbol),
@@ -1091,7 +1200,10 @@ mod tests {
 
     #[test]
     fn report_json_omits_rebalance_attribution_when_empty() {
-        let report = build_report(&minimal_result("strategy", vec![]), &minimal_result("benchmark", vec![]));
+        let report = build_report(
+            &minimal_result("strategy", vec![]),
+            &minimal_result("benchmark", vec![]),
+        );
         let json = serde_json::to_string(&report).unwrap();
         assert!(
             !json.contains("rebalance_attribution"),
@@ -1126,9 +1238,17 @@ mod tests {
             attribution_row(d(2), "BBB", "momentum", -0.2, 0.6),
             attribution_row(d(2), "BBB", "reversal", 0.8, 0.4),
         ];
-        let summary: BTreeMap<String, f64> = factor_attribution_summary(&attribution).into_iter().collect();
-        assert!((summary["momentum"] - 0.436_363_636).abs() < 1e-6, "momentum 全期平均占比手算应约 43.64%: {summary:?}");
-        assert!((summary["reversal"] - 0.563_636_364).abs() < 1e-6, "reversal 全期平均占比手算应约 56.36%: {summary:?}");
+        let summary: BTreeMap<String, f64> = factor_attribution_summary(&attribution)
+            .into_iter()
+            .collect();
+        assert!(
+            (summary["momentum"] - 0.436_363_636).abs() < 1e-6,
+            "momentum 全期平均占比手算应约 43.64%: {summary:?}"
+        );
+        assert!(
+            (summary["reversal"] - 0.563_636_364).abs() < 1e-6,
+            "reversal 全期平均占比手算应约 56.36%: {summary:?}"
+        );
     }
 
     #[test]
@@ -1141,7 +1261,9 @@ mod tests {
             attribution_row(d(2), "BBB", "momentum", 0.0, 0.6),
             attribution_row(d(2), "BBB", "reversal", 0.0, 0.4),
         ];
-        let summary: BTreeMap<String, f64> = factor_attribution_summary(&attribution).into_iter().collect();
+        let summary: BTreeMap<String, f64> = factor_attribution_summary(&attribution)
+            .into_iter()
+            .collect();
         // 只有第一组是有效的：momentum=60%, reversal=40%（第二组全 0 被跳过，不平均进来）。
         assert!((summary["momentum"] - 0.6).abs() < 1e-9, "{summary:?}");
         assert!((summary["reversal"] - 0.4).abs() < 1e-9, "{summary:?}");
@@ -1149,9 +1271,15 @@ mod tests {
 
     #[test]
     fn render_table_omits_attribution_line_when_no_attribution() {
-        let report = build_report(&minimal_result("strategy", vec![]), &minimal_result("benchmark", vec![]));
+        let report = build_report(
+            &minimal_result("strategy", vec![]),
+            &minimal_result("benchmark", vec![]),
+        );
         let table = render_table(&report);
-        assert!(!table.contains("因子贡献占比"), "没有归因数据时不应多出这一行（零回归）");
+        assert!(
+            !table.contains("因子贡献占比"),
+            "没有归因数据时不应多出这一行（零回归）"
+        );
     }
 
     #[test]
@@ -1210,7 +1338,12 @@ mod tests {
         let m = compute_metrics(&result);
 
         let mean = returns.iter().sum::<f64>() / returns.len() as f64;
-        let downside_var: f64 = returns.iter().filter(|r| **r < 0.0).map(|r| r * r).sum::<f64>() / (returns.len() as f64 - 1.0);
+        let downside_var: f64 = returns
+            .iter()
+            .filter(|r| **r < 0.0)
+            .map(|r| r * r)
+            .sum::<f64>()
+            / (returns.len() as f64 - 1.0);
         let expected = (mean / downside_var.sqrt()) * (252.0_f64).sqrt();
 
         let got = m.sortino.expect("有下行日，应该有值");
@@ -1231,7 +1364,8 @@ mod tests {
         // 策略日收益率是基准日收益率的精确线性函数：r_s = 2×r_b + 0.001。
         // OLS 应该精确恢复 beta=2.0，alpha_daily=0.001（年化=0.001×252=0.252）。
         let benchmark_returns = [0.01_f64, -0.01, 0.02, -0.02, 0.015, -0.005];
-        let strategy_returns: Vec<f64> = benchmark_returns.iter().map(|r| 2.0 * r + 0.001).collect();
+        let strategy_returns: Vec<f64> =
+            benchmark_returns.iter().map(|r| 2.0 * r + 0.001).collect();
 
         let strategy = result_with_returns("strategy", &strategy_returns, 100.0);
         let benchmark = result_with_returns("benchmark", &benchmark_returns, 100.0);
@@ -1240,7 +1374,11 @@ mod tests {
         let beta = report.strategy_metrics.beta.expect("方差非零应该有值");
         let alpha = report.strategy_metrics.alpha.expect("方差非零应该有值");
         assert!((beta - 2.0).abs() < 1e-9, "beta got {beta}, want 2.0");
-        assert!((alpha - 0.001 * 252.0).abs() < 1e-9, "alpha got {alpha}, want {}", 0.001 * 252.0);
+        assert!(
+            (alpha - 0.001 * 252.0).abs() < 1e-9,
+            "alpha got {alpha}, want {}",
+            0.001 * 252.0
+        );
 
         // 基准自己没有"相对自己"的 alpha/beta。
         assert_eq!(report.benchmark_metrics.alpha, None);
@@ -1309,7 +1447,10 @@ mod tests {
         assert!(table.contains("Alpha"));
         assert!(table.contains("Beta"));
         assert!(table.contains("结论"), "应该有结论提示行: {table}");
-        assert!(table.contains("年化超额收益"), "结论行应该提到年化超额收益: {table}");
+        assert!(
+            table.contains("年化超额收益"),
+            "结论行应该提到年化超额收益: {table}"
+        );
     }
 
     // SPEC-M11-增量.md §1/§5：着色是纯函数式的加法特性——`render_table`（不着色）必须
@@ -1323,10 +1464,16 @@ mod tests {
         let report = build_report(&strategy, &benchmark);
 
         let plain = render_table(&report);
-        assert!(!plain.contains('\x1b'), "render_table 不应该产出任何 ANSI 转义序列: {plain:?}");
+        assert!(
+            !plain.contains('\x1b'),
+            "render_table 不应该产出任何 ANSI 转义序列: {plain:?}"
+        );
 
         let colored = render_table_colored(&report);
-        assert!(colored.contains('\x1b'), "render_table_colored 应该产出 ANSI 转义序列");
+        assert!(
+            colored.contains('\x1b'),
+            "render_table_colored 应该产出 ANSI 转义序列"
+        );
     }
 
     #[test]
@@ -1381,6 +1528,9 @@ mod tests {
 
         let line_win = table_win.lines().find(|l| l.contains("总收益率")).unwrap();
         let line_lose = table_lose.lines().find(|l| l.contains("总收益率")).unwrap();
-        assert_ne!(line_win, line_lose, "正收益和负收益的总收益率行应该用不同的着色");
+        assert_ne!(
+            line_win, line_lose,
+            "正收益和负收益的总收益率行应该用不同的着色"
+        );
     }
 }
