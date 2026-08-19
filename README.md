@@ -312,6 +312,36 @@ echo "任意一段文本" | python3 scripts/paper_notify.py text --title "自定
   `evaluate` 自身失败时退出码原样透传、不推送；成功但截不出表格（比如清单里
   没有可评估的候选）不算错误，跳过推送、退出码仍是 0。
 
+### 15. 交易历史与逐笔分析（SPEC-M17-增量.md）
+
+```bash
+quantbrew trades report.json                          # 回测报告的交易分析
+quantbrew trades --paper configs/paper_10.toml        # 模拟盘台账（读 ledger 全史）
+quantbrew trades report.json --symbol 600519 --last 50
+quantbrew trades report.json --json                   # 全量回合结构，供未来 UI/分析消费
+```
+
+两段输出：**A. 交易流水表**（默认末 20 笔，`--last 0` 显示全部）；**B. 回合分析**——
+按标的把买卖成交配对成回合（round trip：份额从 0 变为非 0 开始，回到 0 结束），
+分红现金按持有期归入对应回合收益，送转只调整份额、不切断回合边界，期末仍持仓的
+回合标"持仓中"。配对逻辑是 `qb-report` 里的纯函数（`build_round_trips`），`run`
+报告和模拟盘台账两个入口共用同一份实现，`quantbrew trades` 本身只做编排。
+
+**现价来源因数据源而异**：`<report.json>` 不携带任何"标的当前市场价"字段（只有
+历史成交价/权益曲线），仍持仓回合的浮盈显示 N/A（不是伪造成 0）；`--paper` 会
+额外加载一次行情数据取最新收盘价（同 `paper status` 的既有模式），能给出真实的
+持仓中浮盈估算。
+
+**胜率口径**：终端"胜率"这一行**直接调用**跟 `quantbrew run` 报告表相同的
+`compute_win_rate` 函数——保证两处数字永远一致，不是两次独立计算"恰好相等"。
+这里有一个已知的、实测发现并记录在案的既有缺陷：`compute_win_rate`（`Metrics`
+自 M3 起的实现）只看成交记录，不知道送转事件；标的在持仓期间发生送转时，它的
+份额累计从此再也无法精确回到 0，导致**那个标的后续所有回合都不再被计入胜率
+统计**（`build_round_trips` 的回合配对逻辑正确处理了送转、不受此影响，但按契约
+"不引入第二种口径"的要求，`trades` 展示的胜率仍以既有口径为准）。已记入
+`DEVELOPMENT.md` §6.4 技术债，触发条件是有人认真拿 `win_rate` 做决策（目前它
+只是报告表里的参考行）。
+
 ## 配置从哪抄
 
 - `configs/TEMPLATE-注释版.toml`——全字段带中文注释的教学模板，直接复制改造。
@@ -335,6 +365,7 @@ echo "任意一段文本" | python3 scripts/paper_notify.py text --title "自定
 | `quantbrew add-symbol <代码>... [--confirm-events]` | 一键接入新标的（抓取+四项验证+写数据文件） |
 | `quantbrew notify set/show/test/off` | webhook 通知配置管理（打码显示，权限 600） |
 | `quantbrew evaluate <清单.json> [--top N] [--confirm-events] [--library]` | 侦察清单→接入→标准评估→裁决表 |
+| `quantbrew trades <report.json>\|--paper <cfg> [--symbol] [--last] [--json]` | 交易流水表 + 回合（round trip）分析 |
 | `quantbrew schema` | 输出配置 JSON Schema |
 
 ## 数据从哪来

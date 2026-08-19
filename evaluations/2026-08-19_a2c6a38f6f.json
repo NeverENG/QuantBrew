@@ -1,0 +1,75 @@
+{
+  "as_of": "2026-08-19",
+  "source_file": "/Users/4ge0/Desktop/code/Project/QuantScout/data/recommendations/2026-08-19.json",
+  "source_fingerprint": "a2c6a38f6f",
+  "top_n": 3,
+  "evaluations": [
+    {
+      "symbol": "600371",
+      "scout_score": 0.65,
+      "scout_reasons": [
+        "换手率、量比和动量均处于市场前5%水平，显示短期交投活跃且股价动能强劲，符合P2量化筛选的高分特征。",
+        "中小市值属性（市值26.19亿，前5%）在活跃交易下可能具备较高的弹性，适合短线关注。"
+      ],
+      "provenance": {
+        "source_file": "/Users/4ge0/Desktop/code/Project/QuantScout/data/recommendations/2026-08-19.json",
+        "source_fingerprint": "a2c6a38f6f",
+        "rank_in_list": 1
+      },
+      "verdict": "Reject",
+      "rows": 2825,
+      "first_date": "2015-01-05",
+      "last_date": "2026-08-19",
+      "oos_excess_annualized": 0.08708093073276102,
+      "p_excess_positive": 0.531,
+      "corrected_p": 0.496751624187906,
+      "oos_max_drawdown": 0.3538310918996839,
+      "benchmark_max_drawdown": 0.6595803350683643
+    },
+    {
+      "symbol": "300155",
+      "scout_score": 0.65,
+      "scout_reasons": [
+        "换手率、量比、动量均处于市场前5%，显示短期交投活跃且股价动能强劲，符合P2量化筛选的高分特征。",
+        "中小市值（26.04亿）处于前5%分位，具备小盘股弹性，在活跃资金关注下可能延续波动机会。"
+      ],
+      "provenance": {
+        "source_file": "/Users/4ge0/Desktop/code/Project/QuantScout/data/recommendations/2026-08-19.json",
+        "source_fingerprint": "a2c6a38f6f",
+        "rank_in_list": 2
+      },
+      "verdict": "Reject",
+      "rows": 2802,
+      "first_date": "2015-01-05",
+      "last_date": "2026-08-19",
+      "oos_excess_annualized": 0.10032784995860333,
+      "p_excess_positive": 0.485,
+      "corrected_p": 0.5472263868065967,
+      "oos_max_drawdown": 0.3976772357155315,
+      "benchmark_max_drawdown": 0.7125551862545624
+    },
+    {
+      "symbol": "003042",
+      "scout_score": 0.62,
+      "scout_reasons": [
+        "换手率、量比和动量均处于市场前5%水平，显示短期交投活跃且股价动能较强，符合P2量化筛选的高分特征。",
+        "中小市值（市值约19.98亿元）处于前1%分位，具备小盘股弹性，可能吸引资金关注。",
+        "综合P2打分高达0.976，表明在粗筛规则下该标的在多个维度表现突出。"
+      ],
+      "provenance": {
+        "source_file": "/Users/4ge0/Desktop/code/Project/QuantScout/data/recommendations/2026-08-19.json",
+        "source_fingerprint": "a2c6a38f6f",
+        "rank_in_list": 3
+      },
+      "verdict": "Reject",
+      "rows": 1304,
+      "first_date": "2021-04-06",
+      "last_date": "2026-08-19",
+      "oos_excess_annualized": 0.15956329411912562,
+      "p_excess_positive": 0.639,
+      "corrected_p": 0.2768615692153923,
+      "oos_max_drawdown": 0.332735769084217,
+      "benchmark_max_drawdown": 0.5464354571263078
+    }
+  ]
+}

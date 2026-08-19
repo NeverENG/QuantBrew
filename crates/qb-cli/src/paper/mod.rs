@@ -16,6 +16,9 @@ mod reconcile;
 mod snapshot;
 
 pub use ledger::LedgerEntry;
+// SPEC-M17-增量.md："trades --paper 读 ledger 全史 fills"——复用既有的台账读取/路径
+// 推导函数，不在 `crates/qb-cli/src/trades.rs` 里重新写一遍"怎么找到台账文件"。
+pub(crate) use ledger::read_ledger;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,7 +36,7 @@ use crate::validate;
 
 const LEDGER_FILE_NAME: &str = "ledger.jsonl";
 
-fn ledger_path(paper: &PaperConfig) -> PathBuf {
+pub(crate) fn ledger_path(paper: &PaperConfig) -> PathBuf {
     paper.ledger_dir.join(LEDGER_FILE_NAME)
 }
 
@@ -79,7 +82,7 @@ fn load_paper_context(
     Ok((cfg, paper, market_data))
 }
 
-fn symbol_set(cfg: &Config) -> BTreeSet<Symbol> {
+pub(crate) fn symbol_set(cfg: &Config) -> BTreeSet<Symbol> {
     cfg.data
         .files
         .keys()

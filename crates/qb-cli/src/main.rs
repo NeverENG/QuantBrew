@@ -11,6 +11,7 @@ mod notify;
 mod paper;
 mod schema;
 mod significance;
+mod trades;
 mod validate;
 mod walkforward;
 
@@ -204,6 +205,33 @@ README「侦察→内核评估流水线」一节。单标的失败/待确认事�
         #[arg(long)]
         library: Option<PathBuf>,
     },
+    /// 交易历史与逐笔分析（SPEC-M17-增量.md）：交易流水表 + 回合（round trip）配对。
+    #[command(after_help = "示例：
+  quantbrew trades report.json
+  quantbrew trades report.json --symbol 600519 --last 50
+  quantbrew trades --paper configs/paper_10.toml --json
+
+两种数据源二选一：<report.json>（`quantbrew run --out` 写出的报告文件）或
+--paper <paper.toml>（读模拟盘台账 ledger 全史成交）。回合配对与胜率口径见 README
+「交易历史与逐笔分析」一节——跟 `run` 报告表里的胜率数字是同一套算法，不是另算
+一遍碰巧对上。report.json 数据源没有独立的现价来源，期末仍持仓的回合浮盈显示
+N/A（不是伪造成 0）；--paper 数据源会额外加载一次行情取最新收盘价来估浮盈。")]
+    Trades {
+        /// 回测报告 JSON 路径（跟 --paper 二选一）。
+        report: Option<PathBuf>,
+        /// 模拟盘配置路径，读 ledger 全史（跟位置参数 <report.json> 二选一）。
+        #[arg(long)]
+        paper: Option<PathBuf>,
+        /// 只看某个标的的交易流水/回合。
+        #[arg(long)]
+        symbol: Option<String>,
+        /// 交易流水表只显示最新 N 笔（默认 20；传 0 显示全部）；不影响回合分析段。
+        #[arg(long, default_value_t = 20)]
+        last: usize,
+        /// 输出全量回合结构的 JSON（供未来 UI/分析消费），忽略 --last 截尾。
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -305,6 +333,19 @@ fn main() -> ExitCode {
             confirm_events,
             library,
         } => evaluate::evaluate_cmd(&recommendations, top, confirm_events, library.as_deref()),
+        Command::Trades {
+            report,
+            paper,
+            symbol,
+            last,
+            json,
+        } => trades::trades_cmd(
+            report.as_deref(),
+            paper.as_deref(),
+            symbol.as_deref(),
+            last,
+            json,
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

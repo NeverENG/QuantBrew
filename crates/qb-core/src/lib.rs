@@ -20,7 +20,14 @@ pub struct Symbol(pub String);
 
 impl fmt::Display for Symbol {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        // `f.pad(...)`，不是 `write!(f, "{}", self.0)`（SPEC-M17-增量.md 实测踩到的
+        // 真实 bug：`quantbrew trades` 的回合表用 `{:<10}` 对齐 `Symbol` 列，结果完全
+        // 不对齐——`write!(f, "{}", self.0)` 会新起一次默认格式化，不会把外层
+        // `{:<10}` 的宽度/对齐/填充参数转发给内部的 `self.0`；`f.pad()` 是标准库文档
+        // 推荐的"转发格式化标志给被包装值"的写法。只有调用方显式写了宽度/对齐参数
+        // 时才会有实际差异——现有全部只用裸 `{}`（不带宽度）的调用点输出逐字节不变，
+        // 这个改动是纯粹的新增能力，不是行为变更）。
+        f.pad(&self.0)
     }
 }
 
@@ -385,6 +392,18 @@ impl ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SPEC-M17-增量.md 实测踩到的真实 bug（`quantbrew trades` 的回合表用 `{:<10}`
+    /// 对齐标的列，结果完全不对齐）：`Display` 必须转发格式化标志（宽度/对齐/填充），
+    /// 不能自己另起一次默认格式化。
+    #[test]
+    fn symbol_display_honors_width_and_alignment_format_flags() {
+        let s = Symbol::from("600519");
+        assert_eq!(format!("{s:<10}|"), "600519    |");
+        assert_eq!(format!("{s:>10}|"), "    600519|");
+        // 裸 `{}`（不带宽度）逐字节不变——这个修复只在调用方显式要求对齐时才生效。
+        assert_eq!(format!("{s}"), "600519");
+    }
 
     #[test]
     fn symbol_serializes_as_plain_string() {

@@ -343,6 +343,27 @@ walk-forward 试图诚实复现却复现不出来的那部分——这正是"过
    之前继续保持"无排期"是对的，不需要现在动手做向量化/并行。测试脚手架
    （`crates/qb-cli/tests/scale_scratch.rs`，一次性生成压测数据+配置）验证完
    已删除，不作为长期维护的功能（同 M9 极端段实测脚手架的既有惯例）。
+6. **`compute_win_rate`（`qb-report/src/lib.rs`，`Metrics.win_rate` 的唯一实现）
+   不处理送转事件**：只看 `Fill` 累计买卖份额判断"回合是否平仓"，标的在持仓期间
+   发生送转（`share_ratio != 1.0`）时，份额累计会永久偏离真实份额，导致**那个
+   标的从送转发生的那一刻起，此后再也不会被计入任何新回合**——不是"偶尔漏算
+   一条边界"，是那个标的接下来数年的换仓活动整个从胜率统计里消失。
+   **M17 实测发现（2026-08-19）**：`momentum_10.toml` 真实回测数据，
+   `600519`/`600276`/`002594` 三个标的在持仓期间发生过送转，真实回合数应为
+   113 个（`qb_report::build_round_trips` 正确处理送转后的计数），`compute_win_rate`
+   只数出 81 个——`quantbrew trades` 开发过程中做"胜率一致性对照测试"时撞见，
+   已用最小复现场景写成回归测试锁定（`crates/qb-report/src/trades.rs` 的
+   `compute_win_rate_undercounts_rounds_after_a_split_but_round_trip_win_rate_does_not`）。
+   **没有在 M17 一起修的原因**：这是 `Metrics.win_rate`（`quantbrew run`/
+   `walkforward` 报告表既有字段）的唯一实现，修正算法会改变大量既有配置的
+   `report.json` 输出数字，超出 M17"trades 是纯读取端，不改变 report.json"的
+   授权范围——协调者的原话"若与 FIFO 有出入，以既有口径为准"预判到了这种分歧，
+   要求的是"不引入第二种口径"而不是"顺手修掉"。`quantbrew trades` 因此没有用
+   自己更准确的回合配对逻辑重算胜率，而是直接调用 `compute_win_rate` 本身，
+   保证跟 `run` 报告表数字一致（详见 `qb_report::compute_win_rate` 的文档注释）。
+   **触发条件**：有人认真拿 `win_rate` 做决策（目前它只是报告表里的一个参考
+   指标，不驱动任何自动化判断）时，修法是让 `compute_win_rate` 内部改成调用
+   `build_round_trips`（同一套已经处理好送转的配对逻辑），不是另写一套算法。
 
 ### 6.5 实盘/快交易方向（讨论稿，未立项）
 
