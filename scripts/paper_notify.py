@@ -6,20 +6,34 @@ M12：每日模拟盘 webhook 通知。纯标准库（urllib/hmac/hashlib/base64
 daily_update.py + `quantbrew paper step`，本脚本把三种结局都推送出去，
 不需要人守着终端看退出码。
 
-三个子命令，对应 daily_update.py（进而 paper_daily.sh）的三种结局：
+四个子命令，前三个对应 daily_update.py（进而 paper_daily.sh）的三种结局，第四个
+（M15）是不带任何模拟盘假设的**通用推送器**——任何调用方（包括跨仓库的
+QuantScout、QuantBrew 自己的 shell 包装脚本）拿到一段文本就能推：
     snapshot  退出码0（成功）：推送台账最后一条记录的当日快照
     blocked   退出码1（新公司行为事件拦停）：推送"需人工确认"告警 + 确认命令
     error     退出码2（真错误）：推送错误告警 + 日志尾部
+    text      通用：--title 指定标题，正文从 stdin 读，原样（超长截断）推送
 
 用法：
     python3 scripts/paper_notify.py snapshot --ledger paper_ledger/ledger.jsonl
     python3 scripts/paper_notify.py blocked < daily_update_output.json
     python3 scripts/paper_notify.py error    < daily_update_or_paper_step_output.log
+    python3 scripts/paper_notify.py text --title "QuantScout 侦察简报" < 简报.txt
     python3 scripts/paper_notify.py snapshot --dry-run          # 只打印将发送的内容，不真发
     python3 scripts/paper_notify.py snapshot --config /path/to/notify_config.json
 
-blocked/error 两个子命令从 **stdin** 读取上下文（daily_update.py 的 JSON 输出，或
-日志文本），不走命令行参数——避免长文本 / JSON 特殊字符在 shell 里转义出错。
+blocked/error/text 三个子命令从 **stdin** 读取正文（daily_update.py 的 JSON 输出、
+日志文本，或任意调用方自己组装好的简报文本），不走命令行参数——避免长文本 / JSON
+特殊字符在 shell 里转义出错。`text` 子命令**完全复用**既有的渠道配置加载
+（`load_channels`）、打码约定和四种适配（`SENDERS`/`dispatch`）——不是重新实现
+一套推送逻辑，只是换了一种"正文从哪来"（直接的一段纯文本，而不是格式化过的
+台账/日志），所以任何新调用方要接通知，写"生成一段文本 → 管道给这个子命令"即可，
+不需要碰 `paper_notify.py` 内部一行代码，更不需要跨仓库引入 Python 依赖。
+`text` 子命令的正文有长度上限保护：各 IM 平台对单条消息都有长度限制（飞书自定义
+机器人文本消息官方文档写的上限约 3 万字符），但"约等于上限"不代表贴着上限发送是
+好习惯（消息越长，在聊天软件里的可读性越差，多数场景也用不到那么长）——保守截到
+4000 字符，超出部分丢弃并在末尾注明"…已截断（原文 N 字符）"，不会让调用方以为
+完整内容发出去了。
 
 配置（webhook 目标）优先级：--config 指定的文件 > 环境变量
 NOTIFY_TYPE/NOTIFY_URL/NOTIFY_SECRET（单一渠道）> 默认路径
@@ -273,6 +287,20 @@ def format_error(stdin_text):
     return '\n'.join(lines)
 
 
+TEXT_TRUNCATE_LIMIT = 4000  # 字符数，不是字节数；见模块 docstring 的理由
+
+
+def truncate_for_send(text, limit=TEXT_TRUNCATE_LIMIT):
+    """`text` 子命令用：超过 limit 字符就截断，末尾换成"…已截断"提示而不是让
+    调用方误以为完整内容送达了。截断点给提示语本身留出空间，不会截完再拼接
+    导致总长度反而超过 limit。"""
+    if len(text) <= limit:
+        return text
+    marker = f"\n…已截断（原文 {len(text)} 字符，超出 {limit} 字符上限）"
+    cut = max(limit - len(marker), 0)
+    return text[:cut] + marker
+
+
 # ------------------------------------------------------------ 发送适配 --
 
 def _post_json(url, body, dry_run, label):
@@ -416,12 +444,16 @@ def read_ledger_history(ledger_path):
 # ------------------------------------------------------------ main --
 
 def main():
-    parser = argparse.ArgumentParser(description='M12 模拟盘 webhook 通知')
-    parser.add_argument('subcommand', choices=['snapshot', 'blocked', 'error'])
+    parser = argparse.ArgumentParser(description='M12 模拟盘 webhook 通知 + M15 通用文本推送')
+    parser.add_argument('subcommand', choices=['snapshot', 'blocked', 'error', 'text'])
     parser.add_argument('--ledger', default='paper_ledger/ledger.jsonl',
                          help='snapshot 子命令用：台账文件路径')
     parser.add_argument('--config', default=None, help='通知配置文件路径（默认见脚本说明）')
-    parser.add_argument('--title', default=TITLE_DEFAULT)
+    # 默认改成 None（而不是直接等于 TITLE_DEFAULT）是为了让 text 子命令能区分
+    # "用户没传 --title" 和 "用户就是想用这个默认标题"——text 是通用推送器，
+    # "QuantBrew 模拟盘"这个默认标题对它没有意义，必须要求调用方显式给一个。
+    # snapshot/blocked/error 三个既有子命令的行为不变：不传时仍然退回 TITLE_DEFAULT。
+    parser.add_argument('--title', default=None)
     parser.add_argument('--rebalance-days', type=int, default=None,
                          help='snapshot 子命令用：策略的 rebalance_days（来自 paper.toml 的 '
                               '[strategy] 段），用来估算"下次调仓预计"和月均操作频率；'
@@ -430,6 +462,7 @@ def main():
     args = parser.parse_args()
 
     channels = load_channels(args.config)
+    title_prefix = args.title if args.title is not None else TITLE_DEFAULT
 
     if args.subcommand == 'snapshot':
         history = read_ledger_history(args.ledger)
@@ -438,15 +471,30 @@ def main():
             sys.exit(1)
         last, prev = history[-1], (history[-2] if len(history) >= 2 else None)
         text = format_snapshot(last, prev, ledger_history=history, rebalance_days=args.rebalance_days)
-        title = f"{args.title}日报 {last.get('date', '')}"
+        title = f"{title_prefix}日报 {last.get('date', '')}"
     elif args.subcommand == 'blocked':
         stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ''
         text = format_blocked(stdin_text)
-        title = f"{args.title}：需人工确认"
-    else:  # error
+        title = f"{title_prefix}：需人工确认"
+    elif args.subcommand == 'error':
         stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ''
         text = format_error(stdin_text)
-        title = f"{args.title}：出错告警"
+        title = f"{title_prefix}：出错告警"
+    else:  # text —— 通用推送器（M15）：不预设任何场景，正文原样（截断保护）推送
+        if not args.title:
+            print("[paper_notify] text 子命令需要 --title（通用推送器不预设标题，"
+                  "例如 --title \"QuantScout 侦察简报\"）", file=sys.stderr)
+            sys.exit(2)
+        stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ''
+        if not stdin_text.strip():
+            # 空正文当成调用方的失误（大概率是管道另一端没产出内容），不发一条
+            # 空消息出去——但这不是"配置有问题"，也不该让上游调用脚本因此失败，
+            # 所以退出码仍然是 0，只在 stderr 留一句提示，dry-run 下同样会看到。
+            print("[paper_notify] stdin 正文为空，跳过发送（不是错误，只是没什么可发的）",
+                  file=sys.stderr)
+            sys.exit(0)
+        text = truncate_for_send(stdin_text.rstrip('\n'))
+        title = args.title
 
     if args.dry_run:
         print(f"=== 将发送的内容（title={title!r}）===")

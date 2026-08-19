@@ -278,6 +278,40 @@ quantbrew evaluate recommendations.json --top 3 --confirm-events --library ./my_
    （`StrategyConfig` 用网格里全历史最优的参数，`Metrics` 用真实 OOS 表现，不是
    那组参数自己在全历史上可能虚高的账面数字）。
 
+### 14. 通用文本推送 + 评估裁决表推送（M15）
+
+`scripts/paper_notify.py` 除了 M12 那三个模拟盘专用子命令（`snapshot`/`blocked`/
+`error`），还有一个不预设任何场景的通用子命令：
+
+```bash
+echo "任意一段文本" | python3 scripts/paper_notify.py text --title "自定义标题"
+```
+
+正文从 stdin 读（避免长文本/特殊字符在 shell 里转义出错），完全复用既有的渠道
+配置加载、打码约定和四种适配（feishu/dingtalk/bark/generic）——`--title` 必填
+（通用推送器没有默认标题），stdin 为空则跳过发送（退出码 0，不是错误），正文
+超过 4000 字符会截断并注明"…已截断（原文 N 字符）"（各 IM 平台对单条消息都有
+长度上限，飞书自定义机器人文本消息官方约 3 万字符，但贴着上限发不代表可读，
+保守截断）。
+
+**任何调用方**——包括姊妹仓库 QuantScout——都可以拿这个子命令当"给我一段文本、
+帮我推送出去"的黑盒工具用，不需要碰 `paper_notify.py` 内部一行代码：
+
+- `QuantScout/scripts/scout_daily.sh`（screen 归档成功后）：把当日 Top-5 候选
+  （代码/名称/综合分）+ 候选池大小/历史窗口/因子列表格式化成简报，管道给
+  `paper_notify.py text` 推送。跨仓调用方式是环境变量 `NOTIFY_SCRIPT` 指向本仓库
+  的 `scripts/paper_notify.py`（默认 `../QuantBrew/scripts/paper_notify.py`，
+  `scripts/deploy.sh` 的双仓并排部署布局下天然成立）——这是"调用一个文档化的
+  命令行工具"，不是跨仓库的代码依赖，QuantScout 不 import 本仓库任何 Python
+  模块。脚本缺失或未配置任何 webhook 渠道都静默跳过，不影响 QuantScout 自己的
+  抓取/粗筛/归档主流程。
+- `scripts/evaluate_and_notify.sh <推荐清单.json> [quantbrew evaluate 的其余参数...]`：
+  包装脚本，不改 Rust——`quantbrew evaluate` 已经把裁决表完整打印到 stdout，这里
+  用 `awk` 从固定的文本锚点（"代码"开头的表头行 ~ "判级仅为筛选参考"那一行）
+  截出裁决表段落，跳过逐候选的进度行和"评估归档已写入"那行，推送出去。
+  `evaluate` 自身失败时退出码原样透传、不推送；成功但截不出表格（比如清单里
+  没有可评估的候选）不算错误，跳过推送、退出码仍是 0。
+
 ## 配置从哪抄
 
 - `configs/TEMPLATE-注释版.toml`——全字段带中文注释的教学模板，直接复制改造。
