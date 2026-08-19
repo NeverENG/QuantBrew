@@ -2,18 +2,21 @@
 //! `paper` 两个 CLI 入口共用同一份逻辑（契约原文："配对逻辑放 qb-report，CLI 只做
 //! 编排"）。
 //!
-//! **胜率口径一致性**（契约原文的第一条易错点）：本模块的回合边界（一个回合从某个
-//! 标的净持仓由 0 变为非 0 开始，到再次回到 0 结束）跟本文件 [`crate::compute_win_rate`]
-//! 已经在用的"position-depth 回合"口径**逐字节等价**——`is_win` 的判定公式
-//! （`sell_proceeds - buy_cost > 0.0`，不含分红）直接照抄那份逻辑，不是另写一套。
-//! 之所以特意不把分红折算进"胜/负"判定：`compute_win_rate` 从 M3 就是这样定义的，
-//! 契约明确要求"若与 FIFO 有出入以既有口径为准，不引入第二种口径"——这里的"出入"
-//! 就发生在分红上，处理方式是**只在口径不同的这一点上，两者都以 `compute_win_rate`
-//! 为准**（`round_trips_win_rate_matches_compute_win_rate` 测试把两者摆在一起
-//! 断言相等，锁死这条一致性）。分红仍然会被计入回合的**净盈亏额**（`net_pnl`）用于
-//! 展示（契约原文"分红现金按持有期归入对应回合收益"），只是不参与胜负判定——一个
-//! 回合完全可能"净盈亏额（含分红）为正，但判定为负"（分红覆盖了交易本身的亏损），
-//! 这是刻意保留的既有口径特征，不是新引入的不一致。
+//! **胜率口径一致性**（契约原文的第一条易错点，M17.5 达成最终形态）：
+//! [`crate::compute_win_rate`]（`Metrics.win_rate` 的唯一实现）内部直接调用本模块
+//! 的 [`build_round_trips`] + [`round_trip_win_rate`]——不是"两份独立实现、写测试
+//! 断言碰巧相等"，而是**只有一处配对逻辑**，`quantbrew run`/`walkforward` 报告表
+//! 的胜率和 `quantbrew trades` 回合分析的胜率永远读同一个数字。`is_win` 的判定
+//! 公式（`sell_proceeds - buy_cost > 0.0`，不含分红）是这唯一实现里的既定行为：
+//! 分红仍然会被计入回合的**净盈亏额**（`net_pnl`）用于展示（契约原文"分红现金按
+//! 持有期归入对应回合收益"），只是不参与胜负判定——一个回合完全可能"净盈亏额
+//! （含分红）为正，但判定为负"（分红覆盖了交易本身的亏损），这是刻意的口径选择，
+//! 不是遗留缺陷。
+//!
+//! （历史记录：M17 阶段 `compute_win_rate` 还是自己另一套不处理送转的"position-depth"
+//! 累计，标的持仓期间发生送转会让它的份额永远回不到 0、从此漏计该标的后续全部
+//! 回合——`momentum_10.toml` 真实数据验证过，真实回合数 113，旧实现只数出 81。
+//! M17.5 正式授权修复：废弃旧实现，改为复用本模块。）
 //!
 //! 回合边界与账务规则严格镜像 `qb-engine::Engine::run` 的真实实现（步骤 0"公司行为
 //! 在开盘撮合之前，按今日开盘前持仓处理"）：同一天的公司行为先于当天成交生效；
@@ -236,19 +239,11 @@ pub fn round_id_for_fill(rounds: &[RoundTrip], symbol: &Symbol, date: NaiveDate)
 /// [`crate::compute_win_rate`] 一致（都是 `sell_proceeds - buy_cost > 0.0`，不含
 /// 分红）。
 ///
-/// **不等价于 `compute_win_rate` 的整体结果，存在已知分歧场景**：本函数的回合
-/// 边界会正确处理送转（`share_ratio` 缩放持仓份额，见 `build_round_trips` 文档），
-/// 而 `compute_win_rate` 完全不知道送转——真实数据验证过（`momentum_10.toml`），
-/// 送转发生在某个标的持仓期间时，`compute_win_rate` 的份额累计从此再也无法精确
-/// 回到 0，导致那个标的此后所有回合都从它的统计里消失（详细分析见
-/// `compute_win_rate` 的文档注释，这是已经记入技术债的既有缺陷，不是本函数的
-/// bug）。**正因为存在这个已知分歧，`quantbrew trades` 展示的"胜率"这一行不调用
-/// 本函数——直接调用 `compute_win_rate(fills)` 本身**，保证跟 `quantbrew run`
-/// 报告表里的胜率永远是同一次调用出来的同一个数字（"不引入第二种口径"，见模块
-/// 文档）。本函数保留作为"这套回合配对逻辑自己内部一致"的验证手段（对照测试
-/// `round_trips_win_rate_matches_compute_win_rate_with_and_without_dividends`
-/// 证明两者在没有送转时确实相等），以及给未来可能需要"更准确胜率"的场景（一旦
-/// `compute_win_rate` 的送转缺陷被修复）用。
+/// **M17.5 之后就是 `compute_win_rate` 的实现本体**（该函数直接调用
+/// `build_round_trips` + 本函数），不再是"两份独立实现、写测试断言碰巧相等"——
+/// `quantbrew trades` 的回合分析和 `quantbrew run`/`walkforward` 报告表的
+/// `Metrics.win_rate` 永远读同一套逻辑算出来的同一个数字（"不引入第二种口径"
+/// 的终极形态：只有一种口径）。
 pub fn round_trip_win_rate(rounds: &[RoundTrip]) -> Option<f64> {
     let closed: Vec<bool> = rounds.iter().filter_map(|r| r.is_win).collect();
     if closed.is_empty() {
@@ -426,10 +421,11 @@ mod tests {
         );
     }
 
-    /// 契约要求的一致性对照：任意一段随机成交序列，`round_trip_win_rate` 跟既有
-    /// `crate::compute_win_rate` 必须给出相同的胜率——两者的回合边界/胜负判定公式
-    /// 本该完全一样（本模块的分红处理是唯一的额外逻辑，但胜负判定本来就不含分红，
-    /// 所以纯交易序列 + 独立注入的分红事件都不应该让胜率数字产生分歧）。
+    /// M17.5：`compute_win_rate` 内部就是"`build_round_trips` + `round_trip_win_rate`"
+    /// （单一事实源，见 `compute_win_rate` 文档），这条测试锁死两者**永远相等**——
+    /// 不再是"碰巧应该相等、写测试断言一下"，而是同一段代码路径的必然结果；纯交易
+    /// 序列 + 独立注入的分红事件都不应该让胜率数字产生分歧（胜负判定本来就不含
+    /// 分红，两条路径共用同一个判定公式）。
     #[test]
     fn round_trips_win_rate_matches_compute_win_rate_with_and_without_dividends() {
         let fills = vec![
@@ -453,30 +449,33 @@ mod tests {
         let rounds_no_div = build_round_trips(&fills, &[], &all_dates(), &BTreeMap::new());
         let rounds_with_div = build_round_trips(&fills, &events, &all_dates(), &BTreeMap::new());
 
-        let via_compute_win_rate = crate::compute_win_rate(&fills);
-        assert_eq!(round_trip_win_rate(&rounds_no_div), via_compute_win_rate);
+        assert_eq!(
+            round_trip_win_rate(&rounds_no_div),
+            crate::compute_win_rate(&fills, &[])
+        );
         assert_eq!(
             round_trip_win_rate(&rounds_with_div),
-            via_compute_win_rate,
+            crate::compute_win_rate(&fills, &events),
             "分红事件不应该改变胜率口径（胜负判定不含分红，见模块文档）"
         );
     }
 
-    /// 记录一个真实发现、刻意保留的已知分歧（不是本函数的 bug）：送转发生在持仓
-    /// 期间时，`compute_win_rate` 的份额累计再也无法精确回到 0（送转凭空增加的
-    /// 份额从未被当"买入"记过账），导致那个标的从此再也不会被 `compute_win_rate`
-    /// 计入任何新回合；`round_trip_win_rate`（本模块，正确处理送转）不受影响。
-    /// 这条测试用真实踩到的最小复现场景把这个分歧钉住，防止未来有人"修"
-    /// `round_trip_win_rate` 让它意外重新跟 `compute_win_rate` 对齐——那样反而是
-    /// 把已知缺陷从"记录在案"变成"悄悄传染给新代码"。`quantbrew trades` 因此
-    /// 展示的胜率直接调用 `compute_win_rate`，不受这条分歧影响（见 `round_trip_win_rate`
-    /// 文档）。
+    /// M17.5 黄金测试（契约第 4 条："含送转标的的胜率手算场景，借 M17 已有手算数据
+    /// 即可"）：这是 M17 阶段发现"`compute_win_rate` 不处理送转会永久漏计回合"的
+    /// 最小复现场景，当时用来证明两者会分歧；修复后（`compute_win_rate` 复用
+    /// `build_round_trips`）这条测试反过来证明两者**手算一致**——单一事实源之后，
+    /// 不再存在"分歧"这个状态。
+    ///
+    /// 手算：标的 EEE，d1 买 1000 股 @10（成本 10001，含手续费 1），d2 送转 1:1.2
+    /// （份额变 1200，成本不变），d3 卖出全部 1200 股 @11（所得 13199，含手续费 1）。
+    /// 净盈亏 = 13199 - 10001 = 3198 > 0 -> 赢；份额从 1000（买入）经送转到 1200、
+    /// 再被 1200 股的卖出精确清零 -> 回合正确平仓，不是"从未平仓"。
     #[test]
-    fn compute_win_rate_undercounts_rounds_after_a_split_but_round_trip_win_rate_does_not() {
+    fn golden_win_rate_matches_hand_calculation_with_a_split_during_the_round() {
         let fills = vec![
             fill("EEE", Side::Buy, 1000.0, 10.0, 1.0, d(1)),
-            // d2：送转 1:1.2（持仓变 1200 股，compute_win_rate 对此一无所知）。
-            fill("EEE", Side::Sell, 1200.0, 11.0, 1.0, d(3)), // 卖出全部真实份额，本模块视角完全平仓、赢
+            // d2：送转 1:1.2（持仓变 1200 股）。
+            fill("EEE", Side::Sell, 1200.0, 11.0, 1.0, d(3)), // 卖出全部真实份额，完全平仓、赢
         ];
         let events = vec![CorporateEventRecord {
             symbol: Symbol::from("EEE"),
@@ -490,15 +489,15 @@ mod tests {
 
         let rounds = build_round_trips(&fills, &events, &all_dates(), &BTreeMap::new());
         assert_eq!(rounds.len(), 1);
-        assert!(!rounds[0].is_open, "本模块正确处理送转，回合应该已平仓");
+        assert!(!rounds[0].is_open, "送转不该阻止回合正确平仓");
         assert_eq!(round_trip_win_rate(&rounds), Some(1.0));
 
-        // compute_win_rate 完全不知道送转：1000 买 - 1200 卖 = -200，永远回不到 0，
-        // 这个标的一个回合都数不出来。
+        // 单一事实源之后，compute_win_rate 必须给出完全相同的结果——不再是"已知
+        // 缺陷", 而是同一份配对逻辑的必然结果。
         assert_eq!(
-            crate::compute_win_rate(&fills),
-            None,
-            "已知缺陷：compute_win_rate 不处理送转，这个标的会被它判定为'从未平仓'"
+            crate::compute_win_rate(&fills, &events),
+            Some(1.0),
+            "M17.5 修复后：compute_win_rate 应该正确处理送转，跟 round_trip_win_rate 手算一致"
         );
     }
 }

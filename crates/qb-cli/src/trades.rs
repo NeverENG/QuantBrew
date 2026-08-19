@@ -165,7 +165,7 @@ pub fn trades_cmd(
     let color_on = color::stdout_colorize();
     print_flow_table(&fills, &rounds, last);
     print_round_table(&rounds, color_on);
-    print_summary(&fills, &rounds, color_on);
+    print_summary(&rounds, color_on);
     Ok(())
 }
 
@@ -186,7 +186,7 @@ fn print_json(fills: &[Fill], rounds: &[RoundTrip]) -> anyhow::Result<()> {
     let out = serde_json::json!({
         "trade_flow": flow,
         "round_trips": rounds,
-        "summary": summary_json(fills, rounds),
+        "summary": summary_json(rounds),
     });
     println!(
         "{}",
@@ -289,7 +289,7 @@ struct RoundExtreme {
     pnl: f64,
 }
 
-fn summary_json(fills: &[Fill], rounds: &[RoundTrip]) -> serde_json::Value {
+fn summary_json(rounds: &[RoundTrip]) -> serde_json::Value {
     let (
         total_closed,
         open_rounds,
@@ -302,7 +302,7 @@ fn summary_json(fills: &[Fill], rounds: &[RoundTrip]) -> serde_json::Value {
         max_loss,
         total_fees,
         fee_ratio,
-    ) = compute_summary(fills, rounds);
+    ) = compute_summary(rounds);
     serde_json::json!({
         "total_closed_rounds": total_closed,
         "open_rounds": open_rounds,
@@ -320,7 +320,6 @@ fn summary_json(fills: &[Fill], rounds: &[RoundTrip]) -> serde_json::Value {
 
 #[allow(clippy::type_complexity)]
 fn compute_summary(
-    fills: &[Fill],
     rounds: &[RoundTrip],
 ) -> (
     usize,
@@ -337,13 +336,12 @@ fn compute_summary(
 ) {
     let closed: Vec<&RoundTrip> = rounds.iter().filter(|r| !r.is_open).collect();
     let open_rounds = rounds.len() - closed.len();
-    // 胜率**必须**直接调用 `compute_win_rate(fills)`，不是从 `rounds` 自己重算
-    // （`qb_report::round_trip_win_rate`）——两者在送转发生于持仓期间时会给出不同
-    // 数字（`compute_win_rate` 有个已知的送转缺陷，见它自己的文档），SPEC-M17-增量.md
-    // 明确要求"若有出入以既有口径为准，不引入第二种口径"：这一行保证 `quantbrew
-    // trades` 显示的胜率永远跟 `quantbrew run` 报告表里的胜率是同一次调用算出来的
-    // 同一个数字，不是"看起来应该相等"的两次独立计算。
-    let win_rate = qb_report::compute_win_rate(fills);
+    // M17.5：`qb_report::compute_win_rate` 现在内部就是"`build_round_trips` +
+    // `round_trip_win_rate`"（单一事实源，见该函数文档），直接用已经算好的
+    // `rounds` 调 `round_trip_win_rate` 跟重新调用 `compute_win_rate(fills, ...)`
+    // 数学上完全等价（少一次重复配对），`quantbrew trades` 显示的胜率因此永远
+    // 跟 `quantbrew run` 报告表里的胜率是同一套逻辑算出来的同一个数字。
+    let win_rate = qb_report::round_trip_win_rate(rounds);
 
     let wins: Vec<f64> = closed
         .iter()
@@ -424,7 +422,7 @@ fn compute_summary(
     )
 }
 
-fn print_summary(fills: &[Fill], rounds: &[RoundTrip], color_on: bool) {
+fn print_summary(rounds: &[RoundTrip], color_on: bool) {
     let (
         total_closed,
         open_rounds,
@@ -437,7 +435,7 @@ fn print_summary(fills: &[Fill], rounds: &[RoundTrip], color_on: bool) {
         max_loss,
         total_fees,
         fee_ratio,
-    ) = compute_summary(fills, rounds);
+    ) = compute_summary(rounds);
 
     println!("\n=== 汇总统计 ===");
     println!("已平仓回合数: {total_closed}（另有 {open_rounds} 个持仓中）");
@@ -539,7 +537,7 @@ mod tests {
             max_loss,
             total_fees,
             _fee_ratio,
-        ) = compute_summary(&fills, &rounds);
+        ) = compute_summary(&rounds);
 
         assert_eq!(total_closed, 2);
         assert_eq!(open_rounds, 0);
@@ -560,7 +558,7 @@ mod tests {
             fill("AAA", Side::Sell, 100.0, 11.0, 1.0, d(2)),
         ];
         let rounds = qb_report::build_round_trips(&fills, &[], &dates, &BTreeMap::new());
-        let (_, _, _, _, _, profit_factor, _, _, _, _, _) = compute_summary(&fills, &rounds);
+        let (_, _, _, _, _, profit_factor, _, _, _, _, _) = compute_summary(&rounds);
         assert_eq!(
             profit_factor, None,
             "没有亏损回合时盈亏比未定义，不应该伪造一个数字"
@@ -575,7 +573,7 @@ mod tests {
         let fills: Vec<Fill> = vec![];
         let rounds = qb_report::build_round_trips(&fills, &[], &[], &BTreeMap::new());
         assert!(rounds.is_empty());
-        let (_, _, _, _, _, _, _, _, _, total_fees, _) = compute_summary(&fills, &rounds);
+        let (_, _, _, _, _, _, _, _, _, total_fees, _) = compute_summary(&rounds);
         assert_eq!(total_fees, 0.0);
         assert!(
             !total_fees.is_sign_negative(),

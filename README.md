@@ -332,15 +332,81 @@ quantbrew trades report.json --json                   # 全量回合结构，供
 额外加载一次行情数据取最新收盘价（同 `paper status` 的既有模式），能给出真实的
 持仓中浮盈估算。
 
-**胜率口径**：终端"胜率"这一行**直接调用**跟 `quantbrew run` 报告表相同的
-`compute_win_rate` 函数——保证两处数字永远一致，不是两次独立计算"恰好相等"。
-这里有一个已知的、实测发现并记录在案的既有缺陷：`compute_win_rate`（`Metrics`
-自 M3 起的实现）只看成交记录，不知道送转事件；标的在持仓期间发生送转时，它的
-份额累计从此再也无法精确回到 0，导致**那个标的后续所有回合都不再被计入胜率
-统计**（`build_round_trips` 的回合配对逻辑正确处理了送转、不受此影响，但按契约
-"不引入第二种口径"的要求，`trades` 展示的胜率仍以既有口径为准）。已记入
-`DEVELOPMENT.md` §6.4 技术债，触发条件是有人认真拿 `win_rate` 做决策（目前它
-只是报告表里的参考行）。
+**胜率口径**（M17.5 已达成单一事实源）：`compute_win_rate`（`Metrics.win_rate`，
+`quantbrew run`/`walkforward` 报告表的既有字段）内部直接调用本节的回合配对逻辑
+（`build_round_trips` + `round_trip_win_rate`），`quantbrew trades` 展示的胜率
+跟报告表里的胜率永远是同一份代码算出来的同一个数字——不是两处独立实现"恰好
+相等"。历史记录：M17 阶段 `compute_win_rate` 还是自己另一套不处理送转的份额
+累计，标的持仓期间发生送转会导致它此后漏计该标的所有回合（`momentum_10.toml`
+真实数据：应有 113 个回合，旧实现只数出 81 个）；M17.5 授权修复，废弃旧实现，
+统一到这里的配对逻辑，`momentum_10`/`meanrev_10`/`factor_10` 等既有配置的
+`win_rate` 数字因此发生了一次性修正（详见 `DEVELOPMENT.md` §6.4 的记录）。
+
+### 16. 全栈一键部署（M18）
+
+```bash
+./scripts/deploy_all.sh --repo-dir ~/quant --local-src /path/to/QuantBrew源码 \
+  --scout-local-src /path/to/QuantScout源码 --bandb-local-src /path/to/BanDB源码 --yes
+```
+
+`scripts/deploy.sh`（§11）只部署 QuantBrew+QuantScout 双仓、用 crontab 定时。
+`deploy_all.sh` 是更完整的编排者，面向"2 核 4G Ubuntu 服务器 + ClickHouse + BanDB"
+这套更重的目标形态，复用 §11 的检查逻辑（数据源可达性探测放最前、`--local-src`
+rsync 模板/`--repo-url` git 双模式、`bash -n`/`shellcheck` 语法级验证）并新增：
+
+1. **前置**：apt 依赖（git/python3/curl/build-essential）→ rustup → Go 官方
+   tarball（BanDB 编译需要）→ 2G swap 检测，未检测到时提示创建（2 核 4G 机器上
+   `cargo build --release` 的编译内存尖峰是真实风险）。
+2. **三仓库**拉取构建：QuantBrew（`cargo build --release -p qb-cli`）、
+   QuantScout（纯 Python，无编译步骤）、BanDB（`go build ./cmd/ban-server`）。
+   **本机实际编译运行过 ban-server 验证了一个 cwd 陷阱**：config.json 本身
+   两种 cwd（仓库根/`cmd/ban-server/`）都能找到，但里面的 WALPath/SSTablePath
+   是照着 `cwd=cmd/ban-server/` 写的相对路径——cwd=仓库根时这两个路径会解析到
+   仓库外两级目录，本机开发环境用启动日志验证过这个差异（`cwd=cmd/ban-server/`
+   时是 `files=55`，正确读到本机已有的开发数据；`cwd=仓库根` 时变成
+   `files=0` 且新 WAL 真写到了仓库外）——但这个具体数字是本机开发数据的
+   副产品，全新部署机上两种 cwd 都会显示 `files=0`，真正的判断依据是"路径
+   解析到哪"而不是这个数字；另外验证过目标目录不存在时 ban-server 会自己
+   建目录，不会因为 `log/` 不存在而拒绝启动，全新部署机上不用担心这一点。
+   所以 `ban-server.service` 的 `WorkingDirectory` 是
+   `${BANDB_DIR}/cmd/ban-server`，不是仓库根。
+3. **ClickHouse**：官方 apt 源安装 + 写入 4GB 调优配置（`max_server_memory_usage`
+   压到 2G、`mark_cache_size` 调低）+ 限时轮询 `SELECT 1` 等就绪（冷启动到能
+   接受连接需要几秒到十几秒，不等待直接建库建表在真机第一次跑几乎必现连接
+   失败）+ 执行 BanDB 侧提供的建库建表 DDL（若存在）。
+4. **systemd 化**（服务器场景不用 cron 更不用 launchd）：`ban-server.service`、
+   ClickHouse 用官方自带的 systemd unit、`quant-daily.timer`/`.service`
+   （工作日 16:20 单次触发，包装脚本内部**顺序**执行 QuantScout 的
+   `scout_daily.sh` 再 QuantBrew 的 `paper_daily.sh`——`BANDB_ADDR`/
+   `BANDB_CLIENT_PATH`/`NOTIFY_SCRIPT` 作为环境变量注入，其中
+   `BANDB_ADDR`/`BANDB_CLIENT_PATH` 是 QuantScout `scout/export_bandb.py`
+   已经在读的真实环境变量，同 `NOTIFY_SCRIPT` 一样"未设置就静默跳过"；
+   `Type=oneshot` 不配自动重试，失败当天认栽等下一次日常触发，日志走
+   journald）。两个 service 都用 `User=`/`Group=` 设成部署用户本人而不是
+   root——root 写出的 WAL/`paper_ledger*/`/`data/ashare/*.csv` 会让部署用户
+   之后自己 `git pull`/手动跑脚本因为属主不对而失败，本脚本因此**要求以
+   普通用户身份运行**（内部命令按需自己 `sudo` 提权，见脚本头部说明，不要
+   整体 `sudo ./deploy_all.sh`）。
+5. **验收即冒烟**：`quantbrew --version`、真实回测（`configs/momentum_10.toml`）、
+   有归档时读 `scout universe`、ban-server 起动后用 BanDB 自带的 Python 客户端
+   `bandb_client.py` 做一次真实 BANLV PUT/GET 往返比对（**本机用真实编译出的
+   ban-server 二进制验证过这段代码确实能通过 BanDB 的 ingesthook 过滤器**，
+   不是没跑过的占位符）、ClickHouse `SELECT 1`、有归档快照时跑
+   `scout export-bandb --limit 10` 真实导出、`systemctl list-timers` 确认、
+   `notify test`（已配置时）——`[✗]` 标记的项让脚本以非零退出码结束，`[ ]`
+   标记的是真实存在的时序依赖/未接线部分（比如全新部署机还没有归档、BanDB 的
+   ClickHouse sink 还没接入），不计入失败判定。
+
+**已知需要真机验证的项**（脚本写作时已经读过 BanDB 与 QuantScout 的真实源码
+核实过调用方式，不是凭空猜测——仍然没有条件在 macOS 上闭环验证的部分）：
+ClickHouse 官方 apt 源的 GPG key/包名是否仍然有效、Go tarball 版本号是否需要
+更新、systemd unit 文件本身（macOS 没有 systemd 可供语法验证）、
+`scout universe`/`export-bandb` 在真机网络环境下的实际表现。另外两点是已确认
+的**已知缺口而非未验证项**：BanDB 建库 DDL（`schema/*.sql`）与 ClickHouse
+sink 都还没有落地（BanDB 自己 README 原话「待分析仓实例就位后接入」——这次
+部署刚好是那句话里的触发条件，DDL/sink 补上后重跑本脚本即可，不是本脚本的
+责任范围）。第一次上生产建议不带 `--yes`、逐步确认，也可以先
+`--skip-smoke-test` 跑到 systemd 装好为止分段核实。
 
 ## 配置从哪抄
 

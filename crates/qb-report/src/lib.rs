@@ -163,7 +163,7 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
     } else {
         0.0
     };
-    let win_rate = compute_win_rate(&result.fills);
+    let win_rate = compute_win_rate(&result.fills, &result.corporate_events);
 
     let num_rebalances = {
         use std::collections::BTreeSet;
@@ -394,76 +394,39 @@ fn max_drawdown(curve: &[(NaiveDate, f64)]) -> (f64, Option<NaiveDate>, Option<N
 }
 
 /// 胜率（按"持仓深度回合"定义，裁量决定见项目说明第 10 条）：品种份额从 0 变为 >0
-/// 开始一个回合，累计买入成本(notional+fee) vs 累计卖出净收入(notional-fee)，回合再次
-/// 回到 0 份额时结算，pnl>0 记一次胜。
+/// 开始一个回合，回到 0 份额时结算，`sell_proceeds - buy_cost > 0`（不含分红）记
+/// 一次胜。
 ///
-/// **已知缺陷（SPEC-M17-增量.md 开发 `trades` 命令时的一致性对照实测发现，未在
-/// 本次修复范围内——见下文原因）**：这个函数只看 `Fill`，不知道送转事件（不像
-/// [`trades::build_round_trips`] 会用 `CorporateEventRecord.share_ratio` 缩放持仓
-/// 份额）。真实数据验证：`momentum_10.toml` 的 600519/600276/002594 三个标的在
-/// 持仓期间发生过送转，这个函数朴素的份额累计（买入份额-卖出份额）在送转发生后
-/// 永远无法再精确回到 0（送转凭空增加的份额从未被计入"买入"），导致这三个标的**从
-/// 送转那一刻起，此后再也不会被计入任何一个新回合**——不是"少算了几个边界情形"，
-/// 是这三个标的接下来数年的换仓活动整个从胜率统计里消失（实测：momentum_10.toml
-/// 真实回合数应为 113 个，这个函数只数出 81 个）。
+/// **M17.5（2026-08-19）：改为复用 [`trades::build_round_trips`] 作为回合配对的
+/// 单一事实源**，废弃了自己另一份朴素的"买入份额-卖出份额"累计。M17 开发
+/// `quantbrew trades` 时用真实数据（`momentum_10.toml`）做一致性对照，发现旧实现
+/// 有个真实缺陷：它不知道送转事件，标的持仓期间发生送转后，份额累计永远无法再
+/// 精确回到 0（送转凭空增加的份额从未被计入"买入"），导致那个标的**从送转那一刻
+/// 起，此后再也不会被计入任何一个新回合**——不是"少算了几个边界情形"，是那个
+/// 标的接下来数年的换仓活动整个从胜率统计里消失（实测：`momentum_10.toml` 真实
+/// 回合数应为 113 个，旧实现只数出 81 个）。
 ///
-/// 没有在本次一起修的原因：这个函数是 `Metrics.win_rate`（`quantbrew run`/
-/// `walkforward` 报告表的既有字段）的唯一实现，修正算法会改变大量既有配置的
-/// `report.json` 输出数字，超出 SPEC-M17"trades 是纯读取端，不新增/不改变
-/// report.json 字段"这条红线的授权范围——协调者的原话"若与 FIFO 有出入，以既有
-/// 口径为准"已经预判到这种分歧，要求的是"不引入第二种口径"而不是"顺手修掉"。
-/// 记入技术债（`DEVELOPMENT.md` §6.4），修法明确：改成 `build_round_trips` 的
-/// 瘦身版（内部调用同一套配对逻辑，只取胜负不取详细字段），触发条件是下次有人
-/// 认真使用 `win_rate` 做决策（目前它只是报告表里的参考行）。
+/// 协调者已正式授权本次修复（M17.5）：改法是"架构正确的那个"——不是给旧实现
+/// 打补丁去认识送转，而是让它不再维护自己的一套回合状态机，直接复用
+/// `build_round_trips` 已经处理好送转/分红的配对结果。这是"不引入第二种口径"
+/// 这条纪律的终极形态：不是"两处各自实现、写测试断言相等"，而是**只有一处实现**，
+/// `Metrics.win_rate`（`quantbrew run`/`walkforward` 报告表）和 `quantbrew trades`
+/// 的回合分析永远读同一个数字。
 ///
-/// `pub`（本次从私有改为公开）：`quantbrew trades` 要让终端胜率数字跟 `quantbrew
-/// run` 报告表里的胜率**永远是同一次调用算出来的同一个数字**，不是碰巧调用两套
-/// 独立实现得出"看起来应该相等"的两个数字——这也是为什么 `trades` 不直接用
-/// [`trades::round_trip_win_rate`]（那个函数用的是更准确、但因此在送转场景下会
-/// 跟这个函数分歧的回合口径，见该函数文档）。
-pub fn compute_win_rate(fills: &[Fill]) -> Option<f64> {
-    use std::collections::BTreeMap;
-    struct Round {
-        shares_open: f64,
-        buy_cost: f64,
-        sell_proceeds: f64,
-    }
-    let mut rounds: BTreeMap<Symbol, Round> = BTreeMap::new();
-    let mut wins = 0usize;
-    let mut total_rounds = 0usize;
-
-    for fill in fills {
-        let round = rounds.entry(fill.symbol.clone()).or_insert(Round {
-            shares_open: 0.0,
-            buy_cost: 0.0,
-            sell_proceeds: 0.0,
-        });
-        match fill.side {
-            qb_core::Side::Buy => {
-                round.shares_open += fill.shares;
-                round.buy_cost += fill.shares * fill.price + fill.fee;
-            }
-            qb_core::Side::Sell => {
-                round.shares_open -= fill.shares;
-                round.sell_proceeds += fill.shares * fill.price - fill.fee;
-                if round.shares_open.abs() < qb_core::EPS {
-                    total_rounds += 1;
-                    if round.sell_proceeds - round.buy_cost > 0.0 {
-                        wins += 1;
-                    }
-                    round.buy_cost = 0.0;
-                    round.sell_proceeds = 0.0;
-                    round.shares_open = 0.0;
-                }
-            }
-        }
-    }
-
-    if total_rounds == 0 {
-        None
-    } else {
-        Some(wins as f64 / total_rounds as f64)
-    }
+/// 授权披露：这个修复会改变既有配置的 `report.json` 里 `win_rate` 字段的数值
+/// （任何持仓期间发生过送转的真实数据都会变）——这是协调者明确认定的"修正不是
+/// 回归"，受影响的 demo 配置新旧对照见回报。
+pub fn compute_win_rate(fills: &[Fill], corporate_events: &[CorporateEventRecord]) -> Option<f64> {
+    // `trading_dates`/`latest_close` 只影响 `holding_days`/仍持仓回合的浮盈估算，
+    // 跟胜率计算完全无关（`round_trip_win_rate` 只看已平仓回合的 `is_win`），传空
+    // 值零成本——不需要为了算一个胜率而重新拼一份"完整交易日轴"。
+    let rounds = trades::build_round_trips(
+        fills,
+        corporate_events,
+        &[],
+        &std::collections::BTreeMap::new(),
+    );
+    trades::round_trip_win_rate(&rounds)
 }
 
 /// 完整报告：策略 vs 基准。
