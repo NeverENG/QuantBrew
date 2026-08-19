@@ -8,11 +8,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with: {components: clippy}
+        with: {components: "clippy, rustfmt"}
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Fmt
+        run: cargo fmt --all -- --check
       - name: deploy.sh 语法
         run: bash -n scripts/deploy.sh && bash -n scripts/paper_daily.sh
