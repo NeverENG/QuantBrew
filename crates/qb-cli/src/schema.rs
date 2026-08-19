@@ -54,7 +54,18 @@ pub const SCHEMA_JSON: &str = r##"{
       "properties": {
         "commission_bps": { "type": "number", "minimum": 0 },
         "min_commission": { "type": "number", "minimum": 0 },
-        "stamp_bps": { "type": "number", "minimum": 0, "default": 0 }
+        "stamp_bps": { "type": "number", "minimum": 0, "default": 0 },
+        "impact_k": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0,
+          "description": "M19 冲击滑点系数，可选：impact_bps = impact_k × (订单金额/该标的当日成交额)。缺省 0 = 不启用（与不配置这一项完全等价）。> 0 时必须同时给出 impact_cap_bps（校验时强制要求，防止无上限的冲击滑点在小票+大单场景下产生离谱数字）。"
+        },
+        "impact_cap_bps": {
+          "type": "number",
+          "minimum": 0,
+          "description": "冲击滑点封顶（bps），可选。impact_k > 0 时必填。"
+        }
       }
     },
     "strategy": {
@@ -205,6 +216,12 @@ pub const SCHEMA_JSON: &str = r##"{
           "minimum": 0,
           "description": "SPEC-M4-增量.md §5：每个训练/测试窗预热的天数，让指标（如 lookback=250 的动量）在窗口内正常积累历史，不从零冷启动。真正的下界是动态的（网格中最大 lookback + 5），无法在 JSON Schema 里静态表达为一个固定数字——加载配置时若不足会报错并直接给出这次网格所需的建议值。"
         },
+        "embargo_days": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "M19：训练窗尾与测试窗头之间空出的交易日数（隔离带，防止训练/测试边界附近的信息渗漏）。可选，缺省 0 = 不空出（与不配置这一项完全等价，零回归）。"
+        },
         "metric": {
           "type": "string",
           "enum": ["sharpe", "calmar", "total_return"],
@@ -281,6 +298,18 @@ mod tests {
         );
         assert_eq!(
             schema["properties"]["cost"]["properties"]["stamp_bps"]["minimum"]
+                .as_f64()
+                .unwrap(),
+            crate::validate::MIN_NONNEGATIVE
+        );
+        assert_eq!(
+            schema["properties"]["cost"]["properties"]["impact_k"]["minimum"]
+                .as_f64()
+                .unwrap(),
+            crate::validate::MIN_NONNEGATIVE
+        );
+        assert_eq!(
+            schema["properties"]["cost"]["properties"]["impact_cap_bps"]["minimum"]
                 .as_f64()
                 .unwrap(),
             crate::validate::MIN_NONNEGATIVE

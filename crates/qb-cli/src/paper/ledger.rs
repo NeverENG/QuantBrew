@@ -33,6 +33,16 @@ pub struct LedgerEntry {
     /// 本项目当前写入的每一行都会填充它。
     #[serde(default)]
     pub benchmark_equity: Option<f64>,
+    /// M19 D18 改进（`docs/PROCESSING.md` D18）：当日在 `symbols` 池子里、但在行情数据
+    /// 里查不到 `date` 这一天 bar 的标的清单——"查不到"根源不区分（数据源滞后到货/
+    /// 停牌/退市，见 `paper::mod::compute_stale_symbols` 的文档），只如实标注"这些
+    /// 标的当天没有真实成交价可用，权益里用的是最近一次已知价格估值"。空 `Vec` =
+    /// 当天横截面完整，绝大多数日子都是这个状态。`#[serde(default, ...)]`：向前兼容
+    /// 已经写入的、不含这个字段的历史台账行（老行反序列化为空 `Vec`，语义上等价于
+    /// "当时没有做这项检测"，不是"确认过完整"——两者在这个字段引入之前无法区分，
+    /// 这是可接受的历史局限，不是本次改动要修的东西）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provisional_symbols: Vec<Symbol>,
 }
 
 /// 读取台账全部记录，按文件内出现顺序（应当已经是日期升序，因为只 append）返回。
@@ -119,6 +129,7 @@ mod tests {
             risk_events_today: vec![],
             data_fingerprint: "deadbeef".to_string(),
             benchmark_equity: Some(100_000.0),
+            provisional_symbols: Vec::new(),
         }
     }
 
@@ -221,6 +232,55 @@ mod tests {
         let entries = read_ledger(&path).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].date, d(2024, 5, 5));
+
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    /// M19 D18 改进：`provisional_symbols` 非空时逐位往返（`skip_serializing_if` 不该
+    /// 吃掉真实内容，只应该在空 `Vec` 时省略这个 key）。
+    #[test]
+    fn provisional_symbols_round_trips_when_non_empty() {
+        let path = tmp_path("provisional-roundtrip");
+        let mut entry = sample_entry(d(2024, 1, 1));
+        entry.provisional_symbols = vec![Symbol::from("601318"), Symbol::from("601988")];
+        append_entry(&path, &entry).unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("provisional_symbols"),
+            "非空时字段必须真的写进 JSON：{raw}"
+        );
+
+        let read_back = read_ledger(&path).unwrap();
+        assert_eq!(read_back[0].provisional_symbols, entry.provisional_symbols);
+
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    /// 向前兼容：M19 之前写入的台账行（完全没有 `provisional_symbols` 这个 key）必须
+    /// 仍然能正常读回，反序列化为空 `Vec`（不是报错、不是 panic）——这是本字段选择
+    /// `#[serde(default)]` 而不是必填字段的全部理由。
+    #[test]
+    fn reading_a_pre_m19_ledger_line_without_the_field_defaults_to_empty() {
+        let path = tmp_path("pre-m19-compat");
+        let old_style_line = serde_json::json!({
+            "date": "2024-01-01",
+            "equity": 100000.0,
+            "cash": 100000.0,
+            "positions": {},
+            "fills_today": [],
+            "planned_orders": [],
+            "corporate_events_today": [],
+            "risk_events_today": [],
+            "data_fingerprint": "deadbeef",
+            "benchmark_equity": 100000.0
+        })
+        .to_string();
+        std::fs::write(&path, old_style_line + "\n").unwrap();
+
+        let entries = read_ledger(&path).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].provisional_symbols.is_empty());
 
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }

@@ -96,6 +96,14 @@ pub struct CostConfig {
     pub min_commission: f64,
     #[serde(default)]
     pub stamp_bps: f64,
+    /// M19 冲击滑点系数，可选——缺省 0.0，等价于不启用（`qb_engine::ImpactConfig`
+    /// 的 `Default`，见该结构体文档）。
+    #[serde(default)]
+    pub impact_k: f64,
+    /// 冲击滑点封顶（bps），可选——缺省 `None`（不封顶）。`validate::validate_config`
+    /// 要求 `impact_k > 0.0` 时必须显式给出这项，见该函数文档。
+    #[serde(default)]
+    pub impact_cap_bps: Option<f64>,
 }
 
 /// `Clone + Serialize`：策略库（SPEC-M3-增量.md §3.5-A）要把这个结构体序列化去算参数
@@ -191,6 +199,10 @@ pub struct WalkForwardConfig {
     /// 历史可以打分。必须 `>= 网格中最大 lookback + 5`（校验见 `validate.rs`，错误信息
     /// 会给出这个建议值）。
     pub warmup_days: usize,
+    /// M19：训练窗尾与测试窗头之间空出的交易日数（隔离带，防渗漏）。可选，缺省 0 =
+    /// 现状（不空出，零回归）——见 `walkforward::split_windows` 的文档。
+    #[serde(default)]
+    pub embargo_days: usize,
 }
 
 /// SPEC-M5.5-打磨.md §4（错误信息巡检）：这两条 `map_err` 是"文件不存在"/"TOML 语法

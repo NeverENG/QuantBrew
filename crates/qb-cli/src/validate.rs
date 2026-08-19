@@ -61,6 +61,22 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
     check_nonnegative("cost.commission_bps", cfg.cost.commission_bps)?;
     check_nonnegative("cost.min_commission", cfg.cost.min_commission)?;
     check_nonnegative("cost.stamp_bps", cfg.cost.stamp_bps)?;
+    check_nonnegative("cost.impact_k", cfg.cost.impact_k)?;
+    if let Some(cap) = cfg.cost.impact_cap_bps {
+        check_nonnegative("cost.impact_cap_bps", cap)?;
+    }
+    // M19 裁量决定：`impact_k > 0`（真的启用了冲击滑点）时必须显式给出封顶。不封顶
+    // 的冲击滑点在流动性极差的小票 + 大单组合下可以产生离谱到失真的滑点数字
+    // （这项特性存在的意义正是量化小票流动性风险，越是这种场景越不该允许"忘了设
+    // 上限"这种配置静默通过）——不是"impact_k 本身不安全"，是"没有上限的 impact_k"
+    // 不安全,强制用户对这个数字有意识地做一次决定。
+    if cfg.cost.impact_k > 0.0 && cfg.cost.impact_cap_bps.is_none() {
+        return Err(ConfigError {
+            field: "cost.impact_cap_bps".to_string(),
+            value: "<missing>".to_string(),
+            expected: "cost.impact_k > 0 时必须显式设置 impact_cap_bps（防止无上限的冲击滑点在小票+大单场景下产生离谱数字）".to_string(),
+        });
+    }
 
     if let Some(risk) = &cfg.risk {
         validate_risk_config(risk)?;
@@ -474,6 +490,8 @@ mod tests {
                 commission_bps: 2.5,
                 min_commission: 5.0,
                 stamp_bps: 5.0,
+                impact_k: 0.0,
+                impact_cap_bps: None,
             },
             strategy: Some(StrategyConfig {
                 kind: "sma_cross".to_string(),
@@ -660,6 +678,43 @@ mod tests {
         cfg.cost.stamp_bps = -5.0;
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "cost.stamp_bps");
+    }
+
+    #[test]
+    fn negative_impact_k_is_rejected() {
+        let mut cfg = base_config();
+        cfg.cost.impact_k = -1.0;
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "cost.impact_k");
+    }
+
+    #[test]
+    fn negative_impact_cap_bps_is_rejected() {
+        let mut cfg = base_config();
+        // 必须先给一个合法的 impact_k > 0，否则会先撞到"impact_k>0 时必填封顶"那条
+        // 规则之前的路径（impact_k=0 时这里其实还没走到，因为默认 base_config 就是 0），
+        // 但 impact_cap_bps 本身的非负检查跟 impact_k 是否 > 0 无关，用 Some(负数) 就
+        // 能触发，不需要额外配 impact_k。
+        cfg.cost.impact_cap_bps = Some(-10.0);
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "cost.impact_cap_bps");
+    }
+
+    #[test]
+    fn impact_k_positive_without_cap_is_rejected() {
+        let mut cfg = base_config();
+        cfg.cost.impact_k = 100.0;
+        cfg.cost.impact_cap_bps = None;
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "cost.impact_cap_bps");
+    }
+
+    #[test]
+    fn impact_k_positive_with_cap_is_accepted() {
+        let mut cfg = base_config();
+        cfg.cost.impact_k = 100.0;
+        cfg.cost.impact_cap_bps = Some(100.0);
+        assert!(validate_config(&cfg).is_ok());
     }
 
     #[test]
@@ -921,6 +976,7 @@ mod tests {
             metric: "sharpe".to_string(),
             grid,
             warmup_days,
+            embargo_days: 0,
         }
     }
 

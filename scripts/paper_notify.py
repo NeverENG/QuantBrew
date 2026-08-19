@@ -166,6 +166,17 @@ def _estimate_next_rebalance(record_date, ledger_history, rebalance_days):
 def format_snapshot(record, prev_record, ledger_history=None, rebalance_days=None):
     lines = [f"📊 {TITLE_DEFAULT}日报 {record.get('date', '?')}"]
 
+    # M19 D18 改进（docs/PROCESSING.md D18："暂估不是错，不声明才是错"）：Rust 侧
+    # quantbrew paper step 已经在台账行里算好 provisional_symbols（当天在标的池里
+    # 但查不到 bar 的标的，原因不区分——数据源滞后到货/停牌/退市，见
+    # crates/qb-cli/src/paper/mod.rs::compute_stale_symbols 的文档），这里只是把
+    # 已经算好的字段转成一行推送文案，不重新做任何判断。放在权益行之前——这是
+    # "这次权益数字有多可信"的前置说明，应该先看到。
+    provisional = record.get('provisional_symbols') or []
+    if provisional:
+        names = '、'.join(provisional)
+        lines.append(f"⚠️ {len(provisional)} 个标的数据未到（{names}），今日权益为暂估值")
+
     equity = record.get('equity')
     cash = record.get('cash')
     bench = record.get('benchmark_equity')

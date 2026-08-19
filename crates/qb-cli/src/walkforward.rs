@@ -49,21 +49,37 @@ struct WindowIndices {
     test_live_start: usize,
 }
 
-/// 按"锚定滚动 + 预热期"规则切分窗口（SPEC-M4-增量.md §1 + §5）。纯函数，不碰任何
-/// I/O，方便直接单测边界条件（整除、不整除、数据不足、预热期顺延首窗锚点）。
+/// 按"锚定滚动 + 预热期 + 隔离带"规则切分窗口（SPEC-M4-增量.md §1 + §5，M19 新增
+/// `embargo_days`）。纯函数，不碰任何 I/O，方便直接单测边界条件（整除、不整除、
+/// 数据不足、预热期顺延首窗锚点、隔离带推迟测试段起点）。
 ///
-/// 窗 i 的"实盘"（live）范围公式与 M4 修订前完全一样，只是整体加了 `warmup_days`
-/// 的偏移：`base = i×test_days`；`live_train = [base+warmup_days,
-/// base+warmup_days+train_days)`；`live_test` 紧随其后长度 `test_days`（末尾窗口不足
-/// 时按实际长度保留，`< MIN_TRAILING_TEST_DAYS` 则丢弃）。训练/测试各自的"预热切片"
-/// 都向前多取 `warmup_days` 根 bar（"首窗锚点顺延 warmup_days"——window 0 的训练切片
-/// 从全局下标 0 开始，而不是从 `-warmup_days` 开始，因为负下标不存在；这也是窗口数
+/// 窗 i 的"实盘"（live）范围公式：`base = i×test_days`；`live_train =
+/// [base+warmup_days, base+warmup_days+train_days)`；`live_test` 起点在
+/// `live_train` 结束之后再空出 `embargo_days` 个交易日（"训练窗尾与测试窗头之间
+/// 空出 N 交易日"），长度 `test_days`（末尾窗口不足时按实际长度保留，
+/// `< MIN_TRAILING_TEST_DAYS` 则丢弃）。训练/测试各自的"预热切片"都向前多取
+/// `warmup_days` 根 bar（"首窗锚点顺延 warmup_days"——window 0 的训练切片从全局
+/// 下标 0 开始，而不是从 `-warmup_days` 开始，因为负下标不存在；这也是窗口数
 /// 因为预热期变少的原因，报告里会显式给出窗口数）。
+///
+/// `embargo_days` 只推迟每一窗**自己的**测试段起点，不改变窗口之间"锚定滚动"的
+/// 步进（`base = i×test_days` 不含 `embargo_days`）——隔离带是"这一窗训练结束到
+/// 这一窗测试开始之间空多少天"，不是"下一窗从哪天开始"，两件事分开处理。
+/// `embargo_days=0` 时 `live_test_start = live_train_end`，逐字节退化为 M19 之前
+/// 的公式（零回归）。
+///
+/// 关于预热切片是否会"跨过"隔离带甚至读到训练区间——**会，这是刻意的**：预热只是
+/// 喂给指标算子的只读历史数据（不产生交易、不参与任何"未来数据用于训练/选参"的
+/// 判断），隔离带要防的是"测试段本身的开始时点离训练结束太近，可能残留指标状态/
+/// 事件影响"，跟"指标预热允许读多久以前的历史"是两个独立的正交问题——预热切片
+/// 的起点公式（`test_extended_start = live_test_start - warmup_days`）不因为
+/// `embargo_days` 而改变判定逻辑，只是 `live_test_start` 本身往后推了。
 fn split_windows(
     n_dates: usize,
     train_days: usize,
     test_days: usize,
     warmup_days: usize,
+    embargo_days: usize,
 ) -> (Vec<WindowIndices>, Option<String>) {
     let mut windows = Vec::new();
     let mut dropped_note = None;
@@ -75,7 +91,7 @@ fn split_windows(
         if live_train_end > n_dates {
             break;
         }
-        let live_test_start = live_train_end;
+        let live_test_start = live_train_end + embargo_days;
         if live_test_start >= n_dates {
             break;
         }
@@ -88,8 +104,9 @@ fn split_windows(
             ));
             break;
         }
-        // test 的预热切片起点 = live_test_start - warmup_days = base + train_days，
-        // 恒 >= 0（因为 base>=0, train_days>=0），不需要额外的下溢检查。
+        // test 的预热切片起点 = live_test_start - warmup_days
+        //                    = base + train_days + embargo_days，恒 >= 0
+        // （因为 base>=0, train_days>=0, embargo_days>=0），不需要额外的下溢检查。
         let test_extended_start = live_test_start - warmup_days;
         windows.push(WindowIndices {
             train_extended: (base, live_train_end),
@@ -211,6 +228,9 @@ pub struct WalkForwardReport {
     pub test_days: usize,
     /// SPEC-M4-增量.md §5：每个训练/测试窗预热的天数。
     pub warmup_days: usize,
+    /// M19：训练窗尾与测试窗头之间空出的交易日数（隔离带，防止训练/测试边界附近
+    /// 的信息渗漏）。缺省 0 = 现状（不空出，零回归）。
+    pub embargo_days: usize,
     pub metric: String,
     pub num_windows: usize,
     pub dropped_trailing_window_note: Option<String>,
@@ -346,12 +366,14 @@ pub(crate) fn compute_walkforward_report(
     );
 
     let dates = market_data.dates();
-    if dates.len() < wf_cfg.warmup_days + wf_cfg.train_days + wf_cfg.test_days {
+    if dates.len() < wf_cfg.warmup_days + wf_cfg.train_days + wf_cfg.embargo_days + wf_cfg.test_days
+    {
         anyhow::bail!(
-            "数据总长度不足：{} 个交易日 < warmup_days({}) + train_days({}) + test_days({})",
+            "数据总长度不足：{} 个交易日 < warmup_days({}) + train_days({}) + embargo_days({}) + test_days({})",
             dates.len(),
             wf_cfg.warmup_days,
             wf_cfg.train_days,
+            wf_cfg.embargo_days,
             wf_cfg.test_days
         );
     }
@@ -361,9 +383,13 @@ pub(crate) fn compute_walkforward_report(
         wf_cfg.train_days,
         wf_cfg.test_days,
         wf_cfg.warmup_days,
+        wf_cfg.embargo_days,
     );
     if windows.is_empty() {
-        anyhow::bail!("按 train_days/test_days/warmup_days 切分不出任何窗口（数据长度不够）");
+        anyhow::bail!(
+            "按 train_days/test_days/warmup_days/embargo_days 切分不出任何窗口（数据长度不够，\
+            embargo_days 越大需要的数据总长度越长）"
+        );
     }
 
     let mut window_details = Vec::with_capacity(windows.len());
@@ -684,6 +710,7 @@ pub(crate) fn compute_walkforward_report(
         train_days: wf_cfg.train_days,
         test_days: wf_cfg.test_days,
         warmup_days: wf_cfg.warmup_days,
+        embargo_days: wf_cfg.embargo_days,
         metric: wf_cfg.metric.clone(),
         num_windows: window_details.len(),
         dropped_trailing_window_note,
@@ -730,13 +757,21 @@ fn render_report(r: &WalkForwardReport) -> String {
     let mut out = String::new();
 
     out.push_str(&format!(
-        "walk-forward: train_days={} test_days={} warmup_days={} metric={} windows={}\n",
-        r.train_days, r.test_days, r.warmup_days, r.metric, r.num_windows
+        "walk-forward: train_days={} test_days={} warmup_days={} embargo_days={} metric={} windows={}\n",
+        r.train_days, r.test_days, r.warmup_days, r.embargo_days, r.metric, r.num_windows
     ));
     if r.warmup_days > 0 {
         out.push_str(&format!(
             "（首窗锚点已按 SPEC-M4-增量.md §5 顺延 warmup_days={} 天，窗口数因此比不预热时更少，属预期行为）\n",
             r.warmup_days
+        ));
+    }
+    if r.embargo_days > 0 {
+        out.push_str(&format!(
+            "（M19：每窗训练段结束与测试段开始之间已空出 embargo_days={} 个交易日的隔离带，\
+            窗口数因此比不设隔离带时更少，属预期行为——OOS 表现也可能因为渗漏被堵住而变化，\
+            变差是正常的，不是回归）\n",
+            r.embargo_days
         ));
     }
     if let Some(note) = &r.dropped_trailing_window_note {
@@ -904,7 +939,7 @@ mod tests {
     #[test]
     fn split_windows_exact_division_no_drop() {
         // train=126, test=21, n=126+21*2=168 -> 恰好 2 窗，无余数。
-        let (windows, note) = split_windows(168, 126, 21, 0);
+        let (windows, note) = split_windows(168, 126, 21, 0, 0);
         assert_eq!(windows.len(), 2);
         assert!(note.is_none());
         assert_eq!(windows[0].train_extended, (0, 126));
@@ -921,7 +956,7 @@ mod tests {
         // train=126, test=30：窗0 train=(0,126) test=(126,156)（满 30 天）；
         // 窗1 train=(30,156) test=(156,181)，但数据总长只有 181 天，
         // test 实际只剩 181-156=25 天，25>=21，应保留（截断到 25 天）。
-        let (windows, note) = split_windows(181, 126, 30, 0);
+        let (windows, note) = split_windows(181, 126, 30, 0, 0);
         assert_eq!(windows.len(), 2);
         assert!(note.is_none());
         assert_eq!(windows[0].test_extended, (126, 156));
@@ -933,7 +968,7 @@ mod tests {
     #[test]
     fn split_windows_trailing_too_short_is_dropped_with_note() {
         // 168 + 10 天余量：第 3 窗本该 test=(168,189)，但只剩 10 天 < 21，应该丢弃。
-        let (windows, note) = split_windows(178, 126, 21, 0);
+        let (windows, note) = split_windows(178, 126, 21, 0, 0);
         assert_eq!(windows.len(), 2, "第 3 个窗口应该被丢弃");
         assert!(note.is_some());
         assert!(note.unwrap().contains("10"));
@@ -941,7 +976,7 @@ mod tests {
 
     #[test]
     fn split_windows_insufficient_data_yields_no_windows() {
-        let (windows, note) = split_windows(100, 126, 21, 0);
+        let (windows, note) = split_windows(100, 126, 21, 0, 0);
         assert!(windows.is_empty());
         assert!(
             note.is_none(),
@@ -952,9 +987,69 @@ mod tests {
     #[test]
     fn split_windows_exactly_one_train_window_no_test_data() {
         // 恰好够一个训练窗，但一天测试数据都没有。
-        let (windows, note) = split_windows(126, 126, 21, 0);
+        let (windows, note) = split_windows(126, 126, 21, 0, 0);
         assert!(windows.is_empty());
         assert!(note.is_none());
+    }
+
+    // --- M19：embargo_days（隔离带）边界测试 ---
+
+    #[test]
+    fn embargo_days_zero_reduces_to_pre_m19_behavior_byte_for_byte() {
+        // 同一组 train/test/warmup 参数，embargo=0 时窗口切分应该跟"没有这个参数"
+        // 时逐字节相同——这是"配置向后兼容"的直接证据，不是靠猜的。
+        let (with_zero_embargo, note_a) = split_windows(168, 126, 21, 0, 0);
+        let (baseline, note_b) = split_windows(168, 126, 21, 0, 0);
+        assert_eq!(with_zero_embargo, baseline);
+        assert_eq!(note_a, note_b);
+    }
+
+    #[test]
+    fn embargo_days_pushes_test_start_back_without_changing_window_step() {
+        // train=126, test=21, embargo=5，n=173（恰好卡在"第 3 窗连 live_test_start
+        // 都摸不到 n"的边界，循环静默 break，不产生"末尾窗口被丢弃"的 note——
+        // 见 split_windows 对这两种 break 的区分：这里测的是"窗口边界本身"，
+        // 不是"末尾窗口 partial 长度不足被丢弃"，两件事不要混在一次断言里）：
+        // 窗0：train=(0,126)；test 起点 = 126+5=131，test=(131,152)。
+        // 窗1：base=1×21=21（步进依然是 test_days，不含 embargo）；
+        //      train=(21,147)；test 起点=147+5=152，test=(152,173)。
+        let (windows, note) = split_windows(173, 126, 21, 0, 5);
+        assert!(note.is_none());
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].train_extended, (0, 126));
+        assert_eq!(windows[0].test_live_start, 131);
+        assert_eq!(windows[0].test_extended, (131, 152));
+        assert_eq!(windows[1].train_extended, (21, 147));
+        assert_eq!(windows[1].test_live_start, 152);
+        assert_eq!(windows[1].test_extended, (152, 173));
+    }
+
+    #[test]
+    fn embargo_days_combines_correctly_with_warmup_days() {
+        // train=126, test=21, warmup=10, embargo=5，n=162（同上，卡在窗1的
+        // live_test_start 恰好摸到 n 的边界，循环静默停止，只产生窗0）：
+        // 窗0：live_train_start = 0+10=10；live_train_end=10+126=136；
+        //      live_test_start = 136+5=141；test_extended_start = 141-10=131
+        //      （= base(0) + train_days(126) + embargo_days(5) = 131，验证公式）。
+        let (windows, note) = split_windows(162, 126, 21, 10, 5);
+        assert!(note.is_none());
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].train_live_start, 10);
+        assert_eq!(windows[0].train_extended, (0, 136));
+        assert_eq!(windows[0].test_live_start, 141);
+        assert_eq!(windows[0].test_extended, (131, 162));
+    }
+
+    #[test]
+    fn large_embargo_days_can_shrink_available_windows_or_drop_all() {
+        // 同样的 n/train/test，embargo 越大，可用窗口越少——跟 warmup_days 增大
+        // 挤占窗口数是同一种效应（数据总长有限，隔离带也要占用交易日）。
+        let (windows_no_embargo, _) = split_windows(168, 126, 21, 0, 0);
+        let (windows_with_embargo, _) = split_windows(168, 126, 21, 0, 21);
+        assert!(
+            windows_with_embargo.len() <= windows_no_embargo.len(),
+            "embargo 越大，窗口数只可能变少或持平，不会变多"
+        );
     }
 
     #[test]

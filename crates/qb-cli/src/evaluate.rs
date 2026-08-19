@@ -51,6 +51,20 @@ const WEIGHT: f64 = 0.95;
 const METRIC: &str = "sharpe";
 const BOOTSTRAP_SAMPLES: usize = 2000;
 const BOOTSTRAP_SEED: u64 = 42;
+/// M19（触发：小票评估在即，`evaluate` 的标的大多数是流动性远逊于 `configs/`
+/// 既有演示配置的小市值票）：冲击滑点系数——`impact_bps = IMPACT_K × (订单金额 /
+/// 当日成交额)`。这里给的是一次首发校准，不是从历史成交回归拟合出的经验值：
+/// 参与率 5%（订单金额=当日成交额的 5%）时贡献 5 bps 额外滑点，参与率 20% 时
+/// 贡献 20 bps——量级上跟"参与率每高 1 个百分点，多付约 1bp"这类业界常见的
+/// 简化线性冲击模型经验法则同一数量级。如果拿到真实小票成交明细后发现系统性偏离
+/// （比如实际冲击比这个数字大得多/小得多），应该回来调这个常量，不是本次改动的
+/// 范围（本次要解决的是"完全没有冲击滑点模型"，不是"标定出精确的冲击滑点模型"）。
+const IMPACT_K: f64 = 100.0;
+/// 冲击滑点封顶：1%（100 bps）。`validate::validate_config` 强制"开了 impact_k
+/// 就必须给封顶"，这里给出评估电池自己的封顶值——即使遇到参与率极端夸张的单笔
+/// 委托（比如新标的头几天成交额很薄），滑点也不会超过基准价的 1%，避免个别极端
+/// 情形把整份评估报告的收益率带出离谱区间。
+const IMPACT_CAP_BPS: f64 = 100.0;
 
 /// 判级阈值（SPEC-M14-增量.md §1 第 4 条，写死并文档化——README 新节逐字复述这三条）：
 /// ★★ 候选 = P(超额>0) >= 85% 且校正后 p <= 15%；★ 观察 = P(超额>0) >= 70%；✗ 淘汰 = 其余。
@@ -236,6 +250,8 @@ fn evaluation_battery_config(code: &str) -> Config {
             commission_bps: 2.5,
             min_commission: 5.0,
             stamp_bps: 5.0,
+            impact_k: IMPACT_K,
+            impact_cap_bps: Some(IMPACT_CAP_BPS),
         },
         strategy: None,
         benchmark: StrategyConfig {
@@ -261,6 +277,11 @@ fn evaluation_battery_config(code: &str) -> Config {
                 .map(|&lb| mean_reversion_candidate(lb))
                 .collect(),
             warmup_days: WARMUP_DAYS,
+            // M19：评估电池本次不启用隔离带（0=现状）——embargo_days 是 M19 新增的
+            // walkforward 通用特性，跟"小票评估要不要额外的渗漏防护"是两个独立的
+            // 决定，本次任务范围只要求 impact 滑点在评估电池里启用，没有要求
+            // embargo，这里保持现状不引入行为变化。
+            embargo_days: 0,
         }),
         risk: None,
         paper: None,

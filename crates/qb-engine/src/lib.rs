@@ -10,7 +10,7 @@ pub mod cost;
 pub mod risk;
 pub mod rules;
 
-pub use cost::AShareCost;
+pub use cost::{AShareCost, ImpactConfig};
 pub use risk::{ConcentrationConfig, DrawdownConfig, RiskConfig, RiskOverlay, VolTargetConfig};
 pub use rules::{AShareRules, CryptoRules};
 
@@ -74,6 +74,11 @@ pub struct Engine<'a> {
     /// 跨日状态的 `RiskOverlay` 在每次 `run()` 里现场构造一份局部变量，这样 `run`
     /// 不需要 `&mut self`，不影响既有调用点的可变性写法。
     risk: Option<RiskConfig>,
+    /// M19（可选特性，触发原因：小票评估需要量化流动性风险）：冲击滑点配置。
+    /// `Default`（`impact_k=0.0`）= 现状，恒不产生额外滑点——见 `ImpactConfig` 的
+    /// 文档，这不是"有/无冲击滑点"两条分支，是同一公式在 `impact_k=0` 时数学上
+    /// 恒零，`execute_order` 永远走同一行代码。
+    impact: ImpactConfig,
 }
 
 impl<'a> Engine<'a> {
@@ -90,6 +95,7 @@ impl<'a> Engine<'a> {
             slippage_bps,
             trade_start_date: None,
             risk: None,
+            impact: ImpactConfig::default(),
         }
     }
 
@@ -107,6 +113,14 @@ impl<'a> Engine<'a> {
     /// 恒等变换的 overlay 再跑一遍"——两者最终数值相同，但前者不产生任何多余开销/状态。
     pub fn with_risk_config(mut self, cfg: RiskConfig) -> Self {
         self.risk = if cfg.is_empty() { None } else { Some(cfg) };
+        self
+    }
+
+    /// 装配冲击滑点配置（M19）。建造者式方法，不改 `new` 的签名——不调用这个方法的
+    /// 既有调用点 `self.impact` 恒为 `ImpactConfig::default()`（`impact_k=0.0`），
+    /// `execute_order` 算出的 `impact_bps` 恒为 0，行为逐字节不变。
+    pub fn with_impact_config(mut self, cfg: ImpactConfig) -> Self {
+        self.impact = cfg;
         self
     }
 
@@ -302,7 +316,23 @@ impl<'a> Engine<'a> {
             // 不能给 qb-core::Fill 加字段），这里不做持久化，只影响后续按 `o.shares` 成交。
         };
 
-        let price = fill_price(today_bar.open, candidate.side, self.slippage_bps);
+        // M19 冲击滑点：用 `candidate.shares`（校验/取整后，但**缩量前**）× 当天开盘价
+        // 估算"订单金额"，不是用叠加滑点之后的成交价——两个理由：① 避免自指循环
+        // （价格如果由自己决定的股数×自己算出来的价格构成，数学上不必要地绕一圈）；
+        // ② `shrink_buy` 下面几行会在 `[0, candidate.shares]` 上对"现金不足要不要缩量"
+        // 做二分搜索，这个搜索的正确性依赖"price 在搜索过程中是常数"——如果 price
+        // 本身随搜索中途的候选股数变化，二分假设的单调性不再成立。用"意图中的委托
+        // 规模"（缩量前）算冲击，是保守的（缩量之后实际吃掉的流动性更少，用更大的
+        // 意图规模算出的冲击只会更高，不会低估），且price在整个撮合过程中保持不变。
+        let order_notional_estimate = candidate.shares * today_bar.open;
+        let impact_bps = self
+            .impact
+            .impact_bps(order_notional_estimate, today_bar.amount);
+        let price = fill_price(
+            today_bar.open,
+            candidate.side,
+            self.slippage_bps + impact_bps,
+        );
 
         match candidate.side {
             Side::Buy => {

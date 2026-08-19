@@ -426,3 +426,150 @@ fn as_of_moving_backwards_gives_a_direct_error_not_the_engine_bug_suggestion() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// M19 D18 改进（`docs/PROCESSING.md` D18："横截面数据迟到使模拟盘快照为暂估值"）：
+/// 两个标的 A/B 共享同一条交易日轴，B 的行情文件人为截掉最后一天——模拟"B 的行情
+/// 源比 A 慢一天到货"这个真实事故场景。`--as-of` 定到全局最后一天（A 有、B 没有）时，
+/// `step` 的快照打印与台账落盘都应该标注"B 数据未到、权益为暂估"；`status` 纯读台账
+/// 也应该看到同样的标注（证明它确实落了盘，不只是当次 step 的临时输出）。
+fn setup_with_one_symbol_missing_the_last_day(dir: &Path) -> (PathBuf, Vec<NaiveDate>) {
+    let bars_a =
+        qb_testkit::random_walk_bars(40, 7001, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+    let bars_b =
+        qb_testkit::random_walk_bars(40, 7002, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 20.0);
+    assert_eq!(
+        bars_a.last().unwrap().date,
+        bars_b.last().unwrap().date,
+        "两个标的用同样的 n/start_date 生成，交易日轴必须一致，否则下面\"截掉最后一天\"\
+        就不是在制造横截面缺口，而是制造了别的东西"
+    );
+    let dates: Vec<NaiveDate> = bars_a.iter().map(|b| b.date).collect();
+
+    let path_a = dir.join("A_daily.csv");
+    qb_testkit::write_bars_csv(&path_a, &bars_a).unwrap();
+    let path_b = dir.join("B_daily.csv");
+    // B 少写最后一行——"B 的最新数据日 < 全局最后一天"，正是 D18 的真实根因。
+    qb_testkit::write_bars_csv(&path_b, &bars_b[..bars_b.len() - 1]).unwrap();
+
+    let ledger_dir = dir.join("ledger");
+    let config_path = dir.join("paper.toml");
+    let content = format!(
+        r#"
+[data]
+files = {{ "A" = "{path_a}", "B" = "{path_b}" }}
+
+[engine]
+initial_cash = 100000.0
+rules = "ashare"
+slippage_bps = 0.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[strategy]
+kind = "equal_weight_hold"
+weight = 0.9
+
+[benchmark]
+kind = "buy_and_hold"
+weight = 1.0
+
+[paper]
+inception_date = "{inception}"
+ledger_dir = "{ledger_dir}"
+"#,
+        path_a = path_a.display(),
+        path_b = path_b.display(),
+        inception = dates[dates.len() - 5],
+        ledger_dir = ledger_dir.display(),
+    );
+    std::fs::write(&config_path, content).unwrap();
+    (config_path, dates)
+}
+
+#[test]
+fn step_flags_provisional_when_a_symbols_data_has_not_arrived_yet() {
+    let dir = tmp_dir("provisional-late-data");
+    let (config, dates) = setup_with_one_symbol_missing_the_last_day(&dir);
+    Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    let last_date = *dates.last().unwrap();
+    let out = run_step(&config, last_date, &[]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("暂估"),
+        "step 打印的快照应该标注暂估: {stdout}"
+    );
+    assert!(stdout.contains('B'), "应该点名是 B 标的缺数据: {stdout}");
+    assert!(
+        stdout.contains("1 个标的数据未到"),
+        "恰好只有 B 一个标的缺数据，不应该把 A 也算进去: {stdout}"
+    );
+
+    // 落盘的台账行也要带这个标注（不只是当次终端输出的临时信息）。
+    let raw = std::fs::read_to_string(ledger_file(&dir)).unwrap();
+    assert!(
+        raw.contains("provisional_symbols"),
+        "台账行应该持久化这个标注: {raw}"
+    );
+    assert!(raw.contains("\"B\""), "台账行应该点名 B: {raw}");
+
+    // `status` 纯读台账，应该看到同样的标注——证明这不是只在 step 那次输出里才有的
+    // 临时信息，而是真的落了盘、之后随时能读回来。
+    let status = Command::new(quantbrew_bin())
+        .args(["paper", "status", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let status_stdout = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status_stdout.contains("暂估"),
+        "status 也应该标注暂估: {status_stdout}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 反向确认：横截面完整（两个标的当天都有数据）时，不应该出现暂估提示——避免
+/// 上面那条测试通过是因为"提示词永远打印"这种退化实现。
+#[test]
+fn step_does_not_flag_provisional_when_cross_section_is_complete() {
+    let dir = tmp_dir("provisional-complete");
+    let (config, dates) = setup_with_one_symbol_missing_the_last_day(&dir);
+    Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    // 倒数第二天：A、B 当天都有数据（B 只是缺最后一天，不缺倒数第二天）。
+    let second_to_last = dates[dates.len() - 2];
+    let out = run_step(&config, second_to_last, &[]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains("暂估"),
+        "横截面完整的日子不应该出现暂估提示: {stdout}"
+    );
+
+    let raw = std::fs::read_to_string(ledger_file(&dir)).unwrap();
+    assert!(
+        !raw.contains("provisional_symbols"),
+        "空 Vec 应该被 skip_serializing_if 省略，不应该出现这个 key: {raw}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -6,7 +6,7 @@
 
 use anyhow::Context;
 use chrono::NaiveDate;
-use qb_engine::{AShareCost, AShareRules, CryptoRules, Engine};
+use qb_engine::{AShareCost, AShareRules, CryptoRules, Engine, ImpactConfig};
 use qb_report::RunResult;
 
 use crate::config::{Config, StrategyConfig};
@@ -76,6 +76,14 @@ pub fn run_backtest(
     if let Some(tsd) = trade_start_date {
         engine = engine.with_trade_start_date(tsd);
     }
+    // M19：`impact_k` 不配（缺省 0.0）时 `ImpactConfig::default()` 恒不产生额外滑点，
+    // 这里始终调用 `with_impact_config`（不像 `with_risk_config` 那样用 `if let Some`
+    // 门控）——冲击滑点是无状态纯函数，不需要"不用就不构造"的性能顾虑，见
+    // `qb_engine::ImpactConfig` 文档。
+    engine = engine.with_impact_config(ImpactConfig {
+        impact_k: cfg.cost.impact_k,
+        cap_bps: cfg.cost.impact_cap_bps,
+    });
     // SPEC-M5-增量.md §3 + coordinator 裁决（M5 收尾）：`[risk]` 默认只作用于
     // `[strategy]`——基准的存在意义是"什么都不做的参照系"，被熔断后永久空仓的基准
     // （`equal_weight_hold`/`buy_and_hold` 这类一次性策略清仓后不会重新入场）会失去

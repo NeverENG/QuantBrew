@@ -90,6 +90,25 @@ pub(crate) fn symbol_set(cfg: &Config) -> BTreeSet<Symbol> {
         .collect()
 }
 
+/// M19 D18 改进（`docs/PROCESSING.md` D18）：`symbols` 里在 `date` 这一天，
+/// 行情数据（`sliced`）查不到 bar 的标的清单——即"该标的最新数据日 < as_of"（若
+/// 该标的确实有更晚的数据，`bar_on` 在这一天会命中；查不到只可能是这一天之前
+/// 就没有新数据，或者从未有过这一天的数据，两者对本函数的调用方而言是同一件事：
+/// 这一天，这个标的没有真实成交价可用）。原因不区分（数据源滞后到货/停牌/退市），
+/// 见 `snapshot::render_provisional_notice` 的文档。返回按 `Symbol` 排序的清单
+/// （`symbols` 本身是 `BTreeSet`，天然有序，`filter` 不改变顺序）。
+fn compute_stale_symbols(
+    sliced: &qb_data::MarketData,
+    symbols: &BTreeSet<Symbol>,
+    date: NaiveDate,
+) -> Vec<Symbol> {
+    symbols
+        .iter()
+        .filter(|s| sliced.bar_on(s, date).is_none())
+        .cloned()
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // init
 // ---------------------------------------------------------------------------
@@ -220,6 +239,7 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
         );
     }
     let dates: Vec<NaiveDate> = sliced.dates().to_vec();
+    let stale_symbols = compute_stale_symbols(&sliced, &symbols, as_of_date);
 
     let strat_cfg = cfg
         .strategy
@@ -268,6 +288,7 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
             &strategy_result,
             &benchmark_result,
             &existing,
+            &stale_symbols,
         );
         return Ok(());
     }
@@ -278,6 +299,7 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
         as_of_date,
         &strategy_result,
         &benchmark_result,
+        stale_symbols.clone(),
     )?;
     ledger::append_entry(&ledger_file, &entry)?;
 
@@ -291,6 +313,7 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
         &strategy_result,
         &benchmark_result,
         &existing,
+        &stale_symbols,
     );
     println!(
         "已追加台账记录: {}（现有 {} 条）",
@@ -343,8 +366,15 @@ fn rebase_ledger(
             Role::Benchmark,
         )
         .with_context(|| format!("--rebase 重跑基准回测失败（date={date}）"))?;
-        let entry =
-            build_frontier_entry(&sliced, symbols, *date, &strategy_result, &benchmark_result)?;
+        let stale_symbols = compute_stale_symbols(&sliced, symbols, *date);
+        let entry = build_frontier_entry(
+            &sliced,
+            symbols,
+            *date,
+            &strategy_result,
+            &benchmark_result,
+            stale_symbols,
+        )?;
         new_entries.push(entry);
     }
 
@@ -355,6 +385,10 @@ fn rebase_ledger(
         println!("旧台账已备份: {}", backup.display());
     }
     ledger::write_ledger(ledger_file, &new_entries)?;
+    let still_provisional: usize = new_entries
+        .iter()
+        .filter(|e| !e.provisional_symbols.is_empty())
+        .count();
     println!(
         "--rebase 完成：台账已用当前数据重建，共 {} 条记录（{} ~ {}）。",
         new_entries.len(),
@@ -366,6 +400,12 @@ fn rebase_ledger(
             .last()
             .map(|e| e.date.to_string())
             .unwrap_or_default()
+    );
+    println!(
+        "注意：每条记录的横截面完整性标注（暂估提示）都用当前数据重新算过——如果重建\
+        原因是「数据补齐」（D18 场景），之前标注过的暂估会随着新数据到位而清零，这是预期\
+        行为，不是标注被静默抹掉；重建后仍有 {still_provisional} 条记录标注了暂估\
+        （说明这些日期在当前数据里仍然缺行情，不是这次重建能解决的）。"
     );
     println!(
         "注意：重建出的历史记录里，非最新一天的 planned_orders 是当次重跑里\"那一天恰好是终点\"算出来的真实快照\
@@ -384,6 +424,7 @@ fn build_frontier_entry(
     date: NaiveDate,
     strategy_result: &RunResult,
     benchmark_result: &RunResult,
+    stale_symbols: Vec<Symbol>,
 ) -> anyhow::Result<LedgerEntry> {
     let equity = strategy_result
         .equity_curve
@@ -438,6 +479,7 @@ fn build_frontier_entry(
         risk_events_today,
         data_fingerprint,
         benchmark_equity,
+        provisional_symbols: stale_symbols,
     })
 }
 
@@ -454,6 +496,7 @@ fn print_snapshot(
     strategy_result: &RunResult,
     benchmark_result: &RunResult,
     existing: &[LedgerEntry],
+    stale_symbols: &[Symbol],
 ) {
     let color_on = color::stdout_colorize();
     let equity = strategy_result
@@ -484,6 +527,11 @@ fn print_snapshot(
         "{}",
         snapshot::render_overview_line(*date, equity, cash, prev_equity, bench_equity, color_on)
     );
+    // M19 D18 改进：紧跟在概览行之后打印——"权益是不是暂估"跟"权益本身多少"是同一
+    // 优先级的信息，不应该埋在持仓表/成交明细后面才被看到。
+    if let Some(notice) = snapshot::render_provisional_notice(stale_symbols, color_on) {
+        println!("{notice}");
+    }
 
     let positions = &strategy_result.final_portfolio.positions;
     let mut prices: BTreeMap<Symbol, f64> = BTreeMap::new();
@@ -650,6 +698,13 @@ pub fn status_cmd(config_path: &Path) -> anyhow::Result<()> {
             color_on
         )
     );
+    // M19 D18 改进：台账里已经存了这一天的横截面完整性标注（`step` 写入时算好的），
+    // `status` 纯读台账、不重跑引擎，直接读这个既有字段即可，不需要重新加载行情
+    // 数据去重新判断一遍。
+    if let Some(notice) = snapshot::render_provisional_notice(&latest.provisional_symbols, color_on)
+    {
+        println!("{notice}");
+    }
     print!(
         "{}",
         snapshot::render_positions_table(&latest.positions, &prices, latest.equity, color_on)

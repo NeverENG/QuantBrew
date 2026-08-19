@@ -1222,3 +1222,163 @@ fn golden_drawdown_breaker_triggers_cooldown_and_recovers_with_peak_reset() {
         out.final_portfolio.cash
     );
 }
+
+/// M19 黄金测试：冲击滑点（`ImpactConfig`）——手算一笔"大单吃掉当天成交额相当比例"
+/// 的场景，验证冲击确实按 `impact_k × (订单金额/当日成交额)` 计入成交价，同时用
+/// 同一份市场数据 + `ImpactConfig::default()`（不启用）复核一遍，锁死"不配置 impact
+/// 时价格逐字节不变"这条零回归红线（不能只信 `cargo test` 通过，要真的手算两个数字
+/// 对比）。
+///
+/// ============================== 手算过程 ==============================
+/// 参数：initial_cash=200,000.00；AShareRules 默认（lot_size=100, limit_pct=0.099）；
+/// AShareCost 默认（commission_bps=2.5, min_commission=5.0, stamp_bps=5.0）；
+/// slippage_bps=0（不叠加平坦滑点，只看冲击滑点这一项）；impact_k=200，无封顶。
+/// 单品种 "BIG"，2 根 bar：
+///   d1: O=10.00 H=10.00 L=10.00 C=10.00，amount=1,000,000（当日成交额）
+///   d2: O=10.00 H=10.00 L=10.00 C=10.00，amount=1,000,000
+/// d1 收盘 -> Signal{BIG, weight=0.5}。
+///
+/// --- Day d1 ---
+/// 开盘：无挂单。收盘：equity=200,000.00。Signal{weight=0.5}：目标市值=100,000.00；
+///   目标股数（按 d1 收盘 10.00 估算）=10,000；差额=10,000 -> Buy 10,000 股，入队 d2。
+///
+/// --- Day d2（有 impact） ---
+/// 开盘撮合：candidate.shares=10,000（手数已整，不需要取整）。
+///   订单金额估算 = candidate.shares × today_bar.open = 10,000 × 10.00 = 100,000.00。
+///   参与率 = 100,000.00 / 1,000,000.00 = 0.1（10%）。
+///   impact_bps = impact_k × 参与率 = 200 × 0.1 = 20.0 bps = 0.002。
+///   总滑点 = slippage_bps(0) + impact_bps(20.0) = 20.0 bps。
+///   成交价 = open × (1 + 0.002) = 10.00 × 1.002 = 10.02。
+///   notional = 10,000 × 10.02 = 100,200.00。
+///   佣金 = max(100,200.00×0.00025, 5.00) = max(25.05, 5.00) = 25.05（买入不收印花税）。
+///   现金充足（100,200.00+25.05=100,225.05 <= 200,000.00），无需缩量。
+///   cash = 200,000.00 - 100,200.00 - 25.05 = 99,774.95。
+///
+/// --- Day d2（无 impact，对照组，同一份市场数据/信号/其余参数） ---
+///   成交价 = open × (1+0) = 10.00（`ImpactConfig::default()` 恒不产生冲击）。
+///   notional = 10,000 × 10.00 = 100,000.00。
+///   佣金 = max(100,000.00×0.00025, 5.00) = max(25.00, 5.00) = 25.00。
+///   cash = 200,000.00 - 100,000.00 - 25.00 = 99,975.00。
+/// ======================================================================
+#[test]
+fn golden_impact_slippage_on_a_large_order_matches_hand_calculation() {
+    let symbol = Symbol::from("BIG");
+    let bars = vec![
+        bar(d(1), 10.00, 10.00, 10.00, 10.00),
+        bar(d(2), 10.00, 10.00, 10.00, 10.00),
+    ];
+    let mut raw = BTreeMap::new();
+    raw.insert(symbol.clone(), bars);
+    let market_data = qb_data::MarketData::from_series(raw);
+
+    let signals = vec![(
+        d(1),
+        vec![qb_core::Signal {
+            symbol: symbol.clone(),
+            target_weight: 0.5,
+        }],
+    )];
+
+    // --- 有 impact ---
+    let mut strategy_with_impact = ScriptedStrategy::new("golden-impact", signals.clone());
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    let engine_with_impact =
+        Engine::new(&market_data, rules, cost, 0.0).with_impact_config(qb_engine::ImpactConfig {
+            impact_k: 200.0,
+            cap_bps: None,
+        });
+    let out_with_impact = engine_with_impact.run(&mut strategy_with_impact, 200_000.00);
+
+    assert_eq!(out_with_impact.fills.len(), 1, "应恰好一笔成交");
+    let fill = &out_with_impact.fills[0];
+    assert_eq!(fill.date, d(2));
+    assert!((fill.shares - 10_000.0).abs() < EPS);
+    assert!(
+        (fill.price - 10.02).abs() < EPS,
+        "有冲击滑点时成交价应为 10.02，got {}",
+        fill.price
+    );
+    assert!(
+        (fill.fee - 25.05).abs() < EPS,
+        "佣金应为 25.05，got {}",
+        fill.fee
+    );
+    assert!(
+        (out_with_impact.final_portfolio.cash - 99_774.95).abs() < EPS,
+        "期末现金应为 99,774.95，got {}",
+        out_with_impact.final_portfolio.cash
+    );
+
+    // --- 无 impact（对照组：同一份数据/信号，只是不调用 with_impact_config，
+    //     `ImpactConfig::default()` 生效）---
+    let mut strategy_no_impact = ScriptedStrategy::new("golden-no-impact", signals);
+    let rules2 = Box::new(AShareRules::default());
+    let cost2 = Box::new(AShareCost::default());
+    let engine_no_impact = Engine::new(&market_data, rules2, cost2, 0.0);
+    let out_no_impact = engine_no_impact.run(&mut strategy_no_impact, 200_000.00);
+
+    let fill2 = &out_no_impact.fills[0];
+    assert!(
+        (fill2.price - 10.00).abs() < EPS,
+        "不启用 impact 时成交价应为原始开盘价 10.00（零回归），got {}",
+        fill2.price
+    );
+    assert!(
+        (fill2.fee - 25.00).abs() < EPS,
+        "不启用 impact 时佣金应为 25.00，got {}",
+        fill2.fee
+    );
+    assert!(
+        (out_no_impact.final_portfolio.cash - 99_975.00).abs() < EPS,
+        "不启用 impact 时期末现金应为 99,975.00，got {}",
+        out_no_impact.final_portfolio.cash
+    );
+
+    // 两组对照：有 impact 的成交价确实更差（买入价更高），价差恰好等于 20bps。
+    let price_diff_bps = (fill.price - fill2.price) / fill2.price * 10_000.0;
+    assert!(
+        (price_diff_bps - 20.0).abs() < 1e-6,
+        "两组价差应恰好是 20bps 的冲击滑点，got {price_diff_bps}bps"
+    );
+}
+
+/// 冲击滑点封顶：同一笔订单，如果 `cap_bps` 比手算出的 20bps 更低（比如 10bps），
+/// 应该被压到封顶值，不是原始的 20bps。
+#[test]
+fn golden_impact_slippage_is_capped_when_configured() {
+    let symbol = Symbol::from("BIG");
+    let bars = vec![
+        bar(d(1), 10.00, 10.00, 10.00, 10.00),
+        bar(d(2), 10.00, 10.00, 10.00, 10.00),
+    ];
+    let mut raw = BTreeMap::new();
+    raw.insert(symbol.clone(), bars);
+    let market_data = qb_data::MarketData::from_series(raw);
+
+    let signals = vec![(
+        d(1),
+        vec![qb_core::Signal {
+            symbol: symbol.clone(),
+            target_weight: 0.5,
+        }],
+    )];
+    let mut strategy = ScriptedStrategy::new("golden-impact-capped", signals);
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    // 同上一个测试完全一样的场景（未封顶时应得 20bps 冲击），这里加一个 10bps 的
+    // 封顶——预期成交价被压到 open*(1+0.001)=10.01，而不是 10.02。
+    let engine =
+        Engine::new(&market_data, rules, cost, 0.0).with_impact_config(qb_engine::ImpactConfig {
+            impact_k: 200.0,
+            cap_bps: Some(10.0),
+        });
+    let out = engine.run(&mut strategy, 200_000.00);
+
+    let fill = &out.fills[0];
+    assert!(
+        (fill.price - 10.01).abs() < EPS,
+        "封顶到 10bps 后成交价应为 10.01，got {}",
+        fill.price
+    );
+}

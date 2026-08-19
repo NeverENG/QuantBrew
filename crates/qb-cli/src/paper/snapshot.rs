@@ -95,6 +95,30 @@ pub fn render_positions_table(
     out
 }
 
+/// M19 D18 改进（`docs/PROCESSING.md` D18："暂估不是错，不声明才是错"）：`step`/
+/// `status` 共用的横截面完整性提示。`stale` 是当日在标的池里、但查不到当天 bar 的
+/// 标的清单（`paper::mod::compute_stale_symbols`）——原因不区分（数据源滞后到货/
+/// 停牌/退市都会让当天没有一根 K 线），本函数不诊断原因，只如实标注"这些标的今天
+/// 用的是最近一次已知价格估值，不是当天真实成交价"。空 slice 返回 `None`（不刷屏——
+/// 绝大多数交易日横截面是完整的，不需要这行提示）。
+pub fn render_provisional_notice(stale: &[Symbol], color_on: bool) -> Option<String> {
+    if stale.is_empty() {
+        return None;
+    }
+    let list = stale
+        .iter()
+        .map(|s| s.0.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(color::warn(
+        &format!(
+            "⚠ {} 个标的数据未到（{list}），今日权益为暂估值（沿用最近一次已知价格）",
+            stale.len()
+        ),
+        color_on,
+    ))
+}
+
 /// SPEC-M11-增量.md §2 第 3 条："明日操作计划"区块视觉突出（这是用户要执行的部分）。
 /// `ref_prices`：参考价表（当日收盘价），查不到时该笔订单显示参考价 0.0（同旧版
 /// `print_snapshot` 的既有退化行为，不是新增的容错——之前就是 `unwrap_or(0.0)`）。
@@ -199,6 +223,21 @@ mod tests {
         );
         let table = render_positions_table(&positions, &BTreeMap::new(), 1_100.0, false);
         assert!(table.contains("N/A"), "{table}");
+    }
+
+    #[test]
+    fn provisional_notice_is_none_when_no_stale_symbols() {
+        assert!(render_provisional_notice(&[], false).is_none());
+    }
+
+    #[test]
+    fn provisional_notice_names_count_and_symbols_when_stale() {
+        let stale = vec![Symbol::from("601318"), Symbol::from("601988")];
+        let notice = render_provisional_notice(&stale, false).expect("应该有提示");
+        assert!(notice.contains('2'), "{notice}");
+        assert!(notice.contains("601318"), "{notice}");
+        assert!(notice.contains("601988"), "{notice}");
+        assert!(notice.contains("暂估"), "{notice}");
     }
 
     #[test]

@@ -53,6 +53,14 @@ min_commission = 5.0
 # 可选（默认 0）：印花税率，万分之几，仅卖出收取（A股规则）。ETF 通常设 0（无印花税），
 # 普通股设 > 0（参考 configs/sma_510300.toml vs sma_600519.toml 的对比）。
 stamp_bps = 5.0
+# 可选（默认 0.0，即不启用）：M19 冲击滑点系数——在 slippage_bps 之上叠加一项随
+# 订单规模变化的滑点：impact_bps = impact_k × (订单金额/该标的当日成交额)，订单
+# 占当天成交额比例越高，多付的滑点越多，对流动性差的小票是比固定滑点更真实的
+# 近似。README §17 有完整说明。
+# impact_k = 100.0
+# impact_k > 0 时必填（校验强制要求）：冲击滑点封顶（bps），防止极端小票+大单
+# 组合下滑点离谱失真。
+# impact_cap_bps = 100.0
 
 [strategy]
 # 必需（`quantbrew run` 用；`quantbrew walkforward` 不需要，见下面的 [walkforward]）。
@@ -149,6 +157,10 @@ test_days = 126
 # cs_momentum 是 lookback，sma_cross 是 slow，mean_reversion 是 lookback+1——
 # SPEC-M8-增量.md §2 给出的字面公式），配置不够会在加载期报错并给出建议值。
 warmup_days = 130
+# 可选（默认 0）：M19 隔离带——训练窗尾与测试窗头之间空出的交易日数，防止训练/
+# 测试边界附近的信息渗漏。README §4 有真实前后对照数字（momentum_10_walkforward
+# 从 0 改成 20 之后 OOS 变化多少）。
+# embargo_days = 20
 # 训练窗内选参依据："sharpe" | "calmar" | "total_return"。
 metric = "sharpe"
 
