@@ -107,9 +107,11 @@ pub fn run_backtest(
 /// 过）转换成 `qb_engine::RiskConfig`（三个子配置各自打包）。
 fn build_risk_config(risk: &crate::config::RiskConfig) -> qb_engine::RiskConfig {
     qb_engine::RiskConfig {
-        concentration: risk
-            .max_position_weight
-            .map(|max_position_weight| qb_engine::ConcentrationConfig { max_position_weight }),
+        concentration: risk.max_position_weight.map(|max_position_weight| {
+            qb_engine::ConcentrationConfig {
+                max_position_weight,
+            }
+        }),
         vol_target: match (risk.vol_target_annual, risk.vol_lookback) {
             (Some(vol_target_annual), Some(vol_lookback)) => Some(qb_engine::VolTargetConfig {
                 vol_target_annual,
@@ -118,7 +120,10 @@ fn build_risk_config(risk: &crate::config::RiskConfig) -> qb_engine::RiskConfig 
             _ => None,
         },
         drawdown: match (risk.max_drawdown, risk.cooldown_days) {
-            (Some(max_drawdown), Some(cooldown_days)) => Some(qb_engine::DrawdownConfig { max_drawdown, cooldown_days }),
+            (Some(max_drawdown), Some(cooldown_days)) => Some(qb_engine::DrawdownConfig {
+                max_drawdown,
+                cooldown_days,
+            }),
             _ => None,
         },
     }

@@ -13,11 +13,21 @@ use chrono::NaiveDate;
 use qb_core::{Ctx, Portfolio, Strategy, Symbol};
 use qb_strategies::{CsMomentum, FactorCombo, FactorSpec};
 
-fn build_pool(symbols: &[&str], n_days: usize, seed_base: u64, start_price_base: f64) -> BTreeMap<Symbol, Vec<qb_core::Bar>> {
+fn build_pool(
+    symbols: &[&str],
+    n_days: usize,
+    seed_base: u64,
+    start_price_base: f64,
+) -> BTreeMap<Symbol, Vec<qb_core::Bar>> {
     let start = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
     let mut pool = BTreeMap::new();
     for (i, &s) in symbols.iter().enumerate() {
-        let bars = qb_testkit::random_walk_bars(n_days, seed_base + i as u64, start, start_price_base + i as f64 * 7.0);
+        let bars = qb_testkit::random_walk_bars(
+            n_days,
+            seed_base + i as u64,
+            start,
+            start_price_base + i as f64 * 7.0,
+        );
         pool.insert(Symbol::from(s), bars);
     }
     pool
@@ -26,7 +36,11 @@ fn build_pool(symbols: &[&str], n_days: usize, seed_base: u64, start_price_base:
 /// 跑一整段数据，逐日调用两个策略，断言每一天返回的信号集合（symbol -> target_weight）
 /// 完全一致。两个策略必须用相同的 lookback/top_k/rebalance_days/weight 构造
 /// （FactorCombo 只配一个 momentum 因子、权重为正），否则比较没有意义。
-fn assert_signals_match_every_day(mut cs: CsMomentum, mut fc: FactorCombo, pool: &BTreeMap<Symbol, Vec<qb_core::Bar>>) {
+fn assert_signals_match_every_day(
+    mut cs: CsMomentum,
+    mut fc: FactorCombo,
+    pool: &BTreeMap<Symbol, Vec<qb_core::Bar>>,
+) {
     let portfolio = Portfolio::new(1_000_000.0);
     let n_days = pool.values().next().expect("池非空").len();
     for day_idx in 0..n_days {
@@ -57,7 +71,10 @@ fn assert_signals_match_every_day(mut cs: CsMomentum, mut fc: FactorCombo, pool:
             sig_fc.len()
         );
         for (a, b) in sig_cs.iter().zip(sig_fc.iter()) {
-            assert_eq!(a.symbol, b.symbol, "day_idx={day_idx}: 广播的标的集合不一致");
+            assert_eq!(
+                a.symbol, b.symbol,
+                "day_idx={day_idx}: 广播的标的集合不一致"
+            );
             assert!(
                 (a.target_weight - b.target_weight).abs() < 1e-9,
                 "day_idx={day_idx} date={:?} symbol={}: CsMomentum={} FactorCombo={}",

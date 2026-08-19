@@ -34,7 +34,12 @@ impl Default for SanityConfig {
 }
 
 /// 检查一个品种的 bar 序列是否符合锚点区间。`mode == Lenient` 时降级为警告，不中断加载。
-pub fn check_sanity(symbol: &Symbol, bars: &[Bar], cfg: &SanityConfig, mode: CheckMode) -> Result<(), DataError> {
+pub fn check_sanity(
+    symbol: &Symbol,
+    bars: &[Bar],
+    cfg: &SanityConfig,
+    mode: CheckMode,
+) -> Result<(), DataError> {
     for w in bars.windows(2) {
         let prev = w[0].adj_close;
         let cur = w[1].adj_close;

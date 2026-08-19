@@ -79,7 +79,12 @@ fn synthetic_market(seed: u64, n_days: usize) -> qb_data::MarketData {
         // 每个标的用不同的子种子、不同的起始价，价格路径互不相关；日期轴由
         // `random_walk_bars` 内部纯日历推进决定，跟种子/价格无关，所以三个标的的
         // 日期序列必然完全一致（不会产生停牌缺口）——这是本测试刻意依赖的性质。
-        let bars = qb_testkit::random_walk_bars(n_days, seed * 97 + i as u64 + 1, start, 20.0 + i as f64 * 15.0);
+        let bars = qb_testkit::random_walk_bars(
+            n_days,
+            seed * 97 + i as u64 + 1,
+            start,
+            20.0 + i as f64 * 15.0,
+        );
         raw.insert(Symbol::from(s), bars);
     }
     qb_data::MarketData::from_series(raw)
@@ -97,7 +102,9 @@ fn approx_eq(a: f64, b: f64, context: &str) {
     );
 }
 
-const SEEDS: [u64; 20] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 42, 100, 777, 1234, 9999, 31337, 271828];
+const SEEDS: [u64; 20] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 42, 100, 777, 1234, 9999, 31337, 271828,
+];
 
 #[test]
 fn accounting_invariants_hold_under_random_signals_for_all_fixed_seeds() {
@@ -114,8 +121,16 @@ fn accounting_invariants_hold_under_random_signals_for_all_fixed_seeds() {
         let mut strategy = RandomSignalStrategy::new(seed);
         let out = engine.run(&mut strategy, initial_cash);
 
-        assert_eq!(out.equity_curve.len(), dates.len(), "seed={seed}: 无预热期，equity_curve 应该覆盖全部交易日");
-        assert_eq!(out.cash_curve.len(), dates.len(), "seed={seed}: cash_curve 应该跟 equity_curve 同序同长");
+        assert_eq!(
+            out.equity_curve.len(),
+            dates.len(),
+            "seed={seed}: 无预热期，equity_curve 应该覆盖全部交易日"
+        );
+        assert_eq!(
+            out.cash_curve.len(),
+            dates.len(),
+            "seed={seed}: cash_curve 应该跟 equity_curve 同序同长"
+        );
 
         // 按日期分桶当天的成交，独立重放持仓股数/现金/sellable 轨迹（完全不借用
         // qb-engine 内部的账务函数，只消费公开的 Fill 记录）。
@@ -169,8 +184,15 @@ fn accounting_invariants_hold_under_random_signals_for_all_fixed_seeds() {
 
             // --- 不变量 b：cash 轨迹跟引擎自己的 cash_curve 逐日一致 ---
             let (engine_date, engine_cash) = out.cash_curve[i];
-            assert_eq!(engine_date, date, "seed={seed}: cash_curve 第 {i} 条日期错位");
-            approx_eq(cash, engine_cash, &format!("seed={seed} date={date}: 独立重放 cash vs 引擎 cash_curve"));
+            assert_eq!(
+                engine_date, date,
+                "seed={seed}: cash_curve 第 {i} 条日期错位"
+            );
+            approx_eq(
+                cash,
+                engine_cash,
+                &format!("seed={seed} date={date}: 独立重放 cash vs 引擎 cash_curve"),
+            );
 
             // --- 不变量 c：equity == cash + Σ shares×close（本测试的合成数据没有
             //     停牌，每个标的当天必有 bar，不需要"缺口退化用最近收盘价"的兜底）---
@@ -179,18 +201,23 @@ fn accounting_invariants_hold_under_random_signals_for_all_fixed_seeds() {
                 if sh.abs() < 1e-9 {
                     continue;
                 }
-                let bar = market_data
-                    .bar_on(symbol, date)
-                    .unwrap_or_else(|| panic!("seed={seed} date={date} symbol={symbol}: 合成数据不应有停牌缺口"));
+                let bar = market_data.bar_on(symbol, date).unwrap_or_else(|| {
+                    panic!("seed={seed} date={date} symbol={symbol}: 合成数据不应有停牌缺口")
+                });
                 position_value += sh * bar.close;
             }
             let reconstructed_equity = cash + position_value;
             let (equity_date, engine_equity) = out.equity_curve[i];
-            assert_eq!(equity_date, date, "seed={seed}: equity_curve 第 {i} 条日期错位");
+            assert_eq!(
+                equity_date, date,
+                "seed={seed}: equity_curve 第 {i} 条日期错位"
+            );
             approx_eq(
                 reconstructed_equity,
                 engine_equity,
-                &format!("seed={seed} date={date}: 独立重放 equity(cash+持仓市值) vs 引擎 equity_curve"),
+                &format!(
+                    "seed={seed} date={date}: 独立重放 equity(cash+持仓市值) vs 引擎 equity_curve"
+                ),
             );
         }
 

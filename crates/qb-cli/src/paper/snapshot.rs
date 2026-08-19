@@ -21,7 +21,14 @@ use crate::color;
 /// SPEC-M11-增量.md §2 第 1 条。`prev_equity`/`benchmark_equity` 为 `None`
 /// （没有前一天记录 / 没配基准权益）时对应那一格显示 "N/A"，不是 0% ——"没有可比对象"
 /// 和"变动恰好是 0%"是两件不同的事，不能含糊。
-pub fn render_overview_line(date: NaiveDate, equity: f64, cash: f64, prev_equity: Option<f64>, benchmark_equity: Option<f64>, color_on: bool) -> String {
+pub fn render_overview_line(
+    date: NaiveDate,
+    equity: f64,
+    cash: f64,
+    prev_equity: Option<f64>,
+    benchmark_equity: Option<f64>,
+    color_on: bool,
+) -> String {
     let day_change = match prev_equity {
         Some(p) if p > 0.0 => {
             let chg = equity / p - 1.0;
@@ -36,7 +43,9 @@ pub fn render_overview_line(date: NaiveDate, equity: f64, cash: f64, prev_equity
         }
         _ => "N/A".to_string(),
     };
-    format!("{date} | 权益 {equity:.2}（当日变动 {day_change}） | 现金 {cash:.2} | 相对基准 {vs_bench}")
+    format!(
+        "{date} | 权益 {equity:.2}（当日变动 {day_change}） | 现金 {cash:.2} | 相对基准 {vs_bench}"
+    )
 }
 
 /// SPEC-M11-增量.md §2 第 2 条：持仓表每票现价/成本/盈亏%/仓位%。
@@ -46,17 +55,29 @@ pub fn render_overview_line(date: NaiveDate, equity: f64, cash: f64, prev_equity
 /// 说明）；查不到现价的标的（数据缺口/加载失败）该行退化为"N/A"，不是整表失败——
 /// 现价只是这张表的锦上添花列，不是台账本身携带的字段（`Position` 只有
 /// shares/avg_cost/sellable）。
-pub fn render_positions_table(positions: &BTreeMap<Symbol, Position>, prices: &BTreeMap<Symbol, f64>, total_equity: f64, color_on: bool) -> String {
+pub fn render_positions_table(
+    positions: &BTreeMap<Symbol, Position>,
+    prices: &BTreeMap<Symbol, f64>,
+    total_equity: f64,
+    color_on: bool,
+) -> String {
     if positions.is_empty() {
         return "持仓: 空仓\n".to_string();
     }
     let mut out = format!("持仓 ({} 个标的):\n", positions.len());
-    out.push_str(&format!("  {:<10}{:>12}{:>12}{:>12}{:>11}{:>10}\n", "标的", "股数", "成本", "现价", "盈亏%", "仓位%"));
+    out.push_str(&format!(
+        "  {:<10}{:>12}{:>12}{:>12}{:>11}{:>10}\n",
+        "标的", "股数", "成本", "现价", "盈亏%", "仓位%"
+    ));
     for (symbol, pos) in positions {
         match prices.get(symbol) {
             Some(&price) if pos.avg_cost > 0.0 && price > 0.0 => {
                 let pnl = price / pos.avg_cost - 1.0;
-                let weight_pct = if total_equity > 0.0 { price * pos.shares / total_equity * 100.0 } else { 0.0 };
+                let weight_pct = if total_equity > 0.0 {
+                    price * pos.shares / total_equity * 100.0
+                } else {
+                    0.0
+                };
                 let pnl_cell = color::sign(pnl, &format!("{:>10.2}%", pnl * 100.0), color_on);
                 out.push_str(&format!(
                     "  {:<10}{:>12.1}{:>12.3}{:>12.3}{pnl_cell}{:>9.2}%\n",
@@ -64,7 +85,10 @@ pub fn render_positions_table(positions: &BTreeMap<Symbol, Position>, prices: &B
                 ));
             }
             _ => {
-                out.push_str(&format!("  {:<10}{:>12.1}{:>12.3}{:>12}{:>11}{:>10}\n", symbol, pos.shares, pos.avg_cost, "N/A", "N/A", "N/A"));
+                out.push_str(&format!(
+                    "  {:<10}{:>12.1}{:>12.3}{:>12}{:>11}{:>10}\n",
+                    symbol, pos.shares, pos.avg_cost, "N/A", "N/A", "N/A"
+                ));
             }
         }
     }
@@ -74,18 +98,28 @@ pub fn render_positions_table(positions: &BTreeMap<Symbol, Position>, prices: &B
 /// SPEC-M11-增量.md §2 第 3 条："明日操作计划"区块视觉突出（这是用户要执行的部分）。
 /// `ref_prices`：参考价表（当日收盘价），查不到时该笔订单显示参考价 0.0（同旧版
 /// `print_snapshot` 的既有退化行为，不是新增的容错——之前就是 `unwrap_or(0.0)`）。
-pub fn render_plan_block(planned: &[Order], ref_prices: &BTreeMap<Symbol, f64>, color_on: bool) -> String {
+pub fn render_plan_block(
+    planned: &[Order],
+    ref_prices: &BTreeMap<Symbol, f64>,
+    color_on: bool,
+) -> String {
     if planned.is_empty() {
         return "明日操作计划: 无\n".to_string();
     }
-    let header = format!("=== 明日操作计划（{} 笔待执行，参考价=当日收盘价）===", planned.len());
+    let header = format!(
+        "=== 明日操作计划（{} 笔待执行，参考价=当日收盘价）===",
+        planned.len()
+    );
     let footer = "=".repeat(header.chars().count());
     let mut out = String::new();
     out.push_str(&color::bold(&header, color_on));
     out.push('\n');
     for o in planned {
         let ref_price = ref_prices.get(&o.symbol).copied().unwrap_or(0.0);
-        out.push_str(&format!("  {:<4} {:<8} x {:>10.1}  参考价 {:>10.3}\n", o.side, o.symbol, o.shares, ref_price));
+        out.push_str(&format!(
+            "  {:<4} {:<8} x {:>10.1}  参考价 {:>10.3}\n",
+            o.side, o.symbol, o.shares, ref_price
+        ));
     }
     out.push_str(&color::bold(&footer, color_on));
     out.push('\n');
@@ -104,12 +138,22 @@ mod tests {
     fn overview_line_shows_na_when_no_previous_day_or_benchmark() {
         let line = render_overview_line(d(1), 100_000.0, 5_000.0, None, None, false);
         assert!(line.contains("N/A"));
-        assert!(!line.contains("+0.00%"), "没有前一天记录不应该被误判成 0% 变动: {line}");
+        assert!(
+            !line.contains("+0.00%"),
+            "没有前一天记录不应该被误判成 0% 变动: {line}"
+        );
     }
 
     #[test]
     fn overview_line_computes_day_change_and_benchmark_excess() {
-        let line = render_overview_line(d(2), 110_000.0, 5_000.0, Some(100_000.0), Some(105_000.0), false);
+        let line = render_overview_line(
+            d(2),
+            110_000.0,
+            5_000.0,
+            Some(100_000.0),
+            Some(105_000.0),
+            false,
+        );
         assert!(line.contains("+10.00%"), "{line}");
         // 相对基准 = 110000/105000 - 1 ≈ 4.76%
         assert!(line.contains("+4.76%"), "{line}");
@@ -124,25 +168,45 @@ mod tests {
     #[test]
     fn positions_table_computes_pnl_and_weight_when_price_known() {
         let mut positions = BTreeMap::new();
-        positions.insert(Symbol::from("SYN"), Position { shares: 100.0, avg_cost: 10.0, sellable: 100.0 });
+        positions.insert(
+            Symbol::from("SYN"),
+            Position {
+                shares: 100.0,
+                avg_cost: 10.0,
+                sellable: 100.0,
+            },
+        );
         let mut prices = BTreeMap::new();
         prices.insert(Symbol::from("SYN"), 11.0);
         let table = render_positions_table(&positions, &prices, 1_100.0, false);
         assert!(table.contains("10.00%"), "盈亏% = 11/10-1 = 10%: {table}");
-        assert!(table.contains("100.00%"), "仓位% = 11*100/1100 = 100%: {table}");
+        assert!(
+            table.contains("100.00%"),
+            "仓位% = 11*100/1100 = 100%: {table}"
+        );
     }
 
     #[test]
     fn positions_table_degrades_to_na_when_price_missing() {
         let mut positions = BTreeMap::new();
-        positions.insert(Symbol::from("SYN"), Position { shares: 100.0, avg_cost: 10.0, sellable: 100.0 });
+        positions.insert(
+            Symbol::from("SYN"),
+            Position {
+                shares: 100.0,
+                avg_cost: 10.0,
+                sellable: 100.0,
+            },
+        );
         let table = render_positions_table(&positions, &BTreeMap::new(), 1_100.0, false);
         assert!(table.contains("N/A"), "{table}");
     }
 
     #[test]
     fn plan_block_collapses_to_one_line_when_empty() {
-        assert_eq!(render_plan_block(&[], &BTreeMap::new(), false), "明日操作计划: 无\n");
+        assert_eq!(
+            render_plan_block(&[], &BTreeMap::new(), false),
+            "明日操作计划: 无\n"
+        );
     }
 
     #[test]
@@ -158,7 +222,10 @@ mod tests {
         let block = render_plan_block(std::slice::from_ref(&order), &ref_prices, false);
         assert!(block.contains("明日操作计划"));
         assert!(block.contains("SYN"));
-        assert!(block.contains("12.340") || block.contains("12.34"), "{block}");
+        assert!(
+            block.contains("12.340") || block.contains("12.34"),
+            "{block}"
+        );
     }
 
     #[test]
@@ -181,7 +248,14 @@ mod tests {
             out
         }
         let mut positions = BTreeMap::new();
-        positions.insert(Symbol::from("SYN"), Position { shares: 100.0, avg_cost: 10.0, sellable: 100.0 });
+        positions.insert(
+            Symbol::from("SYN"),
+            Position {
+                shares: 100.0,
+                avg_cost: 10.0,
+                sellable: 100.0,
+            },
+        );
         let mut prices = BTreeMap::new();
         prices.insert(Symbol::from("SYN"), 11.0);
         let plain = render_positions_table(&positions, &prices, 1_100.0, false);

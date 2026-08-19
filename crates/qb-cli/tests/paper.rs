@@ -27,7 +27,8 @@ fn tmp_dir(name: &str) -> PathBuf {
 /// 这条真正有意义的路径）。
 fn setup(dir: &Path) -> (PathBuf, Vec<chrono::NaiveDate>) {
     let bars_path = dir.join("SYN_daily.csv");
-    let bars = qb_testkit::random_walk_bars(40, 2026, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+    let bars =
+        qb_testkit::random_walk_bars(40, 2026, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
     qb_testkit::write_bars_csv(&bars_path, &bars).unwrap();
     let dates: Vec<NaiveDate> = bars.iter().map(|b| b.date).collect();
 
@@ -114,9 +115,18 @@ fn ledger_line_count(dir: &Path) -> usize {
 }
 
 fn run_step(config: &Path, as_of: NaiveDate, extra_args: &[&str]) -> std::process::Output {
-    let mut args = vec!["paper".to_string(), "step".to_string(), config.display().to_string(), "--as-of".to_string(), as_of.to_string()];
+    let mut args = vec![
+        "paper".to_string(),
+        "step".to_string(),
+        config.display().to_string(),
+        "--as-of".to_string(),
+        as_of.to_string(),
+    ];
     args.extend(extra_args.iter().map(|s| s.to_string()));
-    Command::new(quantbrew_bin()).args(&args).output().expect("failed to run quantbrew")
+    Command::new(quantbrew_bin())
+        .args(&args)
+        .output()
+        .expect("failed to run quantbrew")
 }
 
 #[test]
@@ -124,14 +134,24 @@ fn init_reports_config_summary_and_is_idempotent() {
     let dir = tmp_dir("init");
     let (config, _dates) = setup(&dir);
 
-    let out1 = Command::new(quantbrew_bin()).args(["paper", "init", config.to_str().unwrap()]).output().unwrap();
-    assert!(out1.status.success(), "stderr: {}", String::from_utf8_lossy(&out1.stderr));
+    let out1 = Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
     let stdout1 = String::from_utf8_lossy(&out1.stdout);
     assert!(stdout1.contains("inception_date"));
     assert!(stdout1.contains("台账现状: 空"));
 
     // 幂等：再 init 一次不报错、不清空（此时台账还是空，谈不上"清空"，但至少不报错）。
-    let out2 = Command::new(quantbrew_bin()).args(["paper", "init", config.to_str().unwrap()]).output().unwrap();
+    let out2 = Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
     assert!(out2.status.success());
 
     std::fs::remove_dir_all(&dir).ok();
@@ -141,17 +161,31 @@ fn init_reports_config_summary_and_is_idempotent() {
 fn step_appends_one_entry_per_call_and_status_reads_it_back() {
     let dir = tmp_dir("step-basic");
     let (config, dates) = setup(&dir);
-    Command::new(quantbrew_bin()).args(["paper", "init", config.to_str().unwrap()]).output().unwrap();
+    Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
 
     // 用倒数第 10 天到最后一天，逐日 step 十次（跟 SPEC §4.4 演示同一种用法）。
     let replay_dates = &dates[dates.len() - 10..];
     for d in replay_dates {
         let out = run_step(&config, *d, &[]);
-        assert!(out.status.success(), "step {d} failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "step {d} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
-    assert_eq!(ledger_line_count(&dir), 10, "十次 step 应该恰好产生十条台账记录");
+    assert_eq!(
+        ledger_line_count(&dir),
+        10,
+        "十次 step 应该恰好产生十条台账记录"
+    );
 
-    let status = Command::new(quantbrew_bin()).args(["paper", "status", config.to_str().unwrap()]).output().unwrap();
+    let status = Command::new(quantbrew_bin())
+        .args(["paper", "status", config.to_str().unwrap()])
+        .output()
+        .unwrap();
     assert!(status.status.success());
     let stdout = String::from_utf8_lossy(&status.stdout);
     assert!(stdout.contains("记录数: 10"));
@@ -164,17 +198,32 @@ fn step_appends_one_entry_per_call_and_status_reads_it_back() {
 fn repeated_step_on_same_as_of_does_not_duplicate_ledger_entry() {
     let dir = tmp_dir("idempotent");
     let (config, dates) = setup(&dir);
-    Command::new(quantbrew_bin()).args(["paper", "init", config.to_str().unwrap()]).output().unwrap();
+    Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
 
     let d = dates[dates.len() - 3];
     let out1 = run_step(&config, d, &[]);
-    assert!(out1.status.success(), "stderr: {}", String::from_utf8_lossy(&out1.stderr));
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
     assert_eq!(ledger_line_count(&dir), 1);
 
     // 连续两次，台账只应该有一条记录（SPEC-M6-增量.md §4 验收项 3）。
     let out2 = run_step(&config, d, &[]);
-    assert!(out2.status.success(), "stderr: {}", String::from_utf8_lossy(&out2.stderr));
-    assert_eq!(ledger_line_count(&dir), 1, "同一天重复 step 不应该追加第二条记录");
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    assert_eq!(
+        ledger_line_count(&dir),
+        1,
+        "同一天重复 step 不应该追加第二条记录"
+    );
     assert!(String::from_utf8_lossy(&out2.stdout).contains("已记账，无变化"));
 
     let out3 = run_step(&config, d, &[]);
@@ -188,7 +237,10 @@ fn repeated_step_on_same_as_of_does_not_duplicate_ledger_entry() {
 fn tampering_a_historical_row_makes_step_fail_reconciliation_and_name_the_divergent_day() {
     let dir = tmp_dir("reconcile-tamper");
     let (config, dates) = setup(&dir);
-    Command::new(quantbrew_bin()).args(["paper", "init", config.to_str().unwrap()]).output().unwrap();
+    Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
 
     // 建立三天台账。
     let d1 = dates[dates.len() - 6];
@@ -196,7 +248,11 @@ fn tampering_a_historical_row_makes_step_fail_reconciliation_and_name_the_diverg
     let d3 = dates[dates.len() - 4];
     for d in [d1, d2, d3] {
         let out = run_step(&config, d, &[]);
-        assert!(out.status.success(), "step {d} failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "step {d} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     assert_eq!(ledger_line_count(&dir), 3);
 
@@ -206,10 +262,19 @@ fn tampering_a_historical_row_makes_step_fail_reconciliation_and_name_the_diverg
     // 用一个新的、比台账更晚的 as_of 重跑，应该在 d2 报错（首个分歧日），而不是
     // 悄悄接受、也不是报在 d3 或更晚。
     let out = run_step(&config, d3, &[]);
-    assert!(!out.status.success(), "篡改历史数据后 step 应该失败，而不是静默通过");
+    assert!(
+        !out.status.success(),
+        "篡改历史数据后 step 应该失败，而不是静默通过"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains(&d2.to_string()), "错误信息应该点名首个分歧日 {d2}: {stderr}");
-    assert!(stderr.contains("对账失败"), "错误信息应该说明是对账失败: {stderr}");
+    assert!(
+        stderr.contains(&d2.to_string()),
+        "错误信息应该点名首个分歧日 {d2}: {stderr}"
+    );
+    assert!(
+        stderr.contains("对账失败"),
+        "错误信息应该说明是对账失败: {stderr}"
+    );
     // 台账不应该被这次失败的 step 污染（既不应该追加新记录，也不应该改动旧记录）。
     assert_eq!(ledger_line_count(&dir), 3, "对账失败时台账不应该被修改");
 
@@ -220,7 +285,10 @@ fn tampering_a_historical_row_makes_step_fail_reconciliation_and_name_the_diverg
 fn rebase_rebuilds_ledger_from_tampered_data_and_backs_up_old_ledger() {
     let dir = tmp_dir("rebase");
     let (config, dates) = setup(&dir);
-    Command::new(quantbrew_bin()).args(["paper", "init", config.to_str().unwrap()]).output().unwrap();
+    Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
 
     let d1 = dates[dates.len() - 6];
     let d2 = dates[dates.len() - 5];
@@ -241,19 +309,37 @@ fn rebase_rebuilds_ledger_from_tampered_data_and_backs_up_old_ledger() {
     // 带 --rebase 应该成功，重建出的台账仍然是 3 条（对应原来那 3 个已 step 过的日期，
     // d3 本身也在这三条之内，所以重建后条数不变，只是内容按新数据刷新）。
     let out_rebase = run_step(&config, d3, &["--rebase"]);
-    assert!(out_rebase.status.success(), "stderr: {}", String::from_utf8_lossy(&out_rebase.stderr));
-    assert!(String::from_utf8_lossy(&out_rebase.stdout).contains("rebase 完成") || String::from_utf8_lossy(&out_rebase.stdout).contains("完成"));
+    assert!(
+        out_rebase.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_rebase.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out_rebase.stdout).contains("rebase 完成")
+            || String::from_utf8_lossy(&out_rebase.stdout).contains("完成")
+    );
 
     assert_eq!(ledger_line_count(&dir), 3);
 
     let backup_path = ledger_file(&dir).with_extension("jsonl.bak");
-    assert!(backup_path.exists(), "旧台账应该被备份为 .bak: {}", backup_path.display());
+    assert!(
+        backup_path.exists(),
+        "旧台账应该被备份为 .bak: {}",
+        backup_path.display()
+    );
     let backup_content = std::fs::read_to_string(&backup_path).unwrap();
-    assert_eq!(backup_content, ledger_before, "备份内容应该是重建之前的原始台账");
+    assert_eq!(
+        backup_content, ledger_before,
+        "备份内容应该是重建之前的原始台账"
+    );
 
     // 重建之后，正常 step（不带 --rebase）应该重新对账通过（新数据下自洽）。
     let out_after = run_step(&config, d3, &[]);
-    assert!(out_after.status.success(), "rebase 之后重新 step 应该对账通过: {}", String::from_utf8_lossy(&out_after.stderr));
+    assert!(
+        out_after.status.success(),
+        "rebase 之后重新 step 应该对账通过: {}",
+        String::from_utf8_lossy(&out_after.stderr)
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -262,10 +348,20 @@ fn rebase_rebuilds_ledger_from_tampered_data_and_backs_up_old_ledger() {
 fn status_before_any_step_reports_zero_records_without_error() {
     let dir = tmp_dir("status-empty");
     let (config, _dates) = setup(&dir);
-    Command::new(quantbrew_bin()).args(["paper", "init", config.to_str().unwrap()]).output().unwrap();
+    Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
 
-    let out = Command::new(quantbrew_bin()).args(["paper", "status", config.to_str().unwrap()]).output().unwrap();
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(quantbrew_bin())
+        .args(["paper", "status", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains("记录数: 0"));
 
     std::fs::remove_dir_all(&dir).ok();
@@ -275,7 +371,10 @@ fn status_before_any_step_reports_zero_records_without_error() {
 fn as_of_before_inception_date_is_a_clear_error_not_a_panic() {
     let dir = tmp_dir("as-of-too-early");
     let (config, dates) = setup(&dir);
-    Command::new(quantbrew_bin()).args(["paper", "init", config.to_str().unwrap()]).output().unwrap();
+    Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
 
     let too_early = dates[0] - chrono::Duration::days(1);
     let out = run_step(&config, too_early, &[]);
@@ -292,22 +391,38 @@ fn as_of_before_inception_date_is_a_clear_error_not_a_panic() {
 fn as_of_moving_backwards_gives_a_direct_error_not_the_engine_bug_suggestion() {
     let dir = tmp_dir("as-of-backwards");
     let (config, dates) = setup(&dir);
-    Command::new(quantbrew_bin()).args(["paper", "init", config.to_str().unwrap()]).output().unwrap();
+    Command::new(quantbrew_bin())
+        .args(["paper", "init", config.to_str().unwrap()])
+        .output()
+        .unwrap();
 
     let d_recent = dates[dates.len() - 3];
     let d_earlier = dates[dates.len() - 5];
     let out1 = run_step(&config, d_recent, &[]);
-    assert!(out1.status.success(), "stderr: {}", String::from_utf8_lossy(&out1.stderr));
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
 
     let out2 = run_step(&config, d_earlier, &[]);
-    assert!(!out2.status.success(), "--as-of 往回走应该报错，而不是被接受");
+    assert!(
+        !out2.status.success(),
+        "--as-of 往回走应该报错，而不是被接受"
+    );
     let stderr = String::from_utf8_lossy(&out2.stderr);
-    assert!(stderr.contains("早于台账已有的最新记录"), "应该给出直接的说明: {stderr}");
+    assert!(
+        stderr.contains("早于台账已有的最新记录"),
+        "应该给出直接的说明: {stderr}"
+    );
     assert!(
         !stderr.contains("引擎确定性 bug") && !stderr.contains("数据指纹"),
         "这是用户输入错误，不应该给出'可能是引擎 bug'/数据指纹相关的误导性建议: {stderr}"
     );
-    assert!(stderr.contains("--rebase"), "应该提示 --rebase 是唯一的往回改选项: {stderr}");
+    assert!(
+        stderr.contains("--rebase"),
+        "应该提示 --rebase 是唯一的往回改选项: {stderr}"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }

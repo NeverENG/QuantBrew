@@ -57,7 +57,11 @@ impl Fnv1a {
 /// 确定性：`market_data.bars_on(date)` 返回 `BTreeMap`（按 Symbol 排序遍历），
 /// `market_data.dates()` 本身升序；`symbols` 调用方传入前先排好序（`BTreeSet`），
 /// 所以整个哈希过程的字节序列在"同一份数据"下总是同一个顺序，不依赖任何 Hash 迭代序。
-pub fn compute_fingerprint(market_data: &MarketData, symbols: &BTreeSet<Symbol>, as_of: NaiveDate) -> String {
+pub fn compute_fingerprint(
+    market_data: &MarketData,
+    symbols: &BTreeSet<Symbol>,
+    as_of: NaiveDate,
+) -> String {
     let mut h = Fnv1a::new();
 
     // 标的全集（不是逐日出现的标的）：换标的池要能改变指纹。
@@ -99,7 +103,16 @@ mod tests {
     }
 
     fn bar(date: NaiveDate, close: f64) -> Bar {
-        Bar { date, open: close, high: close, low: close, close, volume: 1.0, amount: 1.0, adj_close: close }
+        Bar {
+            date,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1.0,
+            amount: 1.0,
+            adj_close: close,
+        }
     }
 
     fn symbols(names: &[&str]) -> BTreeSet<Symbol> {
@@ -109,7 +122,10 @@ mod tests {
     #[test]
     fn same_data_same_symbols_same_as_of_gives_same_fingerprint() {
         let mut raw = BTreeMap::new();
-        raw.insert(Symbol::from("A"), vec![bar(d(2024, 1, 1), 10.0), bar(d(2024, 1, 2), 11.0)]);
+        raw.insert(
+            Symbol::from("A"),
+            vec![bar(d(2024, 1, 1), 10.0), bar(d(2024, 1, 2), 11.0)],
+        );
         let md = MarketData::from_series(raw);
         let syms = symbols(&["A"]);
 
@@ -122,7 +138,10 @@ mod tests {
     fn appending_future_rows_does_not_change_fingerprint_of_earlier_date() {
         // 模拟 daily_update.py 的增量追加：往末尾加一天新数据，不应该改变更早那天的指纹。
         let mut raw_before = BTreeMap::new();
-        raw_before.insert(Symbol::from("A"), vec![bar(d(2024, 1, 1), 10.0), bar(d(2024, 1, 2), 11.0)]);
+        raw_before.insert(
+            Symbol::from("A"),
+            vec![bar(d(2024, 1, 1), 10.0), bar(d(2024, 1, 2), 11.0)],
+        );
         let md_before = MarketData::from_series(raw_before);
         let syms = symbols(&["A"]);
         let fp_before = compute_fingerprint(&md_before, &syms, d(2024, 1, 2));
@@ -130,24 +149,37 @@ mod tests {
         let mut raw_after = BTreeMap::new();
         raw_after.insert(
             Symbol::from("A"),
-            vec![bar(d(2024, 1, 1), 10.0), bar(d(2024, 1, 2), 11.0), bar(d(2024, 1, 3), 12.0)],
+            vec![
+                bar(d(2024, 1, 1), 10.0),
+                bar(d(2024, 1, 2), 11.0),
+                bar(d(2024, 1, 3), 12.0),
+            ],
         );
         let md_after = MarketData::from_series(raw_after);
         let fp_after = compute_fingerprint(&md_after, &syms, d(2024, 1, 2));
 
-        assert_eq!(fp_before, fp_after, "追加未来日期的新行不应该改变更早日期的指纹");
+        assert_eq!(
+            fp_before, fp_after,
+            "追加未来日期的新行不应该改变更早日期的指纹"
+        );
     }
 
     #[test]
     fn tampering_a_historical_row_changes_the_fingerprint() {
         let mut raw = BTreeMap::new();
-        raw.insert(Symbol::from("A"), vec![bar(d(2024, 1, 1), 10.0), bar(d(2024, 1, 2), 11.0)]);
+        raw.insert(
+            Symbol::from("A"),
+            vec![bar(d(2024, 1, 1), 10.0), bar(d(2024, 1, 2), 11.0)],
+        );
         let md = MarketData::from_series(raw);
         let syms = symbols(&["A"]);
         let fp_original = compute_fingerprint(&md, &syms, d(2024, 1, 2));
 
         let mut raw_tampered = BTreeMap::new();
-        raw_tampered.insert(Symbol::from("A"), vec![bar(d(2024, 1, 1), 10.5), bar(d(2024, 1, 2), 11.0)]);
+        raw_tampered.insert(
+            Symbol::from("A"),
+            vec![bar(d(2024, 1, 1), 10.5), bar(d(2024, 1, 2), 11.0)],
+        );
         let md_tampered = MarketData::from_series(raw_tampered);
         let fp_tampered = compute_fingerprint(&md_tampered, &syms, d(2024, 1, 2));
 
@@ -162,6 +194,9 @@ mod tests {
 
         let fp_one_symbol = compute_fingerprint(&md, &symbols(&["A"]), d(2024, 1, 1));
         let fp_two_symbols = compute_fingerprint(&md, &symbols(&["A", "B"]), d(2024, 1, 1));
-        assert_ne!(fp_one_symbol, fp_two_symbols, "标的池变化必须改变指纹，即使当天 B 没有 bar");
+        assert_ne!(
+            fp_one_symbol, fp_two_symbols,
+            "标的池变化必须改变指纹，即使当天 B 没有 bar"
+        );
     }
 }

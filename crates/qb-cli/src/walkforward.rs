@@ -59,7 +59,12 @@ struct WindowIndices {
 /// 都向前多取 `warmup_days` 根 bar（"首窗锚点顺延 warmup_days"——window 0 的训练切片
 /// 从全局下标 0 开始，而不是从 `-warmup_days` 开始，因为负下标不存在；这也是窗口数
 /// 因为预热期变少的原因，报告里会显式给出窗口数）。
-fn split_windows(n_dates: usize, train_days: usize, test_days: usize, warmup_days: usize) -> (Vec<WindowIndices>, Option<String>) {
+fn split_windows(
+    n_dates: usize,
+    train_days: usize,
+    test_days: usize,
+    warmup_days: usize,
+) -> (Vec<WindowIndices>, Option<String>) {
     let mut windows = Vec::new();
     let mut dropped_note = None;
     let mut i = 0usize;
@@ -127,7 +132,11 @@ fn pick_best(scores: &[Option<f64>]) -> usize {
 /// 把一段回测的权益曲线转换成"逐日收益率"序列（第一天相对 `initial_cash` 计算），
 /// 追加进累积序列里——用于跨窗口拼接 OOS 曲线（SPEC-M4-增量.md §1："拼接用逐日收益率
 /// 复利，不是权益直连"，因为每个窗口都是独立回测、重新从 `initial_cash` 起算）。
-fn append_daily_returns(acc: &mut Vec<(NaiveDate, f64)>, curve: &[(NaiveDate, f64)], initial_cash: f64) {
+fn append_daily_returns(
+    acc: &mut Vec<(NaiveDate, f64)>,
+    curve: &[(NaiveDate, f64)],
+    initial_cash: f64,
+) {
     let mut prev = initial_cash;
     for (date, eq) in curve {
         let ret = if prev > 0.0 { (eq - prev) / prev } else { 0.0 };
@@ -137,7 +146,10 @@ fn append_daily_returns(acc: &mut Vec<(NaiveDate, f64)>, curve: &[(NaiveDate, f6
 }
 
 /// 把逐日收益率序列复利成一条虚拟净值曲线（起点 = `initial_cash`）。
-fn compound_returns_to_curve(returns: &[(NaiveDate, f64)], initial_cash: f64) -> Vec<(NaiveDate, f64)> {
+fn compound_returns_to_curve(
+    returns: &[(NaiveDate, f64)],
+    initial_cash: f64,
+) -> Vec<(NaiveDate, f64)> {
     let mut nav = initial_cash;
     returns
         .iter()
@@ -150,7 +162,11 @@ fn compound_returns_to_curve(returns: &[(NaiveDate, f64)], initial_cash: f64) ->
 
 /// 把一条净值曲线包成 `RunResult`（只为了复用 `qb_report::compute_metrics`），
 /// 其余字段留空——OOS/对照曲线本身就是拼接出来的虚拟净值，没有对应的逐笔成交记录。
-fn synthetic_run_result(name: &str, equity_curve: Vec<(NaiveDate, f64)>, initial_cash: f64) -> RunResult {
+fn synthetic_run_result(
+    name: &str,
+    equity_curve: Vec<(NaiveDate, f64)>,
+    initial_cash: f64,
+) -> RunResult {
     RunResult {
         name: name.to_string(),
         equity_curve,
@@ -266,7 +282,10 @@ fn slice_for_candidate(
     live_start: NaiveDate,
 ) -> (qb_data::MarketData, Option<NaiveDate>) {
     if validate::required_history(cfg) > 0 {
-        (market_data.slice_by_date_range(ext_start, end), Some(live_start))
+        (
+            market_data.slice_by_date_range(ext_start, end),
+            Some(live_start),
+        )
     } else {
         (market_data.slice_by_date_range(live_start, end), None)
     }
@@ -301,8 +320,10 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
     println!("{}", render_report(&report));
 
     if let Some(out_path) = out {
-        let json = serde_json::to_string_pretty(&report).context("序列化 walkforward 报告 JSON 失败")?;
-        std::fs::write(out_path, &json).with_context(|| format!("写入 {} 失败", out_path.display()))?;
+        let json =
+            serde_json::to_string_pretty(&report).context("序列化 walkforward 报告 JSON 失败")?;
+        std::fs::write(out_path, &json)
+            .with_context(|| format!("写入 {} 失败", out_path.display()))?;
         println!("报告已写入: {}", out_path.display());
     }
 
@@ -316,11 +337,13 @@ pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result
 /// 一份"怎么跑 walk-forward"的逻辑，后续任何一处修一个 bug 都可能悄悄分叉，见项目
 /// 一贯的"零胶水/不造第二套装配"纪律。要求调用方自己先校验过 `cfg.walkforward.is_some()`
 /// （`validate_walkforward_config` 或 `evaluate` 自己拼出的配置本来就带着这个字段）。
-pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_data::MarketData) -> anyhow::Result<WalkForwardReport> {
-    let wf_cfg = cfg
-        .walkforward
-        .as_ref()
-        .expect("调用方需要先确认 [walkforward] 存在（validate_walkforward_config 或自己拼的配置）");
+pub(crate) fn compute_walkforward_report(
+    cfg: &config::Config,
+    market_data: &qb_data::MarketData,
+) -> anyhow::Result<WalkForwardReport> {
+    let wf_cfg = cfg.walkforward.as_ref().expect(
+        "调用方需要先确认 [walkforward] 存在（validate_walkforward_config 或自己拼的配置）",
+    );
 
     let dates = market_data.dates();
     if dates.len() < wf_cfg.warmup_days + wf_cfg.train_days + wf_cfg.test_days {
@@ -333,8 +356,12 @@ pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_
         );
     }
 
-    let (windows, dropped_trailing_window_note) =
-        split_windows(dates.len(), wf_cfg.train_days, wf_cfg.test_days, wf_cfg.warmup_days);
+    let (windows, dropped_trailing_window_note) = split_windows(
+        dates.len(),
+        wf_cfg.train_days,
+        wf_cfg.test_days,
+        wf_cfg.warmup_days,
+    );
     if windows.is_empty() {
         anyhow::bail!("按 train_days/test_days/warmup_days 切分不出任何窗口（数据长度不够）");
     }
@@ -376,7 +403,13 @@ pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_
         //    §5 残留问题的裁决，见模块顶部注释）。
         let mut row_scores = Vec::with_capacity(wf_cfg.grid.len());
         for (gi, grid_cfg) in wf_cfg.grid.iter().enumerate() {
-            let (candidate_md, candidate_tsd) = slice_for_candidate(market_data, grid_cfg, train_ext_start, train_end, train_trade_start);
+            let (candidate_md, candidate_tsd) = slice_for_candidate(
+                market_data,
+                grid_cfg,
+                train_ext_start,
+                train_end,
+                train_trade_start,
+            );
             let rr = crate::backtest::run_backtest(
                 cfg,
                 &candidate_md,
@@ -394,13 +427,36 @@ pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_
         // 2. 选中的参数在测试段独立回测（记录逐日收益供 OOS 拼接），同样按
         //    `slice_for_candidate` 门控。
         let winning_cfg = &wf_cfg.grid[best_idx];
-        let (test_md, test_tsd) = slice_for_candidate(market_data, winning_cfg, test_ext_start, test_end, test_trade_start);
-        let test_rr = crate::backtest::run_backtest(cfg, &test_md, winning_cfg, &format!("wf-test-w{widx}"), test_tsd, crate::backtest::Role::Strategy)?;
+        let (test_md, test_tsd) = slice_for_candidate(
+            market_data,
+            winning_cfg,
+            test_ext_start,
+            test_end,
+            test_trade_start,
+        );
+        let test_rr = crate::backtest::run_backtest(
+            cfg,
+            &test_md,
+            winning_cfg,
+            &format!("wf-test-w{widx}"),
+            test_tsd,
+            crate::backtest::Role::Strategy,
+        )?;
         let test_metrics = qb_report::compute_metrics(&test_rr);
-        append_daily_returns(&mut oos_returns, &test_rr.equity_curve, cfg.engine.initial_cash);
+        append_daily_returns(
+            &mut oos_returns,
+            &test_rr.equity_curve,
+            cfg.engine.initial_cash,
+        );
 
         // 3. 基准策略在同一测试段独立回测（对照 A 的原始材料），同样门控。
-        let (bench_md, bench_tsd) = slice_for_candidate(market_data, &cfg.benchmark, test_ext_start, test_end, test_trade_start);
+        let (bench_md, bench_tsd) = slice_for_candidate(
+            market_data,
+            &cfg.benchmark,
+            test_ext_start,
+            test_end,
+            test_trade_start,
+        );
         let bench_rr = crate::backtest::run_backtest(
             cfg,
             &bench_md,
@@ -409,7 +465,11 @@ pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_
             bench_tsd,
             crate::backtest::Role::Benchmark,
         )?;
-        append_daily_returns(&mut benchmark_oos_returns, &bench_rr.equity_curve, cfg.engine.initial_cash);
+        append_daily_returns(
+            &mut benchmark_oos_returns,
+            &bench_rr.equity_curve,
+            cfg.engine.initial_cash,
+        );
 
         window_details.push(WindowDetail {
             window_index: widx + 1,
@@ -428,9 +488,14 @@ pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_
     }
 
     let oos_equity_curve = compound_returns_to_curve(&oos_returns, cfg.engine.initial_cash);
-    let oos_metrics = qb_report::compute_metrics(&synthetic_run_result("walkforward-oos", oos_equity_curve.clone(), cfg.engine.initial_cash));
+    let oos_metrics = qb_report::compute_metrics(&synthetic_run_result(
+        "walkforward-oos",
+        oos_equity_curve.clone(),
+        cfg.engine.initial_cash,
+    ));
 
-    let benchmark_oos_equity_curve = compound_returns_to_curve(&benchmark_oos_returns, cfg.engine.initial_cash);
+    let benchmark_oos_equity_curve =
+        compound_returns_to_curve(&benchmark_oos_returns, cfg.engine.initial_cash);
     let benchmark_oos_metrics = qb_report::compute_metrics(&synthetic_run_result(
         "walkforward-benchmark-oos",
         benchmark_oos_equity_curve.clone(),
@@ -442,7 +507,14 @@ pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_
     // 传 `None`。
     let mut full_sample_scores = Vec::with_capacity(wf_cfg.grid.len());
     for (gi, grid_cfg) in wf_cfg.grid.iter().enumerate() {
-        let rr = crate::backtest::run_backtest(cfg, market_data, grid_cfg, &format!("wf-fullsample-g{gi}"), None, crate::backtest::Role::Strategy)?;
+        let rr = crate::backtest::run_backtest(
+            cfg,
+            market_data,
+            grid_cfg,
+            &format!("wf-fullsample-g{gi}"),
+            None,
+            crate::backtest::Role::Strategy,
+        )?;
         let m = qb_report::compute_metrics(&rr);
         full_sample_scores.push(metric_value(&m, &wf_cfg.metric));
     }
@@ -457,11 +529,29 @@ pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_
     for w in &windows {
         let (test_ext_start, test_end) = slice_dates(dates, w.test_extended);
         let test_trade_start = dates[w.test_live_start];
-        let (test_md, test_tsd) = slice_for_candidate(market_data, &control_b_cfg, test_ext_start, test_end, test_trade_start);
-        let rr = crate::backtest::run_backtest(cfg, &test_md, &control_b_cfg, "wf-controlb", test_tsd, crate::backtest::Role::Strategy)?;
-        append_daily_returns(&mut control_b_returns, &rr.equity_curve, cfg.engine.initial_cash);
+        let (test_md, test_tsd) = slice_for_candidate(
+            market_data,
+            &control_b_cfg,
+            test_ext_start,
+            test_end,
+            test_trade_start,
+        );
+        let rr = crate::backtest::run_backtest(
+            cfg,
+            &test_md,
+            &control_b_cfg,
+            "wf-controlb",
+            test_tsd,
+            crate::backtest::Role::Strategy,
+        )?;
+        append_daily_returns(
+            &mut control_b_returns,
+            &rr.equity_curve,
+            cfg.engine.initial_cash,
+        );
     }
-    let control_b_equity_curve = compound_returns_to_curve(&control_b_returns, cfg.engine.initial_cash);
+    let control_b_equity_curve =
+        compound_returns_to_curve(&control_b_returns, cfg.engine.initial_cash);
     let control_b_metrics = qb_report::compute_metrics(&synthetic_run_result(
         "walkforward-control-b",
         control_b_equity_curve.clone(),
@@ -493,12 +583,20 @@ pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_
     // SPEC-M7-增量.md §1/§2：`[significance]` 未配置时这整块完全跳过——不额外跑一次
     // 回测、不占用性能预算，也不改变既有 JSON/终端输出（零回归，走既有的
     // `walkforward` 测试全部覆盖过的老路径）。
-    let (significance_ci, reality_check_result, reality_check_best_params_summary) = if let Some(sig_cfg) = &cfg.significance {
+    let (significance_ci, reality_check_result, reality_check_best_params_summary) = if let Some(
+        sig_cfg,
+    ) =
+        &cfg.significance
+    {
         // §1：OOS（walk-forward）vs 对照A（基准同期）的配对日超额收益。
         let oos_vals: Vec<f64> = oos_returns.iter().map(|(_, r)| *r).collect();
         let bench_vals: Vec<f64> = benchmark_oos_returns.iter().map(|(_, r)| *r).collect();
         let ci = if oos_vals.len() == bench_vals.len() {
-            let excess: Vec<f64> = oos_vals.iter().zip(bench_vals.iter()).map(|(a, b)| a - b).collect();
+            let excess: Vec<f64> = oos_vals
+                .iter()
+                .zip(bench_vals.iter())
+                .map(|(a, b)| a - b)
+                .collect();
             significance::bootstrap_ci(&excess, sig_cfg.bootstrap_samples, sig_cfg.bootstrap_seed)
         } else {
             eprintln!("warning: OOS 与基准同期的日收益率序列长度不一致，跳过显著性检验（§1）");
@@ -515,22 +613,45 @@ pub(crate) fn compute_walkforward_report(cfg: &config::Config, market_data: &qb_
             for w in &windows {
                 let (test_ext_start, test_end) = slice_dates(dates, w.test_extended);
                 let test_trade_start = dates[w.test_live_start];
-                let (test_md, test_tsd) = slice_for_candidate(market_data, grid_cfg, test_ext_start, test_end, test_trade_start);
-                let rr = crate::backtest::run_backtest(cfg, &test_md, grid_cfg, "wf-sig-candidate", test_tsd, crate::backtest::Role::Strategy)?;
+                let (test_md, test_tsd) = slice_for_candidate(
+                    market_data,
+                    grid_cfg,
+                    test_ext_start,
+                    test_end,
+                    test_trade_start,
+                );
+                let rr = crate::backtest::run_backtest(
+                    cfg,
+                    &test_md,
+                    grid_cfg,
+                    "wf-sig-candidate",
+                    test_tsd,
+                    crate::backtest::Role::Strategy,
+                )?;
                 append_daily_returns(&mut returns, &rr.equity_curve, cfg.engine.initial_cash);
             }
             if returns.len() != bench_vals.len() {
                 length_mismatch = true;
             }
-            let excess: Vec<f64> = returns.iter().zip(bench_vals.iter()).map(|((_, r), b)| r - b).collect();
+            let excess: Vec<f64> = returns
+                .iter()
+                .zip(bench_vals.iter())
+                .map(|((_, r), b)| r - b)
+                .collect();
             per_candidate_excess.push(excess);
         }
 
         let (rc, rc_label) = if length_mismatch {
-            eprintln!("warning: 网格候选各自完整 OOS 化后的序列长度跟基准不一致，跳过多重检验校正（§2）");
+            eprintln!(
+                "warning: 网格候选各自完整 OOS 化后的序列长度跟基准不一致，跳过多重检验校正（§2）"
+            );
             (None, None)
         } else {
-            match significance::reality_check(&per_candidate_excess, sig_cfg.bootstrap_samples, sig_cfg.bootstrap_seed) {
+            match significance::reality_check(
+                &per_candidate_excess,
+                sig_cfg.bootstrap_samples,
+                sig_cfg.bootstrap_seed,
+            ) {
                 Some(r) => {
                     // advisor review：单独一个 `summarize_params` 会让读者误以为这是
                     // "walk-forward 实际选中最多的参数"——显式带上 grid 下标 +
@@ -624,7 +745,15 @@ fn render_report(r: &WalkForwardReport) -> String {
     out.push('\n');
 
     out.push_str("=== 每窗明细 ===\n");
-    let headers = ["窗", "训练段", "测试段", "选中参数", "训练metric", "测试总收益", "测试Sharpe"];
+    let headers = [
+        "窗",
+        "训练段",
+        "测试段",
+        "选中参数",
+        "训练metric",
+        "测试总收益",
+        "测试Sharpe",
+    ];
     let rows: Vec<Vec<String>> = r
         .windows
         .iter()
@@ -644,7 +773,12 @@ fn render_report(r: &WalkForwardReport) -> String {
     out.push('\n');
 
     out.push_str("=== OOS 汇总 vs 两个对照 ===\n");
-    let headers2 = ["", "OOS(walk-forward)", "对照A(基准同期)", "对照B(全样本最优参数同期)"];
+    let headers2 = [
+        "",
+        "OOS(walk-forward)",
+        "对照A(基准同期)",
+        "对照B(全样本最优参数同期)",
+    ];
     let rows2 = vec![
         vec![
             "总收益率".to_string(),
@@ -722,7 +856,9 @@ fn render_report(r: &WalkForwardReport) -> String {
         // 一条配对序列（百分位法），这里的 p 值用的是"网格候选各自完整 OOS 化"序列
         // （去中心化 + 联合重采样）——两条不同曲线、两种不同方法，数值之间不能直接
         // 比较或相加减，显式点破，免得被当成"同一个东西算出来的两个矛盾数字"。
-        out.push_str("（下面的 p 值跟上面的 P(超额>0) 不是同一条序列/同一种算法算出来的，见 README）\n");
+        out.push_str(
+            "（下面的 p 值跟上面的 P(超额>0) 不是同一条序列/同一种算法算出来的，见 README）\n",
+        );
         out.push_str(&significance::reality_check_conclusion(rc, label));
         out.push('\n');
     }
@@ -807,7 +943,10 @@ mod tests {
     fn split_windows_insufficient_data_yields_no_windows() {
         let (windows, note) = split_windows(100, 126, 21, 0);
         assert!(windows.is_empty());
-        assert!(note.is_none(), "数据连一个训练窗都不够时，不算“丢弃末尾窗口”，是压根没窗口");
+        assert!(
+            note.is_none(),
+            "数据连一个训练窗都不够时，不算“丢弃末尾窗口”，是压根没窗口"
+        );
     }
 
     #[test]

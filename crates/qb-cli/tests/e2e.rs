@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use qb_core::Symbol;
-use qb_data::{load_market_data, CheckMode};
+use qb_data::{CheckMode, load_market_data};
 use qb_engine::{AShareCost, AShareRules, Engine};
-use qb_report::{build_report, RunResult};
+use qb_report::{RunResult, build_report};
 use qb_strategies::{BuyAndHold, SmaCross};
 
 fn run_pipeline() -> String {
@@ -18,7 +18,12 @@ fn run_pipeline() -> String {
     std::fs::create_dir_all(&dir).unwrap();
     let csv_path = dir.join("SYN_daily.csv");
 
-    let bars = qb_testkit::random_walk_bars(300, 2026, NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(), 10.0);
+    let bars = qb_testkit::random_walk_bars(
+        300,
+        2026,
+        NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+        10.0,
+    );
     qb_testkit::write_bars_csv(&csv_path, &bars).unwrap();
 
     let symbol = Symbol::from("SYN");

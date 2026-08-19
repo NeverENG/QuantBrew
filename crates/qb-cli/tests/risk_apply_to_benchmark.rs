@@ -50,7 +50,10 @@ fn crash_bars() -> Vec<Bar> {
 }
 
 fn setup_dir(name: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("qb-cli-risk-apply-to-benchmark-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "qb-cli-risk-apply-to-benchmark-{}-{name}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let csv_path = dir.join("AAA_daily.csv");
     qb_testkit::write_bars_csv(&csv_path, &crash_bars()).unwrap();
@@ -92,10 +95,19 @@ weight = 1.0
 
 fn run_and_parse(config_path: &Path, out_path: &Path) -> serde_json::Value {
     let output = Command::new(quantbrew_bin())
-        .args(["run", config_path.to_str().unwrap(), "--out", out_path.to_str().unwrap()])
+        .args([
+            "run",
+            config_path.to_str().unwrap(),
+            "--out",
+            out_path.to_str().unwrap(),
+        ])
         .output()
         .expect("failed to run quantbrew");
-    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let report_json = std::fs::read_to_string(out_path).unwrap();
     serde_json::from_str(&report_json).unwrap()
 }
@@ -135,10 +147,17 @@ fn apply_to_benchmark_default_false_leaves_benchmark_byte_identical_to_no_risk_c
         default_risk_report.get("strategy_risk_events").is_some(),
         "[risk] 应该仍然对 strategy 生效，strategy_risk_events 不应缺失：{default_risk_report}"
     );
-    let strategy_events = default_risk_report["strategy_risk_events"].as_array().unwrap();
-    assert!(!strategy_events.is_empty(), "崩盘场景下 strategy 侧应该至少有一次风控干预");
+    let strategy_events = default_risk_report["strategy_risk_events"]
+        .as_array()
+        .unwrap();
     assert!(
-        strategy_events.iter().any(|e| e["kind"] == "drawdown_breaker"),
+        !strategy_events.is_empty(),
+        "崩盘场景下 strategy 侧应该至少有一次风控干预"
+    );
+    assert!(
+        strategy_events
+            .iter()
+            .any(|e| e["kind"] == "drawdown_breaker"),
         "应该能看到回撤熔断事件: {strategy_events:?}"
     );
 
@@ -178,8 +197,12 @@ fn apply_to_benchmark_true_reproduces_early_exit_on_benchmark() {
     // 版本（没有 [risk] 时，价格从 100 崩到 70 后一直趴着，benchmark 应该是亏损的；
     // 被强制平仓后反而应该比"一直裸持有到底"更早止损、亏得更少，但胜负关系不是本
     // 测试要断言的重点——重点是"数字必须不同"，证明风控确实作用在 benchmark 上了）。
-    let no_risk_return = no_risk_report["benchmark_metrics"]["total_return"].as_f64().unwrap();
-    let applied_return = applied_report["benchmark_metrics"]["total_return"].as_f64().unwrap();
+    let no_risk_return = no_risk_report["benchmark_metrics"]["total_return"]
+        .as_f64()
+        .unwrap();
+    let applied_return = applied_report["benchmark_metrics"]["total_return"]
+        .as_f64()
+        .unwrap();
     assert!(
         (no_risk_return - applied_return).abs() > 1e-9,
         "apply_to_benchmark=true 时 benchmark 的总收益率应该跟不受风控影响时不同: {no_risk_return} vs {applied_return}"
@@ -190,7 +213,10 @@ fn apply_to_benchmark_true_reproduces_early_exit_on_benchmark() {
     let curve = applied_report["benchmark_equity_curve"].as_array().unwrap();
     let last = curve.last().unwrap()[1].as_f64().unwrap();
     let second_last = curve[curve.len() - 2][1].as_f64().unwrap();
-    assert!((last - second_last).abs() < 1e-6, "被强制清仓后应该没有持仓、权益曲线走平");
+    assert!(
+        (last - second_last).abs() < 1e-6,
+        "被强制清仓后应该没有持仓、权益曲线走平"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }

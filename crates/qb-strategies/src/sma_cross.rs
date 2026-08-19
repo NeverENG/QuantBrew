@@ -47,11 +47,14 @@ impl Strategy for SmaCross {
         for symbol in ctx.bars.keys() {
             // ctx.bars 里存在这个 symbol，adj_close 必然是 Some；用 unwrap_or 只是防御性写法。
             let adj_close = ctx.adj_close(symbol).unwrap_or(0.0);
-            let st = self.state.entry(symbol.clone()).or_insert_with(|| SymbolState {
-                fast: RingSma::new(self.fast_window),
-                slow: RingSma::new(self.slow_window),
-                above: false,
-            });
+            let st = self
+                .state
+                .entry(symbol.clone())
+                .or_insert_with(|| SymbolState {
+                    fast: RingSma::new(self.fast_window),
+                    slow: RingSma::new(self.slow_window),
+                    above: false,
+                });
             let fast_val = st.fast.push(adj_close);
             let slow_val = st.slow.push(adj_close);
             let (Some(f), Some(s)) = (fast_val, slow_val) else {

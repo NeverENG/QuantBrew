@@ -7,7 +7,9 @@
 //! 调用 `build_strategy` 顺带触发那边的校验，不重复定义边界值。
 
 use qb_core::{ConfigError, Strategy};
-use qb_strategies::{BuyAndHold, CsMomentum, EqualWeightHold, FactorCombo, FactorSpec, MeanReversion, SmaCross};
+use qb_strategies::{
+    BuyAndHold, CsMomentum, EqualWeightHold, FactorCombo, FactorSpec, MeanReversion, SmaCross,
+};
 
 use crate::config::{Config, StrategyConfig};
 
@@ -82,7 +84,9 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
 pub const MIN_BOOTSTRAP_SAMPLES: usize = crate::significance::MIN_BOOTSTRAP_SAMPLES;
 pub const MAX_BOOTSTRAP_SAMPLES: usize = crate::significance::MAX_BOOTSTRAP_SAMPLES;
 
-pub fn validate_significance_config(sig: &crate::config::SignificanceConfig) -> Result<(), ConfigError> {
+pub fn validate_significance_config(
+    sig: &crate::config::SignificanceConfig,
+) -> Result<(), ConfigError> {
     if !(MIN_BOOTSTRAP_SAMPLES..=MAX_BOOTSTRAP_SAMPLES).contains(&sig.bootstrap_samples) {
         return Err(ConfigError {
             field: "significance.bootstrap_samples".to_string(),
@@ -111,11 +115,15 @@ pub const MAX_POSITION_WEIGHT_MAX_INCLUSIVE: f64 = 1.0;
 pub fn validate_risk_config(risk: &crate::config::RiskConfig) -> Result<(), ConfigError> {
     match (risk.max_drawdown, risk.cooldown_days) {
         (Some(max_drawdown), Some(cooldown_days)) => {
-            if !(max_drawdown > MAX_DRAWDOWN_MIN_EXCLUSIVE && max_drawdown <= MAX_DRAWDOWN_MAX_INCLUSIVE) {
+            if !(max_drawdown > MAX_DRAWDOWN_MIN_EXCLUSIVE
+                && max_drawdown <= MAX_DRAWDOWN_MAX_INCLUSIVE)
+            {
                 return Err(ConfigError {
                     field: "risk.max_drawdown".to_string(),
                     value: max_drawdown.to_string(),
-                    expected: format!("({MAX_DRAWDOWN_MIN_EXCLUSIVE}, {MAX_DRAWDOWN_MAX_INCLUSIVE}]"),
+                    expected: format!(
+                        "({MAX_DRAWDOWN_MIN_EXCLUSIVE}, {MAX_DRAWDOWN_MAX_INCLUSIVE}]"
+                    ),
                 });
             }
             if cooldown_days < MIN_COOLDOWN_DAYS {
@@ -130,8 +138,12 @@ pub fn validate_risk_config(risk: &crate::config::RiskConfig) -> Result<(), Conf
         _ => {
             return Err(ConfigError {
                 field: "risk.max_drawdown/cooldown_days".to_string(),
-                value: format!("max_drawdown={:?}, cooldown_days={:?}", risk.max_drawdown, risk.cooldown_days),
-                expected: "两者必须同时配置或同时不配置（回撤熔断需要两者才能确定行为）".to_string(),
+                value: format!(
+                    "max_drawdown={:?}, cooldown_days={:?}",
+                    risk.max_drawdown, risk.cooldown_days
+                ),
+                expected: "两者必须同时配置或同时不配置（回撤熔断需要两者才能确定行为）"
+                    .to_string(),
             });
         }
     }
@@ -157,19 +169,26 @@ pub fn validate_risk_config(risk: &crate::config::RiskConfig) -> Result<(), Conf
         _ => {
             return Err(ConfigError {
                 field: "risk.vol_target_annual/vol_lookback".to_string(),
-                value: format!("vol_target_annual={:?}, vol_lookback={:?}", risk.vol_target_annual, risk.vol_lookback),
-                expected: "两者必须同时配置或同时不配置（波动率目标缩放需要两者才能确定行为）".to_string(),
+                value: format!(
+                    "vol_target_annual={:?}, vol_lookback={:?}",
+                    risk.vol_target_annual, risk.vol_lookback
+                ),
+                expected: "两者必须同时配置或同时不配置（波动率目标缩放需要两者才能确定行为）"
+                    .to_string(),
             });
         }
     }
 
     if let Some(max_position_weight) = risk.max_position_weight
-        && !(max_position_weight > MAX_POSITION_WEIGHT_MIN_EXCLUSIVE && max_position_weight <= MAX_POSITION_WEIGHT_MAX_INCLUSIVE)
+        && !(max_position_weight > MAX_POSITION_WEIGHT_MIN_EXCLUSIVE
+            && max_position_weight <= MAX_POSITION_WEIGHT_MAX_INCLUSIVE)
     {
         return Err(ConfigError {
             field: "risk.max_position_weight".to_string(),
             value: max_position_weight.to_string(),
-            expected: format!("({MAX_POSITION_WEIGHT_MIN_EXCLUSIVE}, {MAX_POSITION_WEIGHT_MAX_INCLUSIVE}]"),
+            expected: format!(
+                "({MAX_POSITION_WEIGHT_MIN_EXCLUSIVE}, {MAX_POSITION_WEIGHT_MAX_INCLUSIVE}]"
+            ),
         });
     }
 
@@ -213,7 +232,11 @@ pub fn validate_paper_config(cfg: &Config) -> Result<(), ConfigError> {
         expected: "paper 命令需要 [strategy] 块（模拟盘跑的就是这份策略）".to_string(),
     })?;
     let symbol_count = cfg.data.files.len();
-    build_strategy(cfg.strategy.as_ref().expect("刚确认过存在"), "strategy", symbol_count)?;
+    build_strategy(
+        cfg.strategy.as_ref().expect("刚确认过存在"),
+        "strategy",
+        symbol_count,
+    )?;
 
     let paper = cfg.paper.as_ref().ok_or_else(|| ConfigError {
         field: "paper".to_string(),
@@ -341,7 +364,11 @@ fn check_nonnegative(field: &str, value: f64) -> Result<(), ConfigError> {
 /// qb-strategies 报的裸字段名（如 `weight`）改写成 `strategy.weight`/`benchmark.weight`，
 /// 让错误信息能定位到具体是哪个配置块。`symbol_count` 是 `data.files` 的标的数，只有
 /// `equal_weight_hold` 用得到（它的 N 是运行期常量，不是当日 bar 数）。
-pub fn build_strategy(cfg: &StrategyConfig, role: &str, symbol_count: usize) -> Result<Box<dyn Strategy>, ConfigError> {
+pub fn build_strategy(
+    cfg: &StrategyConfig,
+    role: &str,
+    symbol_count: usize,
+) -> Result<Box<dyn Strategy>, ConfigError> {
     let missing = |field: &str, expected: &str| ConfigError {
         field: format!("{role}.{field}"),
         value: "<missing>".to_string(),
@@ -434,7 +461,10 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert("AAA".to_string(), PathBuf::from("data/AAA_daily.csv"));
         Config {
-            data: DataConfig { files, sanity: None },
+            data: DataConfig {
+                files,
+                sanity: None,
+            },
             engine: EngineConfig {
                 initial_cash: 100_000.0,
                 rules: "ashare".to_string(),
@@ -677,7 +707,12 @@ mod tests {
     // 校验规则，但要确认 qb-cli 这一层真的把 role 前缀和 symbol_count 接上了，不是只
     // 在 qb-strategies 自己的单测里过，qb-cli 这边接线接错）。
 
-    fn cs_momentum_config(lookback: Option<usize>, top_k: Option<usize>, rebalance_days: Option<usize>, weight: Option<f64>) -> StrategyConfig {
+    fn cs_momentum_config(
+        lookback: Option<usize>,
+        top_k: Option<usize>,
+        rebalance_days: Option<usize>,
+        weight: Option<f64>,
+    ) -> StrategyConfig {
         StrategyConfig {
             kind: "cs_momentum".to_string(),
             fast: None,
@@ -727,7 +762,12 @@ mod tests {
 
     // --- SPEC-M8-增量.md §2：mean_reversion 在 qb-cli 配置层的接线 ---
 
-    fn mean_reversion_config(lookback: Option<usize>, entry_z: Option<f64>, exit_z: Option<f64>, weight: Option<f64>) -> StrategyConfig {
+    fn mean_reversion_config(
+        lookback: Option<usize>,
+        entry_z: Option<f64>,
+        exit_z: Option<f64>,
+        weight: Option<f64>,
+    ) -> StrategyConfig {
         StrategyConfig {
             kind: "mean_reversion".to_string(),
             fast: None,
@@ -747,7 +787,12 @@ mod tests {
     #[test]
     fn mean_reversion_lookback_below_min_is_rejected_at_config_level() {
         let mut cfg = base_config();
-        cfg.strategy = Some(mean_reversion_config(Some(4), Some(-2.0), Some(0.0), Some(0.95)));
+        cfg.strategy = Some(mean_reversion_config(
+            Some(4),
+            Some(-2.0),
+            Some(0.0),
+            Some(0.95),
+        ));
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "strategy.lookback");
     }
@@ -755,7 +800,12 @@ mod tests {
     #[test]
     fn mean_reversion_entry_z_gte_exit_z_is_rejected_at_config_level() {
         let mut cfg = base_config();
-        cfg.strategy = Some(mean_reversion_config(Some(20), Some(1.0), Some(0.0), Some(0.95)));
+        cfg.strategy = Some(mean_reversion_config(
+            Some(20),
+            Some(1.0),
+            Some(0.0),
+            Some(0.95),
+        ));
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "strategy.entry_z");
     }
@@ -763,7 +813,12 @@ mod tests {
     #[test]
     fn mean_reversion_missing_lookback_is_rejected_at_config_level() {
         let mut cfg = base_config();
-        cfg.strategy = Some(mean_reversion_config(None, Some(-2.0), Some(0.0), Some(0.95)));
+        cfg.strategy = Some(mean_reversion_config(
+            None,
+            Some(-2.0),
+            Some(0.0),
+            Some(0.95),
+        ));
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "strategy.lookback");
         assert_eq!(err.value, "<missing>");
@@ -781,7 +836,12 @@ mod tests {
     #[test]
     fn mean_reversion_missing_exit_z_is_rejected_at_config_level() {
         let mut cfg = base_config();
-        cfg.strategy = Some(mean_reversion_config(Some(20), Some(-2.0), None, Some(0.95)));
+        cfg.strategy = Some(mean_reversion_config(
+            Some(20),
+            Some(-2.0),
+            None,
+            Some(0.95),
+        ));
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "strategy.exit_z");
         assert_eq!(err.value, "<missing>");
@@ -790,14 +850,23 @@ mod tests {
     #[test]
     fn valid_mean_reversion_config_passes() {
         let mut cfg = base_config();
-        cfg.strategy = Some(mean_reversion_config(Some(20), Some(-2.0), Some(0.0), Some(0.95)));
+        cfg.strategy = Some(mean_reversion_config(
+            Some(20),
+            Some(-2.0),
+            Some(0.0),
+            Some(0.95),
+        ));
         assert!(validate_config(&cfg).is_ok());
     }
 
     #[test]
     fn required_history_for_mean_reversion_is_lookback_plus_one() {
         let cfg = mean_reversion_config(Some(20), Some(-2.0), Some(0.0), Some(0.95));
-        assert_eq!(required_history(&cfg), 21, "SPEC-M8-增量.md §2：required_history = lookback+1");
+        assert_eq!(
+            required_history(&cfg),
+            21,
+            "SPEC-M8-增量.md §2：required_history = lookback+1"
+        );
     }
 
     fn equal_weight_hold_config(weight: Option<f64>) -> StrategyConfig {
@@ -842,7 +911,10 @@ mod tests {
 
     // --- SPEC-M4-增量.md §5：warmup_days 校验 ---
 
-    fn walkforward_config(warmup_days: usize, grid: Vec<StrategyConfig>) -> crate::config::WalkForwardConfig {
+    fn walkforward_config(
+        warmup_days: usize,
+        grid: Vec<StrategyConfig>,
+    ) -> crate::config::WalkForwardConfig {
         crate::config::WalkForwardConfig {
             train_days: MIN_TRAIN_DAYS,
             test_days: MIN_TEST_DAYS,
@@ -856,16 +928,26 @@ mod tests {
     fn warmup_days_below_suggested_value_is_rejected_with_suggestion() {
         let mut cfg = base_config();
         // lookback=120 -> 建议值 120+5=125；给一个明显不够的 warmup_days=10。
-        cfg.walkforward = Some(walkforward_config(10, vec![cs_momentum_config(Some(120), Some(3), Some(20), Some(0.95))]));
+        cfg.walkforward = Some(walkforward_config(
+            10,
+            vec![cs_momentum_config(Some(120), Some(3), Some(20), Some(0.95))],
+        ));
         let err = validate_walkforward_config(&cfg).unwrap_err();
         assert_eq!(err.field, "walkforward.warmup_days");
-        assert!(err.expected.contains("125"), "错误信息应给出建议值125: {}", err.expected);
+        assert!(
+            err.expected.contains("125"),
+            "错误信息应给出建议值125: {}",
+            err.expected
+        );
     }
 
     #[test]
     fn warmup_days_at_suggested_value_passes() {
         let mut cfg = base_config();
-        cfg.walkforward = Some(walkforward_config(125, vec![cs_momentum_config(Some(120), Some(3), Some(20), Some(0.95))]));
+        cfg.walkforward = Some(walkforward_config(
+            125,
+            vec![cs_momentum_config(Some(120), Some(3), Some(20), Some(0.95))],
+        ));
         assert!(validate_walkforward_config(&cfg).is_ok());
     }
 
@@ -882,7 +964,11 @@ mod tests {
             ],
         ));
         let err = validate_walkforward_config(&cfg).unwrap_err();
-        assert!(err.expected.contains("255"), "应取网格里最大的 lookback: {}", err.expected);
+        assert!(
+            err.expected.contains("255"),
+            "应取网格里最大的 lookback: {}",
+            err.expected
+        );
     }
 
     #[test]
@@ -914,7 +1000,12 @@ mod tests {
 
     // --- SPEC-M5-增量.md §2：factor_combo 在 qb-cli 配置层的接线 ---
 
-    fn factor_combo_config(top_k: Option<usize>, rebalance_days: Option<usize>, weight: Option<f64>, factors: Option<Vec<crate::config::FactorEntryConfig>>) -> StrategyConfig {
+    fn factor_combo_config(
+        top_k: Option<usize>,
+        rebalance_days: Option<usize>,
+        weight: Option<f64>,
+        factors: Option<Vec<crate::config::FactorEntryConfig>>,
+    ) -> StrategyConfig {
         StrategyConfig {
             kind: "factor_combo".to_string(),
             fast: None,
@@ -950,7 +1041,12 @@ mod tests {
     #[test]
     fn factor_combo_empty_factors_list_is_rejected_at_config_level() {
         let mut cfg = base_config();
-        cfg.strategy = Some(factor_combo_config(Some(3), Some(20), Some(0.95), Some(vec![])));
+        cfg.strategy = Some(factor_combo_config(
+            Some(3),
+            Some(20),
+            Some(0.95),
+            Some(vec![]),
+        ));
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "strategy.factors");
     }
@@ -975,7 +1071,10 @@ mod tests {
             Some(3),
             Some(20),
             Some(0.95),
-            Some(vec![factor_entry("momentum", 120, 0.6), factor_entry("reversal", 10, 0.4)]),
+            Some(vec![
+                factor_entry("momentum", 120, 0.6),
+                factor_entry("reversal", 10, 0.4),
+            ]),
         ));
         assert!(validate_config(&cfg).is_ok());
     }
@@ -986,9 +1085,16 @@ mod tests {
             Some(3),
             Some(20),
             Some(0.95),
-            Some(vec![factor_entry("momentum", 60, 0.6), factor_entry("reversal", 200, 0.4)]),
+            Some(vec![
+                factor_entry("momentum", 60, 0.6),
+                factor_entry("reversal", 200, 0.4),
+            ]),
         );
-        assert_eq!(required_history(&cfg), 200, "应取因子列表里最大的 lookback，不是任意一项");
+        assert_eq!(
+            required_history(&cfg),
+            200,
+            "应取因子列表里最大的 lookback，不是任意一项"
+        );
     }
 
     #[test]
@@ -1006,11 +1112,18 @@ mod tests {
                 Some(3),
                 Some(20),
                 Some(0.95),
-                Some(vec![factor_entry("momentum", 120, 0.6), factor_entry("reversal", 250, 0.4)]),
+                Some(vec![
+                    factor_entry("momentum", 120, 0.6),
+                    factor_entry("reversal", 250, 0.4),
+                ]),
             )],
         ));
         let err = validate_walkforward_config(&cfg).unwrap_err();
-        assert!(err.expected.contains("255"), "应取 250+5=255: {}", err.expected);
+        assert!(
+            err.expected.contains("255"),
+            "应取 250+5=255: {}",
+            err.expected
+        );
     }
 
     // --- SPEC-M5-增量.md §3：[risk] 配置校验 ---
@@ -1022,7 +1135,14 @@ mod tests {
         vol_lookback: Option<usize>,
         max_position_weight: Option<f64>,
     ) -> crate::config::RiskConfig {
-        risk_config_with_benchmark(max_drawdown, cooldown_days, vol_target_annual, vol_lookback, max_position_weight, false)
+        risk_config_with_benchmark(
+            max_drawdown,
+            cooldown_days,
+            vol_target_annual,
+            vol_lookback,
+            max_position_weight,
+            false,
+        )
     }
 
     /// `apply_to_benchmark` 显式可控的版本，供 coordinator 裁决新增字段的测试用。
@@ -1110,7 +1230,13 @@ mod tests {
     #[test]
     fn risk_all_three_items_together_pass() {
         let mut cfg = base_config();
-        cfg.risk = Some(risk_config(Some(0.20), Some(20), Some(0.15), Some(20), Some(0.40)));
+        cfg.risk = Some(risk_config(
+            Some(0.20),
+            Some(20),
+            Some(0.15),
+            Some(20),
+            Some(0.40),
+        ));
         assert!(validate_config(&cfg).is_ok());
     }
 

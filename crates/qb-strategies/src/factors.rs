@@ -144,7 +144,11 @@ impl FactorState {
                     return None;
                 }
                 let raw = latest / oldest - 1.0;
-                Some(if kind == FactorKind::Reversal { -raw } else { raw })
+                Some(if kind == FactorKind::Reversal {
+                    -raw
+                } else {
+                    raw
+                })
             }
             FactorKind::LowVolatility => {
                 if self.ret_buf.len() < self.lookback {
@@ -262,7 +266,9 @@ mod tests {
             state.push(v);
             let got = state.score(FactorKind::Reversal);
             match (got, expected[i]) {
-                (Some(g), Some(e)) => assert!((g - (-e)).abs() < 1e-9, "idx={i}: got {g}, want {}", -e),
+                (Some(g), Some(e)) => {
+                    assert!((g - (-e)).abs() < 1e-9, "idx={i}: got {g}, want {}", -e)
+                }
                 (None, None) => {}
                 (g, e) => panic!("idx={i}: got {g:?}, want {e:?}"),
             }

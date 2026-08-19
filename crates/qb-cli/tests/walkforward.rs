@@ -150,7 +150,10 @@ weight = 0.1
 }
 
 fn setup(name: &str) -> (std::path::PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("qb-cli-walkforward-test-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "qb-cli-walkforward-test-{}-{name}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let csv_path = dir.join("AAA_daily.csv");
     let bars = build_bars();
@@ -165,14 +168,27 @@ fn golden_two_window_selection_matches_hand_calculation() {
     let out_path = dir.join("wf.json");
 
     let output = Command::new(quantbrew_bin())
-        .args(["walkforward", config_path.to_str().unwrap(), "--out", out_path.to_str().unwrap()])
+        .args([
+            "walkforward",
+            config_path.to_str().unwrap(),
+            "--out",
+            out_path.to_str().unwrap(),
+        ])
         .output()
         .expect("failed to run quantbrew walkforward");
-    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
-    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out_path).unwrap()).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_path).unwrap()).unwrap();
 
-    assert_eq!(json["num_windows"], 2, "warmup_days=7 顺延后应该仍然恰好切出 2 个窗口");
+    assert_eq!(
+        json["num_windows"], 2,
+        "warmup_days=7 顺延后应该仍然恰好切出 2 个窗口"
+    );
     assert!(json["dropped_trailing_window_note"].is_null());
 
     let windows = json["windows"].as_array().unwrap();
@@ -180,13 +196,22 @@ fn golden_two_window_selection_matches_hand_calculation() {
 
     // 窗1：上涨区间，重仓（grid0=0.9）应该赢。
     assert_eq!(windows[0]["window_index"], 1);
-    assert_eq!(windows[0]["selected_grid_index"], 0, "窗1（上涨）应该选更重的仓位 grid[0]=0.9");
+    assert_eq!(
+        windows[0]["selected_grid_index"], 0,
+        "窗1（上涨）应该选更重的仓位 grid[0]=0.9"
+    );
     let w1_metric = windows[0]["train_metric_value"].as_f64().unwrap();
-    assert!(w1_metric > 0.0, "窗1训练段是上涨行情，选中项的收益应该是正的，got {w1_metric}");
+    assert!(
+        w1_metric > 0.0,
+        "窗1训练段是上涨行情，选中项的收益应该是正的，got {w1_metric}"
+    );
 
     // 窗2：下跌区间，轻仓（grid1=0.1）应该赢（亏得少）。
     assert_eq!(windows[1]["window_index"], 2);
-    assert_eq!(windows[1]["selected_grid_index"], 1, "窗2（下跌）应该选更轻的仓位 grid[1]=0.1（亏得少）");
+    assert_eq!(
+        windows[1]["selected_grid_index"], 1,
+        "窗2（下跌）应该选更轻的仓位 grid[1]=0.1（亏得少）"
+    );
 
     // train_metric_matrix：两组分数在窗1里 grid0>grid1（都可能为正也可能有别的符号，
     // 但重仓在上涨区间必须严格赚得更多）；窗2里 grid1>grid0（重仓在下跌区间必须
@@ -194,12 +219,21 @@ fn golden_two_window_selection_matches_hand_calculation() {
     let matrix = json["train_metric_matrix"].as_array().unwrap();
     let w1g0 = matrix[0][0].as_f64().unwrap();
     let w1g1 = matrix[0][1].as_f64().unwrap();
-    assert!(w1g0 > w1g1, "窗1：重仓(grid0={w1g0}) 应该比轻仓(grid1={w1g1}) 赚得多");
+    assert!(
+        w1g0 > w1g1,
+        "窗1：重仓(grid0={w1g0}) 应该比轻仓(grid1={w1g1}) 赚得多"
+    );
 
     let w2g0 = matrix[1][0].as_f64().unwrap();
     let w2g1 = matrix[1][1].as_f64().unwrap();
-    assert!(w2g1 > w2g0, "窗2：轻仓(grid1={w2g1}) 应该比重仓(grid0={w2g0}) 亏得少");
-    assert!(w2g0 < 0.0 && w2g1 < 0.0, "窗2是下跌行情，两组都应该是负收益: {w2g0}, {w2g1}");
+    assert!(
+        w2g1 > w2g0,
+        "窗2：轻仓(grid1={w2g1}) 应该比重仓(grid0={w2g0}) 亏得少"
+    );
+    assert!(
+        w2g0 < 0.0 && w2g1 < 0.0,
+        "窗2是下跌行情，两组都应该是负收益: {w2g0}, {w2g1}"
+    );
 
     // 参数稳定性：两组各选中一次，各占 50%。
     let stability = json["param_stability"].as_array().unwrap();
@@ -225,15 +259,27 @@ fn two_runs_produce_byte_identical_json() {
 
     for out in [&out1, &out2] {
         let output = Command::new(quantbrew_bin())
-            .args(["walkforward", config_path.to_str().unwrap(), "--out", out.to_str().unwrap()])
+            .args([
+                "walkforward",
+                config_path.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ])
             .output()
             .expect("failed to run quantbrew walkforward");
-        assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     let content1 = std::fs::read_to_string(&out1).unwrap();
     let content2 = std::fs::read_to_string(&out2).unwrap();
-    assert_eq!(content1, content2, "两次运行的 walkforward 报告 JSON 必须逐字节一致");
+    assert_eq!(
+        content1, content2,
+        "两次运行的 walkforward 报告 JSON 必须逐字节一致"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -252,7 +298,10 @@ fn invalid_walkforward_config_is_rejected_with_structured_field_name() {
         .expect("failed to run quantbrew walkforward");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("walkforward.train_days"), "错误信息应含字段名: {stderr}");
+    assert!(
+        stderr.contains("walkforward.train_days"),
+        "错误信息应含字段名: {stderr}"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -315,7 +364,10 @@ weight = 0.5
 }
 
 fn setup_mixed(name: &str) -> (std::path::PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("qb-cli-walkforward-test-mixed-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "qb-cli-walkforward-test-mixed-{}-{name}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let csv_path = dir.join("AAA_daily.csv");
     let bars = build_bars();
@@ -330,13 +382,26 @@ fn grid_mixing_one_shot_and_periodic_strategies_both_trade_in_same_window() {
     let out_path = dir.join("wf.json");
 
     let output = Command::new(quantbrew_bin())
-        .args(["walkforward", config_path.to_str().unwrap(), "--out", out_path.to_str().unwrap()])
+        .args([
+            "walkforward",
+            config_path.to_str().unwrap(),
+            "--out",
+            out_path.to_str().unwrap(),
+        ])
         .output()
         .expect("failed to run quantbrew walkforward");
-    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
-    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out_path).unwrap()).unwrap();
-    assert_eq!(json["num_windows"], 2, "3 组候选（含1个一次性策略）不应该影响窗口切分");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_path).unwrap()).unwrap();
+    assert_eq!(
+        json["num_windows"], 2,
+        "3 组候选（含1个一次性策略）不应该影响窗口切分"
+    );
 
     let matrix = json["train_metric_matrix"].as_array().unwrap();
     assert_eq!(matrix[0].as_array().unwrap().len(), 3, "网格现在有 3 项");
@@ -347,13 +412,25 @@ fn grid_mixing_one_shot_and_periodic_strategies_both_trade_in_same_window() {
     // 不能符号搞反。
     let w1_bah = matrix[0][2].as_f64().unwrap();
     let w2_bah = matrix[1][2].as_f64().unwrap();
-    assert!(w1_bah > 0.0, "buy_and_hold 在窗1（上涨）训练段应有正收益（证明真实交易了，不是被预热吞掉的 0），got {w1_bah}");
-    assert!(w2_bah < 0.0, "buy_and_hold 在窗2（下跌）训练段应有负收益（同上），got {w2_bah}");
+    assert!(
+        w1_bah > 0.0,
+        "buy_and_hold 在窗1（上涨）训练段应有正收益（证明真实交易了，不是被预热吞掉的 0），got {w1_bah}"
+    );
+    assert!(
+        w2_bah < 0.0,
+        "buy_and_hold 在窗2（下跌）训练段应有负收益（同上），got {w2_bah}"
+    );
 
     // cs_momentum（grid0/grid1）依然正常预热、正常被选中——加入一次性策略候选
     // 不应该破坏原有需要历史的候选的行为。
-    assert_eq!(json["windows"][0]["selected_grid_index"], 0, "窗1（上涨）仍应选最重仓的 cs_momentum(0.9)");
-    assert_eq!(json["windows"][1]["selected_grid_index"], 1, "窗2（下跌）仍应选最轻仓的 cs_momentum(0.1)");
+    assert_eq!(
+        json["windows"][0]["selected_grid_index"], 0,
+        "窗1（上涨）仍应选最重仓的 cs_momentum(0.9)"
+    );
+    assert_eq!(
+        json["windows"][1]["selected_grid_index"], 1,
+        "窗2（下跌）仍应选最轻仓的 cs_momentum(0.1)"
+    );
     let w1_g0 = matrix[0][0].as_f64().unwrap();
     let w1_g1 = matrix[0][1].as_f64().unwrap();
     assert!(
@@ -378,7 +455,10 @@ fn warmup_days_error_includes_suggested_value() {
         .expect("failed to run quantbrew walkforward");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("walkforward.warmup_days"), "错误信息应含字段名: {stderr}");
+    assert!(
+        stderr.contains("walkforward.warmup_days"),
+        "错误信息应含字段名: {stderr}"
+    );
     assert!(stderr.contains('7'), "错误信息应给出建议值 7: {stderr}");
 
     std::fs::remove_dir_all(&dir).ok();

@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use qb_core::{
-    Bar, CorporateEventRecord, Ctx, CostModel, Fill, Order, Portfolio, Position, RebalanceAttribution, Rejection,
-    RiskEvent, Side, Signal, Strategy, TradingRules, Validated, EPS,
+    Bar, CorporateEventRecord, CostModel, Ctx, EPS, Fill, Order, Portfolio, Position,
+    RebalanceAttribution, Rejection, RiskEvent, Side, Signal, Strategy, TradingRules, Validated,
 };
 use qb_data::MarketData;
 
@@ -149,7 +149,10 @@ impl<'a> Engine<'a> {
                 let cash = shares_before * ev.cash_per_share;
                 portfolio.cash += cash;
 
-                let pos = portfolio.positions.get_mut(&ev.symbol).expect("持仓刚刚检查过存在");
+                let pos = portfolio
+                    .positions
+                    .get_mut(&ev.symbol)
+                    .expect("持仓刚刚检查过存在");
                 // 送转：股数按 share_ratio 放大，均价按同比例缩小（成本基础不变：
                 // shares_before*avg_cost_before == shares_after*avg_cost_after），
                 // sellable 同比例缩放——已经"昨日及以前买入、今日可卖"的份额，
@@ -174,7 +177,14 @@ impl<'a> Engine<'a> {
             let mut orders = std::mem::take(&mut pending);
             orders.sort_by(|a, b| a.symbol.cmp(&b.symbol));
             for order in orders {
-                self.process_order(order, date, &today_bars, &mut portfolio, &mut fills, &mut rejections);
+                self.process_order(
+                    order,
+                    date,
+                    &today_bars,
+                    &mut portfolio,
+                    &mut fills,
+                    &mut rejections,
+                );
             }
 
             // --- 2. 日终：所有持仓 sellable = shares（隔夜解锁） ---
@@ -202,13 +212,15 @@ impl<'a> Engine<'a> {
                     Some(overlay) => {
                         // 回撤熔断需要反查当天撮合结束后的账户状态与当日行情（合成
                         // 全清仓信号，见 risk.rs::force_liquidate_signals 的文档注释）。
-                        let (adjusted, events) = overlay.apply(date, signals, equity, &portfolio, &today_bars);
+                        let (adjusted, events) =
+                            overlay.apply(date, signals, equity, &portfolio, &today_bars);
                         risk_events.extend(events);
                         adjusted
                     }
                     None => signals,
                 };
-                let mut new_orders = signals_to_orders(&signals, &portfolio, &today_bars, equity, date);
+                let mut new_orders =
+                    signals_to_orders(&signals, &portfolio, &today_bars, equity, date);
                 new_orders.sort_by(|a, b| a.symbol.cmp(&b.symbol));
                 pending = new_orders;
             }
@@ -271,10 +283,17 @@ impl<'a> Engine<'a> {
             .unwrap_or(today_bar.open);
         let position = portfolio.positions.get(&order.symbol).copied();
 
-        let validated = self.rules.validate(&order, position.as_ref(), prev_close, today_bar);
+        let validated = self
+            .rules
+            .validate(&order, position.as_ref(), prev_close, today_bar);
         let candidate = match validated {
             Validated::Reject(reason_kind, reason) => {
-                rejections.push(Rejection { order, reason, reason_kind, date });
+                rejections.push(Rejection {
+                    order,
+                    reason,
+                    reason_kind,
+                    date,
+                });
                 return;
             }
             Validated::Pass(o) => o,
@@ -290,7 +309,14 @@ impl<'a> Engine<'a> {
                 let mut shares = candidate.shares;
                 let mut fee = self.cost_model.fee(Side::Buy, shares * price);
                 if shares * price + fee > portfolio.cash + EPS {
-                    match self.shrink_buy(&candidate, position.as_ref(), prev_close, today_bar, price, portfolio.cash) {
+                    match self.shrink_buy(
+                        &candidate,
+                        position.as_ref(),
+                        prev_close,
+                        today_bar,
+                        price,
+                        portfolio.cash,
+                    ) {
                         Some((s, f)) => {
                             shares = s;
                             fee = f;
@@ -311,7 +337,11 @@ impl<'a> Engine<'a> {
                 let pos = portfolio
                     .positions
                     .entry(candidate.symbol.clone())
-                    .or_insert(Position { shares: 0.0, avg_cost: 0.0, sellable: 0.0 });
+                    .or_insert(Position {
+                        shares: 0.0,
+                        avg_cost: 0.0,
+                        sellable: 0.0,
+                    });
                 let new_shares = pos.shares + shares;
                 pos.avg_cost = if new_shares > EPS {
                     (pos.avg_cost * pos.shares + price * shares) / new_shares
@@ -427,7 +457,10 @@ fn compute_equity(
         let price = today_bars
             .get(symbol)
             .map(|b| b.close)
-            .or_else(|| data.last_known_bar_on_or_before(symbol, date).map(|b| b.close))
+            .or_else(|| {
+                data.last_known_bar_on_or_before(symbol, date)
+                    .map(|b| b.close)
+            })
             .unwrap_or(pos.avg_cost);
         equity += pos.shares * price;
     }
@@ -494,7 +527,10 @@ mod tests {
         let rules = Box::new(AShareRules::default());
         let cost = Box::new(AShareCost::default());
         let engine = Engine::new(&data, rules, cost, 0.0).with_risk_config(RiskConfig::default());
-        assert!(engine.risk.is_none(), "空 RiskConfig 应该让 self.risk 保持 None，而不是 Some(空配置)");
+        assert!(
+            engine.risk.is_none(),
+            "空 RiskConfig 应该让 self.risk 保持 None，而不是 Some(空配置)"
+        );
     }
 
     #[test]
@@ -503,7 +539,9 @@ mod tests {
         let rules = Box::new(AShareRules::default());
         let cost = Box::new(AShareCost::default());
         let cfg = RiskConfig {
-            concentration: Some(ConcentrationConfig { max_position_weight: 0.4 }),
+            concentration: Some(ConcentrationConfig {
+                max_position_weight: 0.4,
+            }),
             ..Default::default()
         };
         let engine = Engine::new(&data, rules, cost, 0.0).with_risk_config(cfg);

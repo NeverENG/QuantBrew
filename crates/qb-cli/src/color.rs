@@ -62,7 +62,11 @@ fn bold_style() -> anstyle::Style {
 /// 约定（README 已注明），这里单独有一份是因为 `paper` 快照渲染的数字（当日变动%、
 /// 持仓盈亏%）不经过 `qb_report::Report`，没有现成的入口可以复用那边的私有实现。
 fn sign_style(value: f64) -> anstyle::Style {
-    let color = if value >= 0.0 { anstyle::AnsiColor::Red } else { anstyle::AnsiColor::Green };
+    let color = if value >= 0.0 {
+        anstyle::AnsiColor::Red
+    } else {
+        anstyle::AnsiColor::Green
+    };
     anstyle::Style::new().fg_color(Some(color.into()))
 }
 
@@ -102,9 +106,18 @@ mod tests {
     #[test]
     fn should_colorize_truth_table() {
         assert!(should_colorize(true, false), "TTY 且没设 NO_COLOR -> 上色");
-        assert!(!should_colorize(true, true), "TTY 但设了 NO_COLOR -> 不上色");
-        assert!(!should_colorize(false, false), "非 TTY 即使没设 NO_COLOR -> 不上色");
-        assert!(!should_colorize(false, true), "非 TTY 且设了 NO_COLOR -> 不上色");
+        assert!(
+            !should_colorize(true, true),
+            "TTY 但设了 NO_COLOR -> 不上色"
+        );
+        assert!(
+            !should_colorize(false, false),
+            "非 TTY 即使没设 NO_COLOR -> 不上色"
+        );
+        assert!(
+            !should_colorize(false, true),
+            "非 TTY 且设了 NO_COLOR -> 不上色"
+        );
     }
 
     #[test]

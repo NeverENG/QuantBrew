@@ -27,7 +27,9 @@ pub struct RankBufferSelector {
 
 impl RankBufferSelector {
     pub fn new() -> Self {
-        RankBufferSelector { entries: BTreeMap::new() }
+        RankBufferSelector {
+            entries: BTreeMap::new(),
+        }
     }
 
     /// `ranked`：今天参与排名的候选，已经按"分数降序 + Symbol 字典序打破平局"排好序
@@ -43,7 +45,8 @@ impl RankBufferSelector {
         min_hold_days: usize,
         day_index: usize,
     ) -> BTreeSet<Symbol> {
-        let rank_of: BTreeMap<&Symbol, usize> = ranked.iter().enumerate().map(|(i, s)| (s, i + 1)).collect();
+        let rank_of: BTreeMap<&Symbol, usize> =
+            ranked.iter().enumerate().map(|(i, s)| (s, i + 1)).collect();
         let exit_rank_limit = top_k + rank_buffer;
 
         // 1. 留任判定：对每个当前持仓标的，"名次仍在缓冲带内" 或 "还没到最短持有期"
@@ -62,7 +65,12 @@ impl RankBufferSelector {
 
         // 2. 补位：按名次从高到低，跳过已经留任的，补到满 top_k 为止。
         let need = top_k.saturating_sub(retained.len());
-        let new_entries: Vec<Symbol> = ranked.iter().filter(|s| !retained.contains(*s)).take(need).cloned().collect();
+        let new_entries: Vec<Symbol> = ranked
+            .iter()
+            .filter(|s| !retained.contains(*s))
+            .take(need)
+            .cloned()
+            .collect();
 
         let mut winners = retained.clone();
         winners.extend(new_entries.iter().cloned());
@@ -115,7 +123,10 @@ mod tests {
         // 名次：C=1, B=2, A=3, D=4。A 跌出 top_k=2 但仍在 top_(2+1)=3 内 -> 留任。
         let r2 = syms(&["C", "B", "A", "D"]);
         let w2 = sel.select(&r2, 2, 1, 0, 1);
-        assert!(w2.contains(&Symbol::from("A")), "A 名次=3，在缓冲带 top_3 内，应该留任: {w2:?}");
+        assert!(
+            w2.contains(&Symbol::from("A")),
+            "A 名次=3，在缓冲带 top_3 内，应该留任: {w2:?}"
+        );
         assert!(w1.contains(&Symbol::from("A")));
     }
 
@@ -128,7 +139,10 @@ mod tests {
         // A 掉到第 4 名，超出 top_(2+1)=3 -> 应该被换出。
         let r2 = syms(&["C", "D", "E", "A", "B"]);
         let w2 = sel.select(&r2, 2, 1, 0, 1);
-        assert!(!w2.contains(&Symbol::from("A")), "A 名次=4，超出缓冲带 top_3，应该被换出: {w2:?}");
+        assert!(
+            !w2.contains(&Symbol::from("A")),
+            "A 名次=4，超出缓冲带 top_3，应该被换出: {w2:?}"
+        );
     }
 
     #[test]
@@ -142,12 +156,18 @@ mod tests {
 
         let r1 = syms(&["B", "A"]); // A 掉到第 2 名，跌出 top_1。
         let w1 = sel.select(&r1, 1, 0, 3, 1);
-        assert!(w1.contains(&Symbol::from("A")), "min_hold_days=3，第 1 天不该被换出: {w1:?}");
+        assert!(
+            w1.contains(&Symbol::from("A")),
+            "min_hold_days=3，第 1 天不该被换出: {w1:?}"
+        );
 
         // day_index=3：0+3<=3，min_hold 已满足，名次仍是第 2（不在 top_1），应该被换出。
         let r3 = syms(&["B", "A"]);
         let w3 = sel.select(&r3, 1, 0, 3, 3);
-        assert!(!w3.contains(&Symbol::from("A")), "day_index=3 时 min_hold 已满足，应该被换出: {w3:?}");
+        assert!(
+            !w3.contains(&Symbol::from("A")),
+            "day_index=3 时 min_hold 已满足，应该被换出: {w3:?}"
+        );
     }
 
     #[test]
@@ -162,7 +182,11 @@ mod tests {
         // need = 2-2 = 0，不补位，C/D 不入选（即使名次更高）。
         let r1 = syms(&["C", "D", "A", "B"]);
         let w1 = sel.select(&r1, 2, 2, 0, 1);
-        assert_eq!(w1, ["A", "B"].iter().map(|s| Symbol::from(*s)).collect(), "留任已满 top_k，不该补新位置: {w1:?}");
+        assert_eq!(
+            w1,
+            ["A", "B"].iter().map(|s| Symbol::from(*s)).collect(),
+            "留任已满 top_k，不该补新位置: {w1:?}"
+        );
     }
 
     #[test]
@@ -175,6 +199,9 @@ mod tests {
 
         let r1: Vec<Symbol> = syms(&["B"]); // A 今天不在候选列表里。
         let w1 = sel.select(&r1, 1, 3, 0, 1);
-        assert!(!w1.contains(&Symbol::from("A")), "A 今天排不上名且 min_hold=0，应该被换出: {w1:?}");
+        assert!(
+            !w1.contains(&Symbol::from("A")),
+            "A 今天排不上名且 min_hold=0，应该被换出: {w1:?}"
+        );
     }
 }

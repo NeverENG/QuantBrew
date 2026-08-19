@@ -28,7 +28,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::add_symbol;
 use crate::color;
-use crate::config::{Config, CostConfig, DataConfig, EngineConfig, SignificanceConfig, StrategyConfig, WalkForwardConfig};
+use crate::config::{
+    Config, CostConfig, DataConfig, EngineConfig, SignificanceConfig, StrategyConfig,
+    WalkForwardConfig,
+};
 use crate::library;
 use crate::validate;
 
@@ -183,10 +186,14 @@ struct EvaluationArchive {
 /// 的阈值文案跟这三个常量一致，防止未来改一处忘了改另一处。
 fn classify(p_excess_positive: Option<f64>, corrected_p: Option<f64>) -> Verdict {
     match (p_excess_positive, corrected_p) {
-        (Some(p), Some(cp)) if p >= TIER_STRONG_P_MIN && cp <= TIER_STRONG_CORRECTED_P_MAX => Verdict::Strong,
+        (Some(p), Some(cp)) if p >= TIER_STRONG_P_MIN && cp <= TIER_STRONG_CORRECTED_P_MAX => {
+            Verdict::Strong
+        }
         (Some(p), _) if p >= TIER_WATCH_P_MIN => Verdict::Watch,
         (Some(_), _) => Verdict::Reject,
-        (None, _) => Verdict::Failed("显著性检验未产出结果（日收益率序列长度不一致，罕见边界情形）".to_string()),
+        (None, _) => Verdict::Failed(
+            "显著性检验未产出结果（日收益率序列长度不一致，罕见边界情形）".to_string(),
+        ),
     }
 }
 
@@ -216,7 +223,10 @@ fn evaluation_battery_config(code: &str) -> Config {
     };
 
     Config {
-        data: DataConfig { files, sanity: None },
+        data: DataConfig {
+            files,
+            sanity: None,
+        },
         engine: EngineConfig {
             initial_cash: 1_000_000.0,
             rules: "ashare".to_string(),
@@ -246,7 +256,10 @@ fn evaluation_battery_config(code: &str) -> Config {
             train_days: TRAIN_DAYS,
             test_days: TEST_DAYS,
             metric: METRIC.to_string(),
-            grid: GRID_LOOKBACKS.iter().map(|&lb| mean_reversion_candidate(lb)).collect(),
+            grid: GRID_LOOKBACKS
+                .iter()
+                .map(|&lb| mean_reversion_candidate(lb))
+                .collect(),
             warmup_days: WARMUP_DAYS,
         }),
         risk: None,
@@ -268,12 +281,18 @@ struct BatteryResult {
     winning_grid_index: usize,
 }
 
-fn run_evaluation_battery(cfg: &Config, market_data: &qb_data::MarketData) -> anyhow::Result<BatteryResult> {
-    validate::validate_walkforward_config(cfg).map_err(|e| anyhow::anyhow!("评估电池配置校验失败（这不应该发生，是内部构造的配置）: {e}"))?;
+fn run_evaluation_battery(
+    cfg: &Config,
+    market_data: &qb_data::MarketData,
+) -> anyhow::Result<BatteryResult> {
+    validate::validate_walkforward_config(cfg).map_err(|e| {
+        anyhow::anyhow!("评估电池配置校验失败（这不应该发生，是内部构造的配置）: {e}")
+    })?;
 
     let report = crate::walkforward::compute_walkforward_report(cfg, market_data)?;
 
-    let oos_excess_annualized = report.oos_metrics.annualized_return - report.benchmark_oos_metrics.annualized_return;
+    let oos_excess_annualized =
+        report.oos_metrics.annualized_return - report.benchmark_oos_metrics.annualized_return;
     let p_excess_positive = report.significance.as_ref().map(|s| s.p_excess_positive);
     let corrected_p = report.reality_check.as_ref().map(|r| r.p_corrected);
 
@@ -295,7 +314,12 @@ fn run_evaluation_battery(cfg: &Config, market_data: &qb_data::MarketData) -> an
 /// 永远返回 `Ok`（除非 `add_symbol::normalize_code` 之外的东西真的崩了，这里也不会
 /// 发生）——"单标的失败不中断整批"（契约原文）落地成"失败进 `Verdict::Failed`，
 /// 不是把 `Result::Err` 往上抛"。
-fn evaluate_one(candidate: &RecommendationCandidate, provenance: Provenance, confirm_events: bool, library_dir: Option<&Path>) -> CandidateEvaluation {
+fn evaluate_one(
+    candidate: &RecommendationCandidate,
+    provenance: Provenance,
+    confirm_events: bool,
+    library_dir: Option<&Path>,
+) -> CandidateEvaluation {
     let mut row = CandidateEvaluation::new(candidate, provenance);
 
     let normalized = match add_symbol::normalize_code(&candidate.symbol) {
@@ -334,7 +358,10 @@ fn evaluate_one(candidate: &RecommendationCandidate, provenance: Provenance, con
     let market_data = match qb_data::load_market_data(&files, qb_data::CheckMode::Strict, None) {
         Ok(md) => md,
         Err(e) => {
-            row.verdict = Verdict::Failed(format!("加载 {} 失败: {e}", add_symbol::daily_path(&normalized.code).display()));
+            row.verdict = Verdict::Failed(format!(
+                "加载 {} 失败: {e}",
+                add_symbol::daily_path(&normalized.code).display()
+            ));
             return row;
         }
     };
@@ -367,7 +394,8 @@ fn evaluate_one(candidate: &RecommendationCandidate, provenance: Provenance, con
                 // 同一个候选），但 `metrics` 用真实的 OOS 表现（`oos_metrics`），不是
                 // 那组参数自己在全历史上的（可能虚高的）表现——库里存的是"这个候选
                 // 真实的样本外成绩"，不是"挑出来的最优参数账面数字"。
-                let winning_cfg = &cfg.walkforward.as_ref().expect("刚构造过").grid[battery.winning_grid_index];
+                let winning_cfg =
+                    &cfg.walkforward.as_ref().expect("刚构造过").grid[battery.winning_grid_index];
                 let data_summary = library::DataSummary {
                     files: cfg.data.files.clone(),
                     rows: dates.len(),
@@ -382,9 +410,18 @@ fn evaluate_one(candidate: &RecommendationCandidate, provenance: Provenance, con
                     }
                 };
                 if !report_json.is_empty() {
-                    match library::write_to_library(lib_dir, winning_cfg, data_summary, battery.report.oos_metrics.clone(), &report_json) {
+                    match library::write_to_library(
+                        lib_dir,
+                        winning_cfg,
+                        data_summary,
+                        battery.report.oos_metrics.clone(),
+                        &report_json,
+                    ) {
                         Ok(()) => row.library_written = Some(lib_dir.to_path_buf()),
-                        Err(e) => eprintln!("警告：写入策略库 {} 失败（不影响裁决表本身）: {e}", lib_dir.display()),
+                        Err(e) => eprintln!(
+                            "警告：写入策略库 {} 失败（不影响裁决表本身）: {e}",
+                            lib_dir.display()
+                        ),
                     }
                 }
             }
@@ -418,9 +455,18 @@ fn render_verdict_table(rows: &[CandidateEvaluation]) -> String {
     out.push_str(&"-".repeat(10 + 10 + 12 + 12 + 10 + 8));
     out.push('\n');
     for r in rows {
-        let oos = r.oos_excess_annualized.map(fmt_pct_signed).unwrap_or_else(|| "N/A".to_string());
-        let p = r.p_excess_positive.map(fmt_pct).unwrap_or_else(|| "N/A".to_string());
-        let cp = r.corrected_p.map(|v| format!("{v:.3}")).unwrap_or_else(|| "N/A".to_string());
+        let oos = r
+            .oos_excess_annualized
+            .map(fmt_pct_signed)
+            .unwrap_or_else(|| "N/A".to_string());
+        let p = r
+            .p_excess_positive
+            .map(fmt_pct)
+            .unwrap_or_else(|| "N/A".to_string());
+        let cp = r
+            .corrected_p
+            .map(|v| format!("{v:.3}"))
+            .unwrap_or_else(|| "N/A".to_string());
         out.push_str(&format!(
             "{:<10}{:>10.4}{:>12}{:>12}{:>10}{:>8}\n",
             r.symbol,
@@ -436,7 +482,9 @@ fn render_verdict_table(rows: &[CandidateEvaluation]) -> String {
     }
     out.push('\n');
     out.push_str("判级规则（写死，不随数据变化)：★★ 候选 = P(超额>0)≥85% 且校正后p≤0.15；★ 观察 = P(超额>0)≥70%；✗ 淘汰 = 其余。\n");
-    out.push_str("判级仅为筛选参考，★★ 候选须再经模拟盘 20 交易日验证——人拍板，本命令不自动加入模拟盘。\n");
+    out.push_str(
+        "判级仅为筛选参考，★★ 候选须再经模拟盘 20 交易日验证——人拍板，本命令不自动加入模拟盘。\n",
+    );
     out
 }
 
@@ -444,7 +492,12 @@ fn render_verdict_table(rows: &[CandidateEvaluation]) -> String {
 // 入口
 // ---------------------------------------------------------------------------
 
-pub fn evaluate_cmd(recommendations_path: &Path, top: usize, confirm_events: bool, library_dir: Option<&Path>) -> anyhow::Result<()> {
+pub fn evaluate_cmd(
+    recommendations_path: &Path,
+    top: usize,
+    confirm_events: bool,
+    library_dir: Option<&Path>,
+) -> anyhow::Result<()> {
     if !Path::new("scripts/process_m3_target.py").exists() {
         anyhow::bail!(
             "当前工作目录下找不到 scripts/process_m3_target.py。下一步：`quantbrew evaluate` 必须在仓库根目录下运行\
@@ -467,7 +520,10 @@ pub fn evaluate_cmd(recommendations_path: &Path, top: usize, confirm_events: boo
     })?;
 
     if file.candidates.is_empty() {
-        anyhow::bail!("{} 的 candidates 数组为空，没有可评估的标的", recommendations_path.display());
+        anyhow::bail!(
+            "{} 的 candidates 数组为空，没有可评估的标的",
+            recommendations_path.display()
+        );
     }
 
     let source_file = recommendations_path.display().to_string();
@@ -475,19 +531,28 @@ pub fn evaluate_cmd(recommendations_path: &Path, top: usize, confirm_events: boo
     let mut rows = Vec::with_capacity(total);
     for (idx, candidate) in file.candidates.iter().enumerate().take(top) {
         let rank = idx + 1;
-        println!("=== [{rank}/{total}] {} (侦察分 {:.4}) ===", candidate.symbol, candidate.score);
+        println!(
+            "=== [{rank}/{total}] {} (侦察分 {:.4}) ===",
+            candidate.symbol, candidate.score
+        );
         let provenance = Provenance {
             source_file: source_file.clone(),
             source_fingerprint: fingerprint.clone(),
             rank_in_list: rank,
         };
-        rows.push(evaluate_one(candidate, provenance, confirm_events, library_dir));
+        rows.push(evaluate_one(
+            candidate,
+            provenance,
+            confirm_events,
+            library_dir,
+        ));
     }
 
     println!("\n{}", render_verdict_table(&rows));
 
     let archive_dir = evaluation_data_dir();
-    std::fs::create_dir_all(archive_dir).map_err(|e| anyhow::anyhow!("创建评估归档目录 {} 失败: {e}", archive_dir.display()))?;
+    std::fs::create_dir_all(archive_dir)
+        .map_err(|e| anyhow::anyhow!("创建评估归档目录 {} 失败: {e}", archive_dir.display()))?;
     let archive_path = archive_dir.join(format!("{}_{}.json", file.as_of, fingerprint));
     let archive = EvaluationArchive {
         as_of: file.as_of.clone(),
@@ -497,7 +562,8 @@ pub fn evaluate_cmd(recommendations_path: &Path, top: usize, confirm_events: boo
         evaluations: rows,
     };
     let json = serde_json::to_string_pretty(&archive).context_msg("序列化评估归档失败")?;
-    std::fs::write(&archive_path, json).map_err(|e| anyhow::anyhow!("写入评估归档 {} 失败: {e}", archive_path.display()))?;
+    std::fs::write(&archive_path, json)
+        .map_err(|e| anyhow::anyhow!("写入评估归档 {} 失败: {e}", archive_path.display()))?;
     println!("评估归档已写入: {}", archive_path.display());
 
     Ok(())
@@ -569,7 +635,10 @@ mod tests {
         assert_eq!(parsed.as_of, "2026-08-17");
         assert_eq!(parsed.candidates.len(), 1);
         assert_eq!(parsed.candidates[0].symbol, "600941");
-        assert_eq!(parsed.candidates[0].reasons, vec!["流动性 top10%".to_string()]);
+        assert_eq!(
+            parsed.candidates[0].reasons,
+            vec!["流动性 top10%".to_string()]
+        );
     }
 
     #[test]
@@ -639,13 +708,19 @@ mod tests {
         assert!(table.contains("评估失败"), "{table}");
         assert!(table.contains("网络请求失败"), "{table}");
         assert!(table.contains("模拟盘 20 交易日验证"), "{table}");
-        assert!(table.contains("P(超额>0)≥85%") || table.contains("85%"), "{table}");
+        assert!(
+            table.contains("P(超额>0)≥85%") || table.contains("85%"),
+            "{table}"
+        );
     }
 
     #[test]
     fn short_fingerprint_is_deterministic_for_same_file_bytes() {
         let bytes = b"{\"as_of\":\"2026-08-17\"}";
-        assert_eq!(library::short_fingerprint(bytes), library::short_fingerprint(bytes));
+        assert_eq!(
+            library::short_fingerprint(bytes),
+            library::short_fingerprint(bytes)
+        );
     }
 
     /// 判级阈值的"两处分叉"风险不是假设——README 是给人看的判级说明，常量是代码
@@ -660,9 +735,13 @@ mod tests {
             .and_then(|p| p.parent())
             .expect("crates/qb-cli 的两级父目录应该是仓库根目录")
             .to_path_buf();
-        let readme = std::fs::read_to_string(workspace_root.join("README.md")).expect("README.md 应该存在于仓库根目录");
+        let readme = std::fs::read_to_string(workspace_root.join("README.md"))
+            .expect("README.md 应该存在于仓库根目录");
 
-        assert!(readme.contains("SPEC-M14-增量.md"), "README 应该有 M14 的新节");
+        assert!(
+            readme.contains("SPEC-M14-增量.md"),
+            "README 应该有 M14 的新节"
+        );
 
         let strong_p_pct = (TIER_STRONG_P_MIN * 100.0).round() as i64;
         let strong_cp = TIER_STRONG_CORRECTED_P_MAX;
@@ -671,8 +750,17 @@ mod tests {
         let strong_text = format!("P(超额>0) ≥ {strong_p_pct}% 且校正后 p ≤ {strong_cp}");
         let watch_text = format!("P(超额>0) ≥ {watch_p_pct}%");
 
-        assert!(readme.contains(&strong_text), "README 应该原文写出 ★★ 阈值 \"{strong_text}\"，实际内容:\n{readme}");
-        assert!(readme.contains(&watch_text), "README 应该原文写出 ★ 阈值 \"{watch_text}\"");
-        assert!(readme.contains("★★ 候选须再经模拟盘 20 交易日验证"), "README 应该有表尾提醒（人拍板原则）");
+        assert!(
+            readme.contains(&strong_text),
+            "README 应该原文写出 ★★ 阈值 \"{strong_text}\"，实际内容:\n{readme}"
+        );
+        assert!(
+            readme.contains(&watch_text),
+            "README 应该原文写出 ★ 阈值 \"{watch_text}\""
+        );
+        assert!(
+            readme.contains("★★ 候选须再经模拟盘 20 交易日验证"),
+            "README 应该有表尾提醒（人拍板原则）"
+        );
     }
 }

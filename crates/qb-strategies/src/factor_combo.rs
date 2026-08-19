@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
-use qb_core::{ConfigError, Ctx, FactorContribution, RebalanceAttribution, Signal, Strategy, Symbol};
+use qb_core::{
+    ConfigError, Ctx, FactorContribution, RebalanceAttribution, Signal, Strategy, Symbol,
+};
 
 use crate::factors::{FactorKind, FactorState};
 use crate::rank_buffer::RankBufferSelector;
-use crate::validate::{validate_factor_combo, FactorSpec as ValidateFactorSpec};
+use crate::validate::{FactorSpec as ValidateFactorSpec, validate_factor_combo};
 
 /// 配置里的一份因子条目（对外公开的构造参数形状，qb-cli 从 `[[strategy.factors]]`
 /// 解析出同名字段后原样传进来）。
@@ -181,7 +183,9 @@ impl Strategy for FactorCombo {
                 z_by_factor[i] = z_scores(&raw);
             }
             for (ci, (symbol, _)) in candidates.iter().enumerate() {
-                let sum: f64 = (0..n_factors).map(|i| self.factors[i].weight * z_by_factor[i][ci]).sum();
+                let sum: f64 = (0..n_factors)
+                    .map(|i| self.factors[i].weight * z_by_factor[i][ci])
+                    .sum();
                 composite.insert(symbol.clone(), sum);
             }
         }
@@ -199,7 +203,13 @@ impl Strategy for FactorCombo {
         //    （`rank_buffer::RankBufferSelector`），`rank_buffer=0`/`min_hold_days=0` 时
         //    恒等于"今天真实的 top_k 排名集合"（零回归，见该模块的测试）。
         let ranked: Vec<Symbol> = scored.iter().map(|(s, _)| s.clone()).collect();
-        let winners = self.selector.select(&ranked, self.top_k, self.rank_buffer, self.min_hold_days, current_day);
+        let winners = self.selector.select(
+            &ranked,
+            self.top_k,
+            self.rank_buffer,
+            self.min_hold_days,
+            current_day,
+        );
 
         // 4.6. SPEC-M9-增量.md §2：只给真正入选（在 winners 里）的标的记因子归因——
         //    候选池可能远大于 top_k，只记入选的能把数据量控制住。`candidates`/
@@ -228,7 +238,11 @@ impl Strategy for FactorCombo {
         self.states[0]
             .keys()
             .map(|symbol| {
-                let target_weight = if winners.contains(symbol) { per_winner_weight } else { 0.0 };
+                let target_weight = if winners.contains(symbol) {
+                    per_winner_weight
+                } else {
+                    0.0
+                };
                 Signal {
                     symbol: symbol.clone(),
                     target_weight,
@@ -268,7 +282,11 @@ mod tests {
         }
     }
 
-    fn ctx_for<'a>(date: NaiveDate, bars: &'a BTreeMap<Symbol, Bar>, portfolio: &'a Portfolio) -> Ctx<'a> {
+    fn ctx_for<'a>(
+        date: NaiveDate,
+        bars: &'a BTreeMap<Symbol, Bar>,
+        portfolio: &'a Portfolio,
+    ) -> Ctx<'a> {
         Ctx {
             date,
             bars,
@@ -301,7 +319,11 @@ mod tests {
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
-        let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+        let (aaa, bbb, ccc) = (
+            Symbol::from("AAA"),
+            Symbol::from("BBB"),
+            Symbol::from("CCC"),
+        );
         let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
 
         // lookback=2 需要 3 个点(t、t-1、t-2)才有动量分——d0/d1 铺垫历史，d2 才真正打分。
@@ -325,10 +347,22 @@ mod tests {
         }
         let sigs = strat.on_session_close(&ctx_for(d2, &bars2, &portfolio));
 
-        let by_symbol: BTreeMap<Symbol, f64> = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
-        assert!((by_symbol[&aaa] - 0.5).abs() < 1e-9, "字典序最小的 AAA 应入选");
-        assert!((by_symbol[&bbb] - 0.5).abs() < 1e-9, "字典序次小的 BBB 应入选");
-        assert_eq!(by_symbol[&ccc], 0.0, "CCC 字典序最大，n=3>top_k=2，不应入选");
+        let by_symbol: BTreeMap<Symbol, f64> = sigs
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
+        assert!(
+            (by_symbol[&aaa] - 0.5).abs() < 1e-9,
+            "字典序最小的 AAA 应入选"
+        );
+        assert!(
+            (by_symbol[&bbb] - 0.5).abs() < 1e-9,
+            "字典序次小的 BBB 应入选"
+        );
+        assert_eq!(
+            by_symbol[&ccc], 0.0,
+            "CCC 字典序最大，n=3>top_k=2，不应入选"
+        );
     }
 
     #[test]
@@ -422,8 +456,14 @@ mod tests {
         // 对每个候选 s 都成立，不管具体数值是多少。于是
         // composite[s] = 0.5*z_mom[s] + 0.5*z_rev[s] = 0.5*z_mom[s] - 0.5*z_mom[s] = 0，
         // AAA 和 BBB 的综合分都精确为 0 -> 打破平局用字典序 -> top_k=1 应选 AAA。
-        let by_symbol: BTreeMap<Symbol, f64> = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
-        assert!((by_symbol[&aaa] - 1.0).abs() < 1e-9, "综合分打平，字典序更小的 AAA 应入选");
+        let by_symbol: BTreeMap<Symbol, f64> = sigs
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
+        assert!(
+            (by_symbol[&aaa] - 1.0).abs() < 1e-9,
+            "综合分打平，字典序更小的 AAA 应入选"
+        );
         assert_eq!(by_symbol[&bbb], 0.0);
     }
 
@@ -449,7 +489,10 @@ mod tests {
         bars0.insert(aaa.clone(), bar(10.0));
         let sigs = strat.on_session_close(&ctx_for(d0, &bars0, &portfolio));
         assert_eq!(sigs.len(), 1);
-        assert_eq!(sigs[0].target_weight, 0.0, "历史只有 1 个点，不足 lookback+1=3，不应入选");
+        assert_eq!(
+            sigs[0].target_weight, 0.0,
+            "历史只有 1 个点，不足 lookback+1=3，不应入选"
+        );
     }
 
     /// SPEC-M8-增量.md §1 冒烟测试："zscore 因子进注册表后 FactorCombo 自动可用"——
@@ -495,9 +538,15 @@ mod tests {
         bars.insert(bbb.clone(), bar(20.0));
         let sigs = strat.on_session_close(&ctx_for(d, &bars, &portfolio));
 
-        let by_symbol: BTreeMap<Symbol, f64> = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
+        let by_symbol: BTreeMap<Symbol, f64> = sigs
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
         assert_eq!(by_symbol.len(), 2, "两个标的都应该在信号里出现（全池广播）");
-        assert!((by_symbol[&bbb] - 1.0).abs() < 1e-9, "BBB 的 z 分明显更大，top_k=1 应选中它: {by_symbol:?}");
+        assert!(
+            (by_symbol[&bbb] - 1.0).abs() < 1e-9,
+            "BBB 的 z 分明显更大，top_k=1 应选中它: {by_symbol:?}"
+        );
         assert_eq!(by_symbol[&aaa], 0.0, "AAA 未入选应记 0");
     }
 
@@ -523,7 +572,11 @@ mod tests {
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
-        let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+        let (aaa, bbb, ccc) = (
+            Symbol::from("AAA"),
+            Symbol::from("BBB"),
+            Symbol::from("CCC"),
+        );
 
         let a_prices = [10.0, 10.0, 11.0, 10.5, 9.0];
         let b_prices = [10.0, 10.0, 10.2, 11.0, 12.0];
@@ -538,7 +591,11 @@ mod tests {
             bars.insert(bbb.clone(), bar(b_prices[i]));
             bars.insert(ccc.clone(), bar(c_prices[i]));
             let sigs = strat.on_session_close(&ctx_for(date, &bars, &portfolio));
-            day_signals.push(sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect());
+            day_signals.push(
+                sigs.into_iter()
+                    .map(|s| (s.symbol, s.target_weight))
+                    .collect(),
+            );
         }
 
         assert_eq!(day_signals[2][&aaa], 1.0, "day2: A 排名第一应该建仓");
@@ -546,8 +603,14 @@ mod tests {
             day_signals[3][&aaa], 1.0,
             "day3: A 跌到第 2 名但仍在 rank_buffer 的 top_2 内，不应该被换出"
         );
-        assert_eq!(day_signals[3][&bbb], 0.0, "day3: B 虽排名第一，但 A 还占着缓冲带内的位置，不应该被换入");
-        assert_eq!(day_signals[4][&aaa], 0.0, "day4: A 跌到第 3，超出 top_2，应该被换出");
+        assert_eq!(
+            day_signals[3][&bbb], 0.0,
+            "day3: B 虽排名第一，但 A 还占着缓冲带内的位置，不应该被换入"
+        );
+        assert_eq!(
+            day_signals[4][&aaa], 0.0,
+            "day4: A 跌到第 3，超出 top_2，应该被换出"
+        );
         assert_eq!(day_signals[4][&ccc], 1.0, "day4: 排名第一的 C 应该被换入");
     }
 
@@ -601,7 +664,10 @@ mod tests {
 
         // 综合分：AAA = 0.6*0.70711 + 0.4*(-0.70711) = 0.2*0.70711 ≈ 0.14142；
         // BBB = 0.6*(-0.70711) + 0.4*0.70711 = -0.14142 -> top_k=1 应选 AAA。
-        let by_symbol: BTreeMap<Symbol, f64> = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
+        let by_symbol: BTreeMap<Symbol, f64> = sigs
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
         assert_eq!(by_symbol[&aaa], 1.0, "AAA 综合分更高，应该入选");
         assert_eq!(by_symbol[&bbb], 0.0);
 
@@ -612,14 +678,30 @@ mod tests {
             attribution.iter().all(|a| a.symbol == aaa),
             "只有入选的 AAA 才应该出现在归因记录里: {attribution:?}"
         );
-        assert_eq!(attribution.len(), 2, "AAA 应该有 momentum/reversal 各一条记录: {attribution:?}");
+        assert_eq!(
+            attribution.len(),
+            2,
+            "AAA 应该有 momentum/reversal 各一条记录: {attribution:?}"
+        );
 
-        let mom = attribution.iter().find(|a| a.factor_name == "momentum").expect("应该有 momentum 归因");
-        let rev = attribution.iter().find(|a| a.factor_name == "reversal").expect("应该有 reversal 归因");
+        let mom = attribution
+            .iter()
+            .find(|a| a.factor_name == "momentum")
+            .expect("应该有 momentum 归因");
+        let rev = attribution
+            .iter()
+            .find(|a| a.factor_name == "reversal")
+            .expect("应该有 reversal 归因");
 
         let expected_z = 0.5_f64.sqrt(); // 1/√2 ≈ 0.70711
-        assert!((mom.contribution.z_score - expected_z).abs() < 1e-6, "momentum z 分手算应为 +1/√2: {mom:?}");
-        assert!((rev.contribution.z_score - (-expected_z)).abs() < 1e-6, "reversal z 分手算应为 -1/√2: {rev:?}");
+        assert!(
+            (mom.contribution.z_score - expected_z).abs() < 1e-6,
+            "momentum z 分手算应为 +1/√2: {mom:?}"
+        );
+        assert!(
+            (rev.contribution.z_score - (-expected_z)).abs() < 1e-6,
+            "reversal z 分手算应为 -1/√2: {rev:?}"
+        );
         assert!(
             (mom.contribution.weighted_contribution - 0.6 * expected_z).abs() < 1e-6,
             "momentum 加权贡献应为 weight(0.6)×z: {mom:?}"
@@ -646,6 +728,9 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(strat.attribution().is_empty(), "还没跑过一天，归因记录应该是空的");
+        assert!(
+            strat.attribution().is_empty(),
+            "还没跑过一天，归因记录应该是空的"
+        );
     }
 }

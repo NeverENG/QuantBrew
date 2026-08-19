@@ -70,7 +70,12 @@ pub const MIN_REBALANCE_DAYS: usize = 1;
 
 /// 校验 `CsMomentum` 的四个参数：lookback/top_k/rebalance_days 均 >= 对应下界，
 /// weight ∈ (0,1]（复用 [`validate_weight`]）。
-pub fn validate_cs_momentum(lookback: usize, top_k: usize, rebalance_days: usize, weight: f64) -> Result<(), ConfigError> {
+pub fn validate_cs_momentum(
+    lookback: usize,
+    top_k: usize,
+    rebalance_days: usize,
+    weight: f64,
+) -> Result<(), ConfigError> {
     if lookback < MIN_LOOKBACK {
         return Err(ConfigError {
             field: "lookback".to_string(),
@@ -122,7 +127,13 @@ pub const MIN_POOL_SIZE: usize = 1;
 /// 看起来等价的 `a>=b`（NaN 时是 `false`）实际语义不同（clippy
 /// `neg_cmp_op_on_partial_ord` 就是提醒这个坑）——显式判掉 NaN 之后，两种写法在
 /// 剩下的"非 NaN"输入范围内完全等价，可以放心用更直观的 `>=`。
-pub fn validate_mean_reversion(lookback: usize, entry_z: f64, exit_z: f64, weight: f64, n: usize) -> Result<(), ConfigError> {
+pub fn validate_mean_reversion(
+    lookback: usize,
+    entry_z: f64,
+    exit_z: f64,
+    weight: f64,
+    n: usize,
+) -> Result<(), ConfigError> {
     let min_lb = min_mean_reversion_lookback();
     if lookback < min_lb {
         return Err(ConfigError {
@@ -194,7 +205,12 @@ pub struct FactorSpec {
 /// - `top_k >= MIN_TOP_K`、`rebalance_days >= MIN_REBALANCE_DAYS`；
 /// - 整体 `weight`（组合后总仓位）复用 [`validate_weight`]，语义与 `CsMomentum.weight`
 ///   相同（`(0,1]`，不是因子权重）。
-pub fn validate_factor_combo(factors: &[FactorSpec], top_k: usize, rebalance_days: usize, weight: f64) -> Result<(), ConfigError> {
+pub fn validate_factor_combo(
+    factors: &[FactorSpec],
+    top_k: usize,
+    rebalance_days: usize,
+    weight: f64,
+) -> Result<(), ConfigError> {
     if factors.is_empty() {
         return Err(ConfigError {
             field: "factors".to_string(),
@@ -222,7 +238,8 @@ pub fn validate_factor_combo(factors: &[FactorSpec], top_k: usize, rebalance_day
             return Err(ConfigError {
                 field: format!("factors[{i}].weight"),
                 value: f.weight.to_string(),
-                expected: "有限且非零（不要求归一，正负号决定该因子分数是正向还是反向贡献综合分）".to_string(),
+                expected: "有限且非零（不要求归一，正负号决定该因子分数是正向还是反向贡献综合分）"
+                    .to_string(),
             });
         }
     }
@@ -437,7 +454,10 @@ mod tests {
     fn mean_reversion_lookback_min_matches_zscore_factor() {
         // 防漂移测试（见 `min_mean_reversion_lookback` 的文档注释）：这两个数字必须
         // 永远相等，不是巧合。
-        assert_eq!(min_mean_reversion_lookback(), FactorKind::Zscore.min_lookback());
+        assert_eq!(
+            min_mean_reversion_lookback(),
+            FactorKind::Zscore.min_lookback()
+        );
     }
 
     #[test]

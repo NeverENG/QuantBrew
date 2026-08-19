@@ -296,7 +296,9 @@ mod tests {
             qb_strategies::MIN_SMA_WINDOW as u64
         );
         assert_eq!(
-            strategy_props["weight"]["exclusiveMinimum"].as_f64().unwrap(),
+            strategy_props["weight"]["exclusiveMinimum"]
+                .as_f64()
+                .unwrap(),
             qb_strategies::WEIGHT_MIN_EXCLUSIVE
         );
         assert_eq!(
@@ -312,17 +314,31 @@ mod tests {
             qb_strategies::MIN_TOP_K as u64
         );
         assert_eq!(
-            strategy_props["rebalance_days"]["minimum"].as_u64().unwrap(),
+            strategy_props["rebalance_days"]["minimum"]
+                .as_u64()
+                .unwrap(),
             qb_strategies::MIN_REBALANCE_DAYS as u64
         );
         // SPEC-M9-增量.md §1：rank_buffer/min_hold_days 没有专门的校验常量（任何
         // usize 都合法，0 是缺省值），这里直接钉住 schema 里写的字面值——0 既是
         // 下界也是缺省值，跟 `qb-cli::validate::build_strategy` 里的
         // `unwrap_or(0)` 保持一致。
-        assert_eq!(strategy_props["rank_buffer"]["minimum"].as_u64().unwrap(), 0);
-        assert_eq!(strategy_props["rank_buffer"]["default"].as_u64().unwrap(), 0);
-        assert_eq!(strategy_props["min_hold_days"]["minimum"].as_u64().unwrap(), 0);
-        assert_eq!(strategy_props["min_hold_days"]["default"].as_u64().unwrap(), 0);
+        assert_eq!(
+            strategy_props["rank_buffer"]["minimum"].as_u64().unwrap(),
+            0
+        );
+        assert_eq!(
+            strategy_props["rank_buffer"]["default"].as_u64().unwrap(),
+            0
+        );
+        assert_eq!(
+            strategy_props["min_hold_days"]["minimum"].as_u64().unwrap(),
+            0
+        );
+        assert_eq!(
+            strategy_props["min_hold_days"]["default"].as_u64().unwrap(),
+            0
+        );
 
         let rules_enum = schema["properties"]["engine"]["properties"]["rules"]["enum"]
             .as_array()
@@ -366,12 +382,20 @@ mod tests {
         let factor_name_enum = schema["definitions"]["factorEntry"]["properties"]["name"]["enum"]
             .as_array()
             .unwrap();
-        let factor_name_strs: Vec<&str> = factor_name_enum.iter().map(|v| v.as_str().unwrap()).collect();
-        assert_eq!(factor_name_strs, qb_strategies::FactorKind::ALL_NAMES.to_vec());
+        let factor_name_strs: Vec<&str> = factor_name_enum
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            factor_name_strs,
+            qb_strategies::FactorKind::ALL_NAMES.to_vec()
+        );
 
         let risk_props = &schema["definitions"]["riskConfig"]["properties"];
         assert_eq!(
-            risk_props["max_drawdown"]["exclusiveMinimum"].as_f64().unwrap(),
+            risk_props["max_drawdown"]["exclusiveMinimum"]
+                .as_f64()
+                .unwrap(),
             crate::validate::MAX_DRAWDOWN_MIN_EXCLUSIVE
         );
         assert_eq!(
@@ -383,7 +407,9 @@ mod tests {
             crate::validate::MIN_COOLDOWN_DAYS as u64
         );
         assert_eq!(
-            risk_props["vol_target_annual"]["exclusiveMinimum"].as_f64().unwrap(),
+            risk_props["vol_target_annual"]["exclusiveMinimum"]
+                .as_f64()
+                .unwrap(),
             crate::validate::VOL_TARGET_ANNUAL_MIN_EXCLUSIVE
         );
         assert_eq!(
@@ -391,18 +417,29 @@ mod tests {
             crate::validate::MIN_VOL_LOOKBACK as u64
         );
         assert_eq!(
-            risk_props["max_position_weight"]["exclusiveMinimum"].as_f64().unwrap(),
+            risk_props["max_position_weight"]["exclusiveMinimum"]
+                .as_f64()
+                .unwrap(),
             crate::validate::MAX_POSITION_WEIGHT_MIN_EXCLUSIVE
         );
         assert_eq!(
-            risk_props["max_position_weight"]["maximum"].as_f64().unwrap(),
+            risk_props["max_position_weight"]["maximum"]
+                .as_f64()
+                .unwrap(),
             crate::validate::MAX_POSITION_WEIGHT_MAX_INCLUSIVE
         );
         // coordinator 裁决（M5 收尾）："[risk] 默认只作用于 strategy"——schema 里的
         // default 必须是 false，跟 `qb_cli::config::RiskConfig::apply_to_benchmark`
         // 的 `#[serde(default)]`（bool 的 `Default` 即 false）保持一致，不是凭空写的。
-        assert_eq!(risk_props["apply_to_benchmark"]["type"].as_str().unwrap(), "boolean");
-        assert!(!risk_props["apply_to_benchmark"]["default"].as_bool().unwrap());
+        assert_eq!(
+            risk_props["apply_to_benchmark"]["type"].as_str().unwrap(),
+            "boolean"
+        );
+        assert!(
+            !risk_props["apply_to_benchmark"]["default"]
+                .as_bool()
+                .unwrap()
+        );
 
         // --- SPEC-M6-增量.md §2：paperConfig 绑定 ---
         // 没有数值型边界要跟 validate.rs 的常量绑（inception_date/ledger_dir 都不是
@@ -413,21 +450,30 @@ mod tests {
             schema["properties"]["paper"]["$ref"].as_str().unwrap(),
             "#/definitions/paperConfig"
         );
-        let paper_required = schema["definitions"]["paperConfig"]["required"].as_array().unwrap();
-        let paper_required_strs: Vec<&str> = paper_required.iter().map(|v| v.as_str().unwrap()).collect();
+        let paper_required = schema["definitions"]["paperConfig"]["required"]
+            .as_array()
+            .unwrap();
+        let paper_required_strs: Vec<&str> =
+            paper_required.iter().map(|v| v.as_str().unwrap()).collect();
         assert_eq!(paper_required_strs, vec!["inception_date", "ledger_dir"]);
         assert_eq!(
-            schema["definitions"]["paperConfig"]["properties"]["inception_date"]["type"].as_str().unwrap(),
+            schema["definitions"]["paperConfig"]["properties"]["inception_date"]["type"]
+                .as_str()
+                .unwrap(),
             "string"
         );
         assert_eq!(
-            schema["definitions"]["paperConfig"]["properties"]["ledger_dir"]["type"].as_str().unwrap(),
+            schema["definitions"]["paperConfig"]["properties"]["ledger_dir"]["type"]
+                .as_str()
+                .unwrap(),
             "string"
         );
 
         // --- SPEC-M7-增量.md §3：significanceConfig 绑定 ---
         assert_eq!(
-            schema["properties"]["significance"]["$ref"].as_str().unwrap(),
+            schema["properties"]["significance"]["$ref"]
+                .as_str()
+                .unwrap(),
             "#/definitions/significanceConfig"
         );
         let sig_props = &schema["definitions"]["significanceConfig"]["properties"];

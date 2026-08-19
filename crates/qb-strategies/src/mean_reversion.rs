@@ -41,7 +41,13 @@ pub struct MeanReversion {
 
 impl MeanReversion {
     /// 校验失败返回结构化 [`ConfigError`]，不 panic（同项目其余策略的惯例）。
-    pub fn new(lookback: usize, entry_z: f64, exit_z: f64, weight: f64, n: usize) -> Result<Self, ConfigError> {
+    pub fn new(
+        lookback: usize,
+        entry_z: f64,
+        exit_z: f64,
+        weight: f64,
+        n: usize,
+    ) -> Result<Self, ConfigError> {
         validate_mean_reversion(lookback, entry_z, exit_z, weight, n)?;
         Ok(MeanReversion {
             lookback,
@@ -62,10 +68,13 @@ impl Strategy for MeanReversion {
             // ctx.bars 里存在这个 symbol，adj_close 必然是 Some；unwrap_or 是防御性写法
             // （同 SmaCross 惯例）。
             let adj_close = ctx.adj_close(symbol).unwrap_or(0.0);
-            let st = self.state.entry(symbol.clone()).or_insert_with(|| SymbolState {
-                z: FactorState::new(self.lookback),
-                holding: false,
-            });
+            let st = self
+                .state
+                .entry(symbol.clone())
+                .or_insert_with(|| SymbolState {
+                    z: FactorState::new(self.lookback),
+                    holding: false,
+                });
             st.z.push(adj_close);
             let Some(z) = st.z.score(FactorKind::Zscore) else {
                 continue;
@@ -152,18 +161,30 @@ mod tests {
         let signals = run_series(&mut strat, &symbol, &prices);
 
         for (i, sigs) in signals.iter().enumerate().take(5) {
-            assert!(sigs.is_empty(), "d{i}: 窗口未填满或方差为 0，不应发信号: {sigs:?}");
+            assert!(
+                sigs.is_empty(),
+                "d{i}: 窗口未填满或方差为 0，不应发信号: {sigs:?}"
+            );
         }
 
         assert_eq!(signals[5].len(), 1, "d5: 应该恰好一次建仓信号");
         assert_eq!(signals[5][0].symbol, symbol);
-        assert!((signals[5][0].target_weight - 1.0).abs() < 1e-9, "n=1, weight=1.0 -> 满仓建仓");
+        assert!(
+            (signals[5][0].target_weight - 1.0).abs() < 1e-9,
+            "n=1, weight=1.0 -> 满仓建仓"
+        );
 
-        assert!(signals[6].is_empty(), "d6: z 落在迟滞带内，已持仓不应重复发信号");
+        assert!(
+            signals[6].is_empty(),
+            "d6: z 落在迟滞带内，已持仓不应重复发信号"
+        );
 
         assert_eq!(signals[7].len(), 1, "d7: 应该恰好一次清仓信号");
         assert_eq!(signals[7][0].symbol, symbol);
-        assert!((signals[7][0].target_weight - 0.0).abs() < 1e-9, "回归后应清仓");
+        assert!(
+            (signals[7][0].target_weight - 0.0).abs() < 1e-9,
+            "回归后应清仓"
+        );
     }
 
     #[test]
@@ -189,7 +210,10 @@ mod tests {
         let prices = [10.0, 10.0, 10.0, 10.0, 10.0, 8.0, 6.0];
         let signals = run_series(&mut strat, &symbol, &prices);
         assert_eq!(signals[5].len(), 1, "d5 应该建仓");
-        assert!(signals[6].is_empty(), "d6 已经持仓，z 更低也不应该重复发信号");
+        assert!(
+            signals[6].is_empty(),
+            "d6 已经持仓，z 更低也不应该重复发信号"
+        );
     }
 
     #[test]

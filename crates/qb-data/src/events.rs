@@ -17,7 +17,11 @@ use crate::loader::CheckMode;
 /// 一致（表头第 1 行，首条数据第 2 行）。质检（SPEC §2）：`cash_per_share >= 0`、
 /// `share_ratio > 0`；违反时 Strict 模式报错并终止，Lenient 模式跳过该行并警告。
 /// "无事件的品种给只有表头的空文件"对应返回空 Vec（不是错误）。
-pub fn load_events_csv(path: &Path, symbol: &Symbol, mode: CheckMode) -> Result<Vec<CorporateEvent>, DataError> {
+pub fn load_events_csv(
+    path: &Path,
+    symbol: &Symbol,
+    mode: CheckMode,
+) -> Result<Vec<CorporateEvent>, DataError> {
     let mut rdr = csv::ReaderBuilder::new()
         .has_headers(true)
         .from_path(path)
@@ -33,7 +37,10 @@ pub fn load_events_csv(path: &Path, symbol: &Symbol, mode: CheckMode) -> Result<
             Ok(r) => r,
             Err(e) => {
                 if mode == CheckMode::Lenient {
-                    eprintln!("warning: {}:{line}: 事件文件解析错误，已跳过: {e}", path.display());
+                    eprintln!(
+                        "warning: {}:{line}: 事件文件解析错误，已跳过: {e}",
+                        path.display()
+                    );
                     continue;
                 }
                 return Err(DataError::Parse {
@@ -124,7 +131,11 @@ fn check_event(ev: &CorporateEvent) -> Result<(), String> {
 /// ex_date 必须是该品种的交易日，否则**只警告不阻断**（SPEC §2 原文："给出警告"，
 /// 与 cash_per_share/share_ratio 的硬性拒绝不同——事件日期落在数据窗口之外或恰好是
 /// 数据缺口，仍然是可用的信息，不应该让整次加载失败）。
-pub fn warn_non_trading_ex_dates(symbol: &Symbol, events: &[CorporateEvent], trading_dates: &BTreeSet<NaiveDate>) {
+pub fn warn_non_trading_ex_dates(
+    symbol: &Symbol,
+    events: &[CorporateEvent],
+    trading_dates: &BTreeSet<NaiveDate>,
+) {
     for ev in events {
         if !trading_dates.contains(&ev.ex_date) {
             eprintln!(
@@ -142,7 +153,11 @@ mod tests {
 
     fn tmp_path(name: &str) -> std::path::PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!("qb-data-events-test-{}-{}", std::process::id(), name));
+        p.push(format!(
+            "qb-data-events-test-{}-{}",
+            std::process::id(),
+            name
+        ));
         p
     }
 
@@ -219,7 +234,10 @@ mod tests {
         let symbol = Symbol::from("DDD");
         let events = load_events_csv(&path, &symbol, CheckMode::Lenient).unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].ex_date, NaiveDate::from_ymd_opt(2024, 6, 1).unwrap());
+        assert_eq!(
+            events[0].ex_date,
+            NaiveDate::from_ymd_opt(2024, 6, 1).unwrap()
+        );
         std::fs::remove_file(&path).ok();
     }
 
@@ -234,8 +252,14 @@ mod tests {
 
         let symbol = Symbol::from("DDD");
         let events = load_events_csv(&path, &symbol, CheckMode::Strict).unwrap();
-        assert_eq!(events[0].ex_date, NaiveDate::from_ymd_opt(2024, 1, 3).unwrap());
-        assert_eq!(events[1].ex_date, NaiveDate::from_ymd_opt(2024, 6, 1).unwrap());
+        assert_eq!(
+            events[0].ex_date,
+            NaiveDate::from_ymd_opt(2024, 1, 3).unwrap()
+        );
+        assert_eq!(
+            events[1].ex_date,
+            NaiveDate::from_ymd_opt(2024, 6, 1).unwrap()
+        );
         std::fs::remove_file(&path).ok();
     }
 }

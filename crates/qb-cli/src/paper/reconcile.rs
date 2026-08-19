@@ -22,7 +22,7 @@
 use std::collections::BTreeSet;
 
 use chrono::NaiveDate;
-use qb_core::{Order, Symbol, EPS};
+use qb_core::{EPS, Order, Symbol};
 use qb_data::MarketData;
 use qb_report::RunResult;
 
@@ -42,18 +42,24 @@ fn next_date(dates: &[NaiveDate], after: NaiveDate) -> Option<NaiveDate> {
 /// 台账里记录的某个计划订单，在重跑结果里能否被"如期成交"或"被拒单"两者之一解释。
 /// 允许 `fill.shares <= planned.shares + EPS`（不要求相等）：手数取整/现金不足缩量都
 /// 会让实际成交股数 <= 原计划股数，这是正常撮合行为，不是漂移。
-fn planned_order_is_accounted_for(planned: &Order, next: NaiveDate, signal_date: NaiveDate, result: &RunResult) -> bool {
-    let matched_fill = result
-        .fills
-        .iter()
-        .any(|f| f.date == next && f.symbol == planned.symbol && f.side == planned.side && f.shares <= planned.shares + EPS);
+fn planned_order_is_accounted_for(
+    planned: &Order,
+    next: NaiveDate,
+    signal_date: NaiveDate,
+    result: &RunResult,
+) -> bool {
+    let matched_fill = result.fills.iter().any(|f| {
+        f.date == next
+            && f.symbol == planned.symbol
+            && f.side == planned.side
+            && f.shares <= planned.shares + EPS
+    });
     if matched_fill {
         return true;
     }
-    result
-        .rejections
-        .iter()
-        .any(|r| r.date == next && r.order.symbol == planned.symbol && r.order.signal_date == signal_date)
+    result.rejections.iter().any(|r| {
+        r.date == next && r.order.symbol == planned.symbol && r.order.signal_date == signal_date
+    })
 }
 
 /// 单个字段的分歧描述，用于拼错误信息。
@@ -86,7 +92,8 @@ pub fn reconcile_existing(
                 date: e.date,
                 field: "date".to_string(),
                 ledger_value: format!("{}", e.date),
-                recomputed_value: "重跑结果的权益曲线里找不到这一天（起点日期是否被改动过？）".to_string(),
+                recomputed_value: "重跑结果的权益曲线里找不到这一天（起点日期是否被改动过？）"
+                    .to_string(),
                 fingerprint_changed: false,
             });
         };
@@ -126,7 +133,12 @@ pub fn reconcile_existing(
             });
         }
 
-        let fills_today: Vec<_> = strategy_result.fills.iter().filter(|f| f.date == e.date).cloned().collect();
+        let fills_today: Vec<_> = strategy_result
+            .fills
+            .iter()
+            .filter(|f| f.date == e.date)
+            .cloned()
+            .collect();
         if fills_today != e.fills_today {
             return Err(Divergence {
                 date: e.date,
@@ -137,7 +149,12 @@ pub fn reconcile_existing(
             });
         }
 
-        let corp_today: Vec<_> = strategy_result.corporate_events.iter().filter(|c| c.date == e.date).cloned().collect();
+        let corp_today: Vec<_> = strategy_result
+            .corporate_events
+            .iter()
+            .filter(|c| c.date == e.date)
+            .cloned()
+            .collect();
         if corp_today != e.corporate_events_today {
             return Err(Divergence {
                 date: e.date,
@@ -148,7 +165,12 @@ pub fn reconcile_existing(
             });
         }
 
-        let risk_today: Vec<_> = strategy_result.risk_events.iter().filter(|r| r.date == e.date).cloned().collect();
+        let risk_today: Vec<_> = strategy_result
+            .risk_events
+            .iter()
+            .filter(|r| r.date == e.date)
+            .cloned()
+            .collect();
         if risk_today != e.risk_events_today {
             return Err(Divergence {
                 date: e.date,
@@ -234,7 +256,12 @@ mod tests {
 
     #[test]
     fn planned_order_accounted_for_by_matching_fill() {
-        let planned = Order { symbol: Symbol::from("A"), side: Side::Buy, shares: 100.0, signal_date: d(2024, 1, 1) };
+        let planned = Order {
+            symbol: Symbol::from("A"),
+            side: Side::Buy,
+            shares: 100.0,
+            signal_date: d(2024, 1, 1),
+        };
         let result = RunResult {
             fills: vec![qb_core::Fill {
                 symbol: Symbol::from("A"),
@@ -246,13 +273,23 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(planned_order_is_accounted_for(&planned, d(2024, 1, 2), d(2024, 1, 1), &result));
+        assert!(planned_order_is_accounted_for(
+            &planned,
+            d(2024, 1, 2),
+            d(2024, 1, 1),
+            &result
+        ));
     }
 
     #[test]
     fn planned_order_accounted_for_when_shrunk_by_lot_rounding() {
         // 计划 105 股，实际因整手规则只成交了 100 股——仍然算"如期成交"，不是分歧。
-        let planned = Order { symbol: Symbol::from("A"), side: Side::Buy, shares: 105.0, signal_date: d(2024, 1, 1) };
+        let planned = Order {
+            symbol: Symbol::from("A"),
+            side: Side::Buy,
+            shares: 105.0,
+            signal_date: d(2024, 1, 1),
+        };
         let result = RunResult {
             fills: vec![qb_core::Fill {
                 symbol: Symbol::from("A"),
@@ -264,28 +301,58 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(planned_order_is_accounted_for(&planned, d(2024, 1, 2), d(2024, 1, 1), &result));
+        assert!(planned_order_is_accounted_for(
+            &planned,
+            d(2024, 1, 2),
+            d(2024, 1, 1),
+            &result
+        ));
     }
 
     #[test]
     fn planned_order_accounted_for_by_matching_rejection() {
-        let planned = Order { symbol: Symbol::from("A"), side: Side::Buy, shares: 100.0, signal_date: d(2024, 1, 1) };
+        let planned = Order {
+            symbol: Symbol::from("A"),
+            side: Side::Buy,
+            shares: 100.0,
+            signal_date: d(2024, 1, 1),
+        };
         let result = RunResult {
             rejections: vec![qb_core::Rejection {
-                order: Order { symbol: Symbol::from("A"), side: Side::Buy, shares: 100.0, signal_date: d(2024, 1, 1) },
+                order: Order {
+                    symbol: Symbol::from("A"),
+                    side: Side::Buy,
+                    shares: 100.0,
+                    signal_date: d(2024, 1, 1),
+                },
                 reason: "停牌".to_string(),
                 reason_kind: qb_core::RejectReason::Halt,
                 date: d(2024, 1, 2),
             }],
             ..Default::default()
         };
-        assert!(planned_order_is_accounted_for(&planned, d(2024, 1, 2), d(2024, 1, 1), &result));
+        assert!(planned_order_is_accounted_for(
+            &planned,
+            d(2024, 1, 2),
+            d(2024, 1, 1),
+            &result
+        ));
     }
 
     #[test]
     fn planned_order_not_accounted_for_when_nothing_matches() {
-        let planned = Order { symbol: Symbol::from("A"), side: Side::Buy, shares: 100.0, signal_date: d(2024, 1, 1) };
+        let planned = Order {
+            symbol: Symbol::from("A"),
+            side: Side::Buy,
+            shares: 100.0,
+            signal_date: d(2024, 1, 1),
+        };
         let result = RunResult::default();
-        assert!(!planned_order_is_accounted_for(&planned, d(2024, 1, 2), d(2024, 1, 1), &result));
+        assert!(!planned_order_is_accounted_for(
+            &planned,
+            d(2024, 1, 2),
+            d(2024, 1, 1),
+            &result
+        ));
     }
 }

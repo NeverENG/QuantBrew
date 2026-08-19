@@ -261,30 +261,50 @@ enum PaperAction {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Run { config, out, library } => run_cmd(&config, out.as_deref(), library.as_deref()),
+        Command::Run {
+            config,
+            out,
+            library,
+        } => run_cmd(&config, out.as_deref(), library.as_deref()),
         Command::Check { csv_path, lenient } => check_cmd(&csv_path, lenient),
         Command::Schema => schema_cmd(),
         Command::Library { dir } => library::library_cmd(&dir),
-        Command::Walkforward { config, out } => walkforward::walkforward_cmd(&config, out.as_deref()),
+        Command::Walkforward { config, out } => {
+            walkforward::walkforward_cmd(&config, out.as_deref())
+        }
         Command::Paper { action } => match action {
             PaperAction::Init { config } => paper::init_cmd(&config),
-            PaperAction::Step { config, as_of, rebase } => paper::step_cmd(&config, as_of, rebase),
+            PaperAction::Step {
+                config,
+                as_of,
+                rebase,
+            } => paper::step_cmd(&config, as_of, rebase),
             PaperAction::Status { config } => paper::status_cmd(&config),
         },
-        Command::AddSymbol { codes, confirm_events } => add_symbol::add_symbol_cmd(&codes, confirm_events),
+        Command::AddSymbol {
+            codes,
+            confirm_events,
+        } => add_symbol::add_symbol_cmd(&codes, confirm_events),
         // `Path::new(".")`：跟改造前的相对路径行为完全一致（生产运行约定 CWD=仓库
         // 根目录，同 `add-symbol`/`paper` 等既有命令）；测试侧不再需要
         // `set_current_dir`，直接传临时目录，见 crates/qb-cli/src/notify.rs 模块
         // 文档。
         Command::Notify { action } => match action {
-            NotifyAction::Set { r#type, url, secret } => notify::set_cmd(Path::new("."), &r#type, &url, secret.as_deref()),
+            NotifyAction::Set {
+                r#type,
+                url,
+                secret,
+            } => notify::set_cmd(Path::new("."), &r#type, &url, secret.as_deref()),
             NotifyAction::Show => notify::show_cmd(Path::new(".")),
             NotifyAction::Test => notify::test_cmd(Path::new(".")),
             NotifyAction::Off { yes } => notify::off_cmd(Path::new("."), yes),
         },
-        Command::Evaluate { recommendations, top, confirm_events, library } => {
-            evaluate::evaluate_cmd(&recommendations, top, confirm_events, library.as_deref())
-        }
+        Command::Evaluate {
+            recommendations,
+            top,
+            confirm_events,
+            library,
+        } => evaluate::evaluate_cmd(&recommendations, top, confirm_events, library.as_deref()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -293,7 +313,10 @@ fn main() -> ExitCode {
             // SPEC-M11-增量.md §1："错误红"——同 `run` 报告表一样，只在 stderr 真的是
             // TTY 且没设 NO_COLOR 时上色（`color::stderr_colorize()`，不是 stdout 的
             // 判断，见该函数文档：两个流要独立探测）。
-            eprintln!("{}", color::error(&format!("Error: {e:#}"), color::stderr_colorize()));
+            eprintln!(
+                "{}",
+                color::error(&format!("Error: {e:#}"), color::stderr_colorize())
+            );
             ExitCode::FAILURE
         }
     }
@@ -304,14 +327,25 @@ fn main() -> ExitCode {
 /// -> `510300`），不要求用户额外传参数，跟 `quantbrew run` 从 `data.files` 的 key
 /// 拿到的品种名是同一套约定（`{symbol}_daily.csv`/`{symbol}_events.csv`）。
 fn check_cmd(csv_path: &std::path::Path, lenient: bool) -> anyhow::Result<()> {
-    let mode = if lenient { CheckMode::Lenient } else { CheckMode::Strict };
+    let mode = if lenient {
+        CheckMode::Lenient
+    } else {
+        CheckMode::Strict
+    };
     let symbol = symbol_from_bars_path(csv_path);
     let summary = qb_data::check_symbol_files(&symbol, csv_path, mode)
         .with_context(|| format!("质检 {} 失败", csv_path.display()))?;
-    println!("OK: {} 行行情通过质检: {}", summary.bars_rows, csv_path.display());
+    println!(
+        "OK: {} 行行情通过质检: {}",
+        summary.bars_rows,
+        csv_path.display()
+    );
     match summary.events {
         Some((events_path, rows)) => {
-            println!("OK: {rows} 行公司行为事件通过质检（含 daily↔events 交叉检查）: {}", events_path.display());
+            println!(
+                "OK: {rows} 行公司行为事件通过质检（含 daily↔events 交叉检查）: {}",
+                events_path.display()
+            );
         }
         None => {
             let events_path = qb_data::derive_events_path(csv_path);
@@ -330,7 +364,10 @@ fn check_cmd(csv_path: &std::path::Path, lenient: bool) -> anyhow::Result<()> {
 /// 严格一致——`quantbrew check` 本来就是单文件独立质检，不需要 `data.files` 里的
 /// 权威品种名）。
 fn symbol_from_bars_path(path: &std::path::Path) -> Symbol {
-    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
     let name = stem.strip_suffix("_daily").unwrap_or(&stem);
     Symbol::from(name)
 }
@@ -340,7 +377,11 @@ fn schema_cmd() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library: Option<&std::path::Path>) -> anyhow::Result<()> {
+fn run_cmd(
+    config_path: &std::path::Path,
+    out: Option<&std::path::Path>,
+    library: Option<&std::path::Path>,
+) -> anyhow::Result<()> {
     let cfg = config::load_config(config_path)
         .with_context(|| format!("加载配置 {} 失败", config_path.display()))?;
 
@@ -357,19 +398,24 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library
         .map(|(sym, path)| (Symbol::from(sym.clone()), path.clone()))
         .collect();
 
-    let market_data = qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref()).with_context(|| {
-        let paths: Vec<String> = files.values().map(|p| p.display().to_string()).collect();
-        format!(
-            "加载行情数据失败（配置 {} 中声明的数据文件: {}）。\
+    let market_data =
+        qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref())
+            .with_context(|| {
+                let paths: Vec<String> = files.values().map(|p| p.display().to_string()).collect();
+                format!(
+                    "加载行情数据失败（配置 {} 中声明的数据文件: {}）。\
             下一步：确认这些路径存在、且是相对于当前工作目录（不是配置文件所在目录）——\
             可以先用 `quantbrew check <路径>` 单独质检某一个文件，缩小问题范围",
-            config_path.display(),
-            paths.join(", ")
-        )
-    })?;
+                    config_path.display(),
+                    paths.join(", ")
+                )
+            })?;
 
     if market_data.dates().is_empty() {
-        anyhow::bail!("行情数据为空（配置 {} 未产出任何交易日）", config_path.display());
+        anyhow::bail!(
+            "行情数据为空（配置 {} 未产出任何交易日）",
+            config_path.display()
+        );
     }
 
     // 已经在 validate_config 里确认过 cfg.strategy.is_some()，这里 expect 不是新增的
@@ -378,8 +424,22 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library
         .strategy
         .as_ref()
         .expect("validate_config 已确认 [strategy] 存在");
-    let strategy_result = backtest::run_backtest(&cfg, &market_data, strat_cfg, "strategy", None, backtest::Role::Strategy)?;
-    let benchmark_result = backtest::run_backtest(&cfg, &market_data, &cfg.benchmark, "benchmark", None, backtest::Role::Benchmark)?;
+    let strategy_result = backtest::run_backtest(
+        &cfg,
+        &market_data,
+        strat_cfg,
+        "strategy",
+        None,
+        backtest::Role::Strategy,
+    )?;
+    let benchmark_result = backtest::run_backtest(
+        &cfg,
+        &market_data,
+        &cfg.benchmark,
+        "benchmark",
+        None,
+        backtest::Role::Benchmark,
+    )?;
 
     let report = qb_report::build_report(&strategy_result, &benchmark_result);
     // SPEC-M11-增量.md §1/§3/§5：着色只在 stdout 真的是 TTY 且没设 NO_COLOR 时才发生
@@ -434,7 +494,13 @@ fn run_cmd(config_path: &std::path::Path, out: Option<&std::path::Path>, library
             first_date: dates.first().copied(),
             last_date: dates.last().copied(),
         };
-        library::write_to_library(lib_dir, strat_cfg, data_summary, report.strategy_metrics.clone(), &report_json)?;
+        library::write_to_library(
+            lib_dir,
+            strat_cfg,
+            data_summary,
+            report.strategy_metrics.clone(),
+            &report_json,
+        )?;
     }
 
     Ok(())

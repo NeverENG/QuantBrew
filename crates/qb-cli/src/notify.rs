@@ -68,7 +68,8 @@ fn read_channels(base_dir: &Path) -> anyhow::Result<Vec<NotifyChannel>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("读取 {} 失败: {e}", path.display()))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| anyhow::anyhow!("读取 {} 失败: {e}", path.display()))?;
     let parsed: NotifyConfigFile = serde_json::from_str(&text).map_err(|e| {
         anyhow::anyhow!(
             "解析 {} 失败: {e}。下一步：这个文件应该是 paper_notify.py 能读的 JSON（单个对象或对象数组），\
@@ -129,7 +130,9 @@ pub fn set_cmd(base_dir: &Path, kind: &str, url: &str, secret: Option<&str>) -> 
         );
     }
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        anyhow::bail!("非法的 --url（必须以 http:// 或 https:// 开头）。下一步：检查是不是漏了协议前缀。");
+        anyhow::bail!(
+            "非法的 --url（必须以 http:// 或 https:// 开头）。下一步：检查是不是漏了协议前缀。"
+        );
     }
 
     let channel = NotifyChannel {
@@ -139,7 +142,8 @@ pub fn set_cmd(base_dir: &Path, kind: &str, url: &str, secret: Option<&str>) -> 
     };
     let json = serde_json::to_string_pretty(&channel).context_msg("序列化配置失败")?;
     let path = notify_config_path(base_dir);
-    std::fs::write(&path, format!("{json}\n")).map_err(|e| anyhow::anyhow!("写入 {} 失败: {e}", path.display()))?;
+    std::fs::write(&path, format!("{json}\n"))
+        .map_err(|e| anyhow::anyhow!("写入 {} 失败: {e}", path.display()))?;
     set_permissions_600(&path)?;
 
     println!("已写入 {}（权限已设为 600）：", path.display());
@@ -154,7 +158,8 @@ pub fn set_cmd(base_dir: &Path, kind: &str, url: &str, secret: Option<&str>) -> 
 fn set_permissions_600(path: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let perms = std::fs::Permissions::from_mode(0o600);
-    std::fs::set_permissions(path, perms).map_err(|e| anyhow::anyhow!("设置 {} 权限为 600 失败: {e}", path.display()))
+    std::fs::set_permissions(path, perms)
+        .map_err(|e| anyhow::anyhow!("设置 {} 权限为 600 失败: {e}", path.display()))
 }
 
 #[cfg(not(unix))]
@@ -169,10 +174,16 @@ pub fn show_cmd(base_dir: &Path) -> anyhow::Result<()> {
     require_repo_root(base_dir)?;
     let channels = read_channels(base_dir)?;
     if channels.is_empty() {
-        println!("未配置任何通知渠道。下一步：`quantbrew notify set --type <feishu|dingtalk|bark|generic> --url <URL>`");
+        println!(
+            "未配置任何通知渠道。下一步：`quantbrew notify set --type <feishu|dingtalk|bark|generic> --url <URL>`"
+        );
         return Ok(());
     }
-    println!("已配置 {} 个通知渠道（{}）：", channels.len(), notify_config_path(base_dir).display());
+    println!(
+        "已配置 {} 个通知渠道（{}）：",
+        channels.len(),
+        notify_config_path(base_dir).display()
+    );
     for (i, ch) in channels.iter().enumerate() {
         println!("  [{}] type: {}", i + 1, ch.kind);
         println!("      url:  {}", mask_url(&ch.url));
@@ -193,13 +204,18 @@ pub fn off_cmd(base_dir: &Path, yes: bool) -> anyhow::Result<()> {
     }
     let channels = read_channels(base_dir).unwrap_or_default();
     if !yes {
-        println!("将删除 {}，当前包含 {} 个渠道：", path.display(), channels.len());
+        println!(
+            "将删除 {}，当前包含 {} 个渠道：",
+            path.display(),
+            channels.len()
+        );
         for ch in &channels {
             println!("  - type: {}  url: {}", ch.kind, mask_url(&ch.url));
         }
         anyhow::bail!("未加 --yes，不会真的删除。下一步：确认无误后加 `--yes` 重跑。");
     }
-    std::fs::remove_file(&path).map_err(|e| anyhow::anyhow!("删除 {} 失败: {e}", path.display()))?;
+    std::fs::remove_file(&path)
+        .map_err(|e| anyhow::anyhow!("删除 {} 失败: {e}", path.display()))?;
     println!("已删除 {}。", path.display());
     Ok(())
 }
@@ -230,8 +246,7 @@ pub fn test_cmd(base_dir: &Path) -> anyhow::Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() / 86_400)
         .unwrap_or(0) as i64;
-    let today = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)
-        .expect("1970-01-01 是合法日期")
+    let today = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("1970-01-01 是合法日期")
         + chrono::Duration::days(unix_days);
     let fake_entry = serde_json::json!({
         "date": today.format("%Y-%m-%d").to_string(),
@@ -245,9 +260,13 @@ pub fn test_cmd(base_dir: &Path) -> anyhow::Result<()> {
         "data_fingerprint": "quantbrew-notify-test",
         "benchmark_equity": serde_json::Value::Null,
     });
-    let tmp_ledger = std::env::temp_dir().join(format!("quantbrew-notify-test-{}.jsonl", std::process::id()));
+    let tmp_ledger = std::env::temp_dir().join(format!(
+        "quantbrew-notify-test-{}.jsonl",
+        std::process::id()
+    ));
     {
-        let mut f = std::fs::File::create(&tmp_ledger).map_err(|e| anyhow::anyhow!("创建临时台账文件失败: {e}"))?;
+        let mut f = std::fs::File::create(&tmp_ledger)
+            .map_err(|e| anyhow::anyhow!("创建临时台账文件失败: {e}"))?;
         writeln!(f, "{fake_entry}").map_err(|e| anyhow::anyhow!("写入临时台账文件失败: {e}"))?;
     }
 
@@ -280,7 +299,11 @@ pub fn test_cmd(base_dir: &Path) -> anyhow::Result<()> {
     // 的调试信息）用户可以自己直接跑 `python3 scripts/paper_notify.py ...`——那是
     // 用户自己主动选择在自己的终端里看，不是 `quantbrew` 替他打印出来。
     let ok = output.status.success();
-    println!("测试消息{}发送到 {} 个渠道：", if ok { "已" } else { "尝试" }, channels.len());
+    println!(
+        "测试消息{}发送到 {} 个渠道：",
+        if ok { "已" } else { "尝试" },
+        channels.len()
+    );
     for ch in &channels {
         println!("  - type: {}  url: {}", ch.kind, mask_url(&ch.url));
     }
@@ -320,9 +343,17 @@ mod tests {
     /// 并行跑，第一版曾经用它 + `Mutex` 序列化"糊"过去，根本修法是让"从哪个目录找
     /// 配置"变成显式参数——这个测试模块因此不需要任何跨测试的锁）。
     fn scratch_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("qb-notify-test-{tag}-{}-{}", std::process::id(), scratch_seq()));
+        let dir = std::env::temp_dir().join(format!(
+            "qb-notify-test-{tag}-{}-{}",
+            std::process::id(),
+            scratch_seq()
+        ));
         std::fs::create_dir_all(dir.join("scripts")).unwrap();
-        std::fs::write(paper_notify_script_path(&dir), "# stub for require_repo_root").unwrap();
+        std::fs::write(
+            paper_notify_script_path(&dir),
+            "# stub for require_repo_root",
+        )
+        .unwrap();
         dir
     }
 
@@ -336,7 +367,10 @@ mod tests {
 
     #[test]
     fn mask_url_shows_only_last_8_chars() {
-        assert_eq!(mask_url("https://open.feishu.cn/open-apis/bot/v2/hook/1234567890abcdef"), "...90abcdef");
+        assert_eq!(
+            mask_url("https://open.feishu.cn/open-apis/bot/v2/hook/1234567890abcdef"),
+            "...90abcdef"
+        );
     }
 
     #[test]
@@ -346,7 +380,10 @@ mod tests {
 
     #[test]
     fn mask_secret_never_reveals_content() {
-        assert_eq!(mask_secret(&Some("supersecret".to_string())), "已设置（打码）");
+        assert_eq!(
+            mask_secret(&Some("supersecret".to_string())),
+            "已设置（打码）"
+        );
         assert_eq!(mask_secret(&None), "未设置");
         assert_eq!(mask_secret(&Some(String::new())), "未设置");
     }
@@ -396,7 +433,13 @@ mod tests {
     fn set_then_show_round_trips_and_masks_output() {
         let dir = scratch_dir("roundtrip");
 
-        set_cmd(&dir, "feishu", "https://open.feishu.cn/open-apis/bot/v2/hook/abcdef1234567890", Some("mysecret")).unwrap();
+        set_cmd(
+            &dir,
+            "feishu",
+            "https://open.feishu.cn/open-apis/bot/v2/hook/abcdef1234567890",
+            Some("mysecret"),
+        )
+        .unwrap();
         let channels = read_channels(&dir).unwrap();
         assert_eq!(channels.len(), 1);
         assert_eq!(channels[0].kind, "feishu");
@@ -405,7 +448,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(notify_config_path(&dir)).unwrap().permissions().mode();
+            let mode = std::fs::metadata(notify_config_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600, "文件权限应该是 600");
         }
 

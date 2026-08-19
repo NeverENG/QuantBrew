@@ -90,7 +90,11 @@ mod tests {
         let sigs = strat.on_session_close(&ctx);
         assert_eq!(sigs.len(), 3);
         for sig in &sigs {
-            assert!((sig.target_weight - 0.1).abs() < 1e-9, "应为 weight/N=1.0/10=0.1，got {}", sig.target_weight);
+            assert!(
+                (sig.target_weight - 0.1).abs() < 1e-9,
+                "应为 weight/N=1.0/10=0.1，got {}",
+                sig.target_weight
+            );
         }
     }
 

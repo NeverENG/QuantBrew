@@ -1,4 +1,4 @@
-use qb_core::{Bar, Order, Position, RejectReason, Side, TradingRules, Validated, EPS};
+use qb_core::{Bar, EPS, Order, Position, RejectReason, Side, TradingRules, Validated};
 
 /// A股规则：整手（默认 100 股）、涨跌停（默认 ±9.9%）、T+1 可卖检查。
 ///
@@ -60,7 +60,10 @@ impl TradingRules for AShareRules {
         match order.side {
             Side::Buy => {
                 if order.shares <= EPS {
-                    return Validated::Reject(RejectReason::NonPositiveShares, "买入数量非正".to_string());
+                    return Validated::Reject(
+                        RejectReason::NonPositiveShares,
+                        "买入数量非正".to_string(),
+                    );
                 }
                 let lots = (order.shares / self.lot_size).floor();
                 let rounded = lots * self.lot_size;
@@ -89,10 +92,16 @@ impl TradingRules for AShareRules {
             }
             Side::Sell => {
                 let Some(pos) = position else {
-                    return Validated::Reject(RejectReason::NoPosition, "卖出被拒：当前无持仓".to_string());
+                    return Validated::Reject(
+                        RejectReason::NoPosition,
+                        "卖出被拒：当前无持仓".to_string(),
+                    );
                 };
                 if order.shares <= EPS {
-                    return Validated::Reject(RejectReason::NonPositiveShares, "卖出数量非正".to_string());
+                    return Validated::Reject(
+                        RejectReason::NonPositiveShares,
+                        "卖出数量非正".to_string(),
+                    );
                 }
                 if order.shares > pos.sellable + EPS {
                     return Validated::Reject(

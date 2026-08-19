@@ -68,7 +68,8 @@ pub fn append_entry(path: &Path, entry: &LedgerEntry) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent)
             .map_err(|e| anyhow::anyhow!("创建台账目录 {} 失败: {e}", parent.display()))?;
     }
-    let line = serde_json::to_string(entry).map_err(|e| anyhow::anyhow!("序列化台账记录失败: {e}"))?;
+    let line =
+        serde_json::to_string(entry).map_err(|e| anyhow::anyhow!("序列化台账记录失败: {e}"))?;
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -88,11 +89,13 @@ pub fn write_ledger(path: &Path, entries: &[LedgerEntry]) -> anyhow::Result<()> 
     }
     let mut buf = String::new();
     for entry in entries {
-        let line = serde_json::to_string(entry).map_err(|e| anyhow::anyhow!("序列化台账记录失败: {e}"))?;
+        let line =
+            serde_json::to_string(entry).map_err(|e| anyhow::anyhow!("序列化台账记录失败: {e}"))?;
         buf.push_str(&line);
         buf.push('\n');
     }
-    std::fs::write(path, buf).map_err(|e| anyhow::anyhow!("写入台账 {} 失败: {e}", path.display()))?;
+    std::fs::write(path, buf)
+        .map_err(|e| anyhow::anyhow!("写入台账 {} 失败: {e}", path.display()))?;
     Ok(())
 }
 
@@ -120,14 +123,18 @@ mod tests {
     }
 
     fn tmp_path(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("qb-cli-ledger-test-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("qb-cli-ledger-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("ledger.jsonl")
     }
 
     #[test]
     fn read_ledger_returns_empty_vec_when_file_missing() {
-        let path = tmp_path("missing").parent().unwrap().join("does-not-exist.jsonl");
+        let path = tmp_path("missing")
+            .parent()
+            .unwrap()
+            .join("does-not-exist.jsonl");
         let entries = read_ledger(&path).unwrap();
         assert!(entries.is_empty());
     }

@@ -43,7 +43,10 @@ pub fn load_bars_csv(path: &Path, mode: CheckMode) -> Result<Vec<Bar>, DataError
             Ok(r) => r,
             Err(e) => {
                 if mode == CheckMode::Lenient {
-                    eprintln!("warning: {}:{line}: CSV 解析错误，已跳过: {e}", path.display());
+                    eprintln!(
+                        "warning: {}:{line}: CSV 解析错误，已跳过: {e}",
+                        path.display()
+                    );
                     continue;
                 }
                 return Err(DataError::Parse {
@@ -205,7 +208,8 @@ mod tests {
     #[test]
     fn loads_valid_csv() {
         let path = tmp_path("valid.csv");
-        let bars = qb_testkit::random_walk_bars(20, 1, NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(), 10.0);
+        let bars =
+            qb_testkit::random_walk_bars(20, 1, NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(), 10.0);
         write_bars_csv(&path, &bars).unwrap();
         let loaded = load_bars_csv(&path, CheckMode::Strict).unwrap();
         assert_eq!(loaded.len(), 20);
@@ -224,7 +228,10 @@ mod tests {
         let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(":3:"), "错误信息应包含行号 3，实际: {msg}");
-        assert!(msg.contains("递增"), "错误信息应指出日期未递增，实际: {msg}");
+        assert!(
+            msg.contains("递增"),
+            "错误信息应指出日期未递增，实际: {msg}"
+        );
         std::fs::remove_file(&path).ok();
     }
 
@@ -241,7 +248,10 @@ mod tests {
         let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(":3:"), "错误信息应包含行号 3，实际: {msg}");
-        assert!(msg.contains("OHLC"), "错误信息应指出 OHLC 不一致，实际: {msg}");
+        assert!(
+            msg.contains("OHLC"),
+            "错误信息应指出 OHLC 不一致，实际: {msg}"
+        );
         std::fs::remove_file(&path).ok();
     }
 
@@ -275,8 +285,14 @@ mod tests {
         let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(":3:"), "错误信息应包含行号 3，实际: {msg}");
-        assert!(msg.contains("价格非正"), "错误信息应指出价格非正，实际: {msg}");
-        assert!(msg.contains("open=-1"), "错误信息应包含具体字段值，实际: {msg}");
+        assert!(
+            msg.contains("价格非正"),
+            "错误信息应指出价格非正，实际: {msg}"
+        );
+        assert!(
+            msg.contains("open=-1"),
+            "错误信息应包含具体字段值，实际: {msg}"
+        );
         std::fs::remove_file(&path).ok();
     }
 
@@ -304,11 +320,20 @@ mod tests {
 
         let err = load_bars_csv(&path, CheckMode::Strict).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("adj_close"), "错误信息应指出缺少 adj_close 字段，实际: {msg}");
+        assert!(
+            msg.contains("adj_close"),
+            "错误信息应指出缺少 adj_close 字段，实际: {msg}"
+        );
         // SPEC-M5.5-打磨.md §4："数据文件缺列（旧 v1 格式）时的错误要明确指出这是
         // M2 之前的旧格式，用 scripts/ 管道重新生成"。
-        assert!(msg.contains("M2 之前"), "错误信息应指出这是 M2 之前的旧格式，实际: {msg}");
-        assert!(msg.contains("scripts/"), "错误信息应指向 scripts/ 数据管道，实际: {msg}");
+        assert!(
+            msg.contains("M2 之前"),
+            "错误信息应指出这是 M2 之前的旧格式，实际: {msg}"
+        );
+        assert!(
+            msg.contains("scripts/"),
+            "错误信息应指向 scripts/ 数据管道，实际: {msg}"
+        );
         std::fs::remove_file(&path).ok();
     }
 

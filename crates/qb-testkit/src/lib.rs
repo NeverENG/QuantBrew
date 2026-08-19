@@ -106,7 +106,14 @@ pub fn random_walk_bars(n: usize, seed: u64, start_date: NaiveDate, start_price:
 pub fn write_bars_csv(path: &Path, bars: &[Bar]) -> std::io::Result<()> {
     let mut wtr = csv::Writer::from_path(path)?;
     wtr.write_record([
-        "date", "open", "high", "low", "close", "volume", "amount", "adj_close",
+        "date",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "amount",
+        "adj_close",
     ])?;
     for b in bars {
         wtr.write_record([
@@ -156,8 +163,22 @@ impl ScriptedStrategy {
         }
     }
 
-    pub fn single(name: impl Into<String>, date: NaiveDate, symbol: Symbol, target_weight: f64) -> Self {
-        Self::new(name, vec![(date, vec![Signal { symbol, target_weight }])])
+    pub fn single(
+        name: impl Into<String>,
+        date: NaiveDate,
+        symbol: Symbol,
+        target_weight: f64,
+    ) -> Self {
+        Self::new(
+            name,
+            vec![(
+                date,
+                vec![Signal {
+                    symbol,
+                    target_weight,
+                }],
+            )],
+        )
     }
 }
 

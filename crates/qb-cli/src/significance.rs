@@ -199,14 +199,26 @@ pub fn bootstrap_ci(daily_excess: &[f64], samples: usize, seed: u64) -> Option<B
     }
 
     excess_dist.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let ci90_annualized_excess = (percentile(&excess_dist, 0.05), percentile(&excess_dist, 0.95));
-    let ci95_annualized_excess = (percentile(&excess_dist, 0.025), percentile(&excess_dist, 0.975));
+    let ci90_annualized_excess = (
+        percentile(&excess_dist, 0.05),
+        percentile(&excess_dist, 0.95),
+    );
+    let ci95_annualized_excess = (
+        percentile(&excess_dist, 0.025),
+        percentile(&excess_dist, 0.975),
+    );
 
     let (ci90_sharpe, ci95_sharpe) = if sharpe_dist.len() >= 2 {
         sharpe_dist.sort_by(|a, b| a.partial_cmp(b).unwrap());
         (
-            Some((percentile(&sharpe_dist, 0.05), percentile(&sharpe_dist, 0.95))),
-            Some((percentile(&sharpe_dist, 0.025), percentile(&sharpe_dist, 0.975))),
+            Some((
+                percentile(&sharpe_dist, 0.05),
+                percentile(&sharpe_dist, 0.95),
+            )),
+            Some((
+                percentile(&sharpe_dist, 0.025),
+                percentile(&sharpe_dist, 0.975),
+            )),
         )
     } else {
         (None, None)
@@ -249,7 +261,11 @@ pub struct RealityCheckResult {
 /// "各自完整 OOS 化"（不做窗口内选参，每组参数独立地在全部测试窗口上跑一遍再拼接）
 /// 的配对逐日超额收益序列；调用方保证所有候选同长（同一组测试窗口边界拼出来的，
 /// 天然同长——长度不一致时本函数返回 `None`，不给一个可能对错了位的误导性结果）。
-pub fn reality_check(candidate_daily_excess: &[Vec<f64>], samples: usize, seed: u64) -> Option<RealityCheckResult> {
+pub fn reality_check(
+    candidate_daily_excess: &[Vec<f64>],
+    samples: usize,
+    seed: u64,
+) -> Option<RealityCheckResult> {
     let k = candidate_daily_excess.len();
     if k == 0 || samples == 0 {
         return None;
@@ -290,7 +306,8 @@ pub fn reality_check(candidate_daily_excess: &[Vec<f64>], samples: usize, seed: 
             // 去中心化：先减去自己的观测均值再重采样均值——把 H0（真实均值 <= 0）
             // 显式加进重采样分布，这是让 bootstrap 变成假设检验（而不只是百分位法
             // 置信区间）的关键一步（White Reality Check 原始方法）。
-            let resampled_mean: f64 = idx_buf.iter().map(|&i| series[i] - mk).sum::<f64>() / n as f64;
+            let resampled_mean: f64 =
+                idx_buf.iter().map(|&i| series[i] - mk).sum::<f64>() / n as f64;
             if ki == best_idx {
                 best_star = resampled_mean;
             }
@@ -500,10 +517,15 @@ mod tests {
 
     #[test]
     fn bootstrap_ci_is_byte_deterministic_given_same_seed() {
-        let data: Vec<f64> = (0..300).map(|i| ((i * 37 % 11) as f64 - 5.0) / 100.0).collect();
+        let data: Vec<f64> = (0..300)
+            .map(|i| ((i * 37 % 11) as f64 - 5.0) / 100.0)
+            .collect();
         let r1 = bootstrap_ci(&data, 500, 42).unwrap();
         let r2 = bootstrap_ci(&data, 500, 42).unwrap();
-        assert_eq!(r1.point_annualized_excess.to_bits(), r2.point_annualized_excess.to_bits());
+        assert_eq!(
+            r1.point_annualized_excess.to_bits(),
+            r2.point_annualized_excess.to_bits()
+        );
         assert_eq!(r1.ci90_annualized_excess, r2.ci90_annualized_excess);
         assert_eq!(r1.ci95_annualized_excess, r2.ci95_annualized_excess);
         assert_eq!(r1.p_excess_positive, r2.p_excess_positive);
@@ -511,15 +533,22 @@ mod tests {
 
     #[test]
     fn bootstrap_ci_different_seed_gives_different_distribution() {
-        let data: Vec<f64> = (0..300).map(|i| ((i * 37 % 11) as f64 - 5.0) / 100.0).collect();
+        let data: Vec<f64> = (0..300)
+            .map(|i| ((i * 37 % 11) as f64 - 5.0) / 100.0)
+            .collect();
         let r1 = bootstrap_ci(&data, 500, 1).unwrap();
         let r2 = bootstrap_ci(&data, 500, 2).unwrap();
-        assert_ne!(r1.ci95_annualized_excess, r2.ci95_annualized_excess, "不同种子不应该恰好给出完全相同的 CI");
+        assert_ne!(
+            r1.ci95_annualized_excess, r2.ci95_annualized_excess,
+            "不同种子不应该恰好给出完全相同的 CI"
+        );
     }
 
     #[test]
     fn bootstrap_ci_ci90_is_narrower_than_or_equal_to_ci95() {
-        let data: Vec<f64> = (0..500).map(|i| ((i * 53 % 23) as f64 - 11.0) / 200.0).collect();
+        let data: Vec<f64> = (0..500)
+            .map(|i| ((i * 53 % 23) as f64 - 11.0) / 200.0)
+            .collect();
         let r = bootstrap_ci(&data, 1000, 42).unwrap();
         assert!(r.ci90_annualized_excess.0 >= r.ci95_annualized_excess.0);
         assert!(r.ci90_annualized_excess.1 <= r.ci95_annualized_excess.1);
@@ -552,7 +581,10 @@ mod tests {
         let high: Vec<f64> = rng_data.iter().map(|x| x + 0.01).collect();
         let candidates = vec![low, rng_data.clone(), high];
         let r = reality_check(&candidates, 300, 42).unwrap();
-        assert_eq!(r.best_candidate_index, 2, "index2（high）均值最大，应该被选为最优");
+        assert_eq!(
+            r.best_candidate_index, 2,
+            "index2（high）均值最大，应该被选为最优"
+        );
     }
 
     #[test]
@@ -579,7 +611,9 @@ mod tests {
     #[test]
     fn reality_check_is_byte_deterministic_given_same_seed() {
         let mut lcg = Lcg::new(555);
-        let candidates: Vec<Vec<f64>> = (0..5).map(|_| (0..200).map(|_| (lcg.next_f64() - 0.5) * 0.02).collect()).collect();
+        let candidates: Vec<Vec<f64>> = (0..5)
+            .map(|_| (0..200).map(|_| (lcg.next_f64() - 0.5) * 0.02).collect())
+            .collect();
         let r1 = reality_check(&candidates, 400, 42).unwrap();
         let r2 = reality_check(&candidates, 400, 42).unwrap();
         assert_eq!(r1.p_corrected, r2.p_corrected);
@@ -650,7 +684,9 @@ mod tests {
             let data = synthetic_normal_returns(n_days, true_mean_daily, std_daily, data_seed);
             let bootstrap_seed = 42 + rep as u64; // 每次实验独立但确定性推出的种子
             let ci = bootstrap_ci(&data, bootstrap_samples, bootstrap_seed).unwrap();
-            if ci.ci95_annualized_excess.0 <= true_annualized && true_annualized <= ci.ci95_annualized_excess.1 {
+            if ci.ci95_annualized_excess.0 <= true_annualized
+                && true_annualized <= ci.ci95_annualized_excess.1
+            {
                 covered += 1;
             }
         }
@@ -691,7 +727,9 @@ mod tests {
 
     #[test]
     fn render_bootstrap_section_contains_key_numbers() {
-        let data: Vec<f64> = (0..300).map(|i| ((i * 37 % 11) as f64 - 5.0) / 100.0).collect();
+        let data: Vec<f64> = (0..300)
+            .map(|i| ((i * 37 % 11) as f64 - 5.0) / 100.0)
+            .collect();
         let ci = bootstrap_ci(&data, 500, 42).unwrap();
         let rendered = render_bootstrap_section(&ci);
         assert!(rendered.contains("显著性检验"));

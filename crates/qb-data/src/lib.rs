@@ -11,9 +11,9 @@ mod sanity;
 
 pub use error::DataError;
 pub use events::load_events_csv;
-pub use loader::{load_bars_csv, CheckMode};
+pub use loader::{CheckMode, load_bars_csv};
 pub use market_data::MarketData;
-pub use sanity::{check_sanity, SanityConfig};
+pub use sanity::{SanityConfig, check_sanity};
 
 // `derive_events_path`/`check_symbol_files`/`CheckSummary` 已经是本模块（`lib.rs`）
 // 自己定义的 `pub` 项，不需要额外 `pub use`——它们在 crate 根命名空间已经可见
@@ -104,7 +104,11 @@ pub struct CheckSummary {
 /// / `load_events_csv` / `warn_non_trading_ex_dates`），不是重新实现一遍质检逻辑——
 /// SPEC 原文明确要求"输出与 run 前置质检同一套代码路径"，两边分叉是比没有这个命令
 /// 更糟的结果（两套质检各查各的，用户会被不一致的结论误导）。
-pub fn check_symbol_files(symbol: &Symbol, bars_path: &Path, mode: CheckMode) -> Result<CheckSummary, DataError> {
+pub fn check_symbol_files(
+    symbol: &Symbol,
+    bars_path: &Path,
+    mode: CheckMode,
+) -> Result<CheckSummary, DataError> {
     let bars = load_bars_csv(bars_path, mode)?;
 
     let events_path = derive_events_path(bars_path);
@@ -149,7 +153,10 @@ mod tests {
 
     fn tmp_dir(name: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!("qb-data-load-market-data-test-{}-{name}", std::process::id()));
+        p.push(format!(
+            "qb-data-load-market-data-test-{}-{name}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&p).unwrap();
         p
     }
@@ -160,7 +167,8 @@ mod tests {
         let bars_path = dir.join("DDD_daily.csv");
         let events_path = dir.join("DDD_events.csv");
 
-        let bars = qb_testkit::random_walk_bars(10, 1, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+        let bars =
+            qb_testkit::random_walk_bars(10, 1, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
         qb_testkit::write_bars_csv(&bars_path, &bars).unwrap();
         let ex_date = bars[3].date;
         let events = vec![CorporateEvent {
@@ -184,7 +192,8 @@ mod tests {
     fn load_market_data_tolerates_missing_events_file() {
         let dir = tmp_dir("no-events");
         let bars_path = dir.join("EEE_daily.csv");
-        let bars = qb_testkit::random_walk_bars(5, 2, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+        let bars =
+            qb_testkit::random_walk_bars(5, 2, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
         qb_testkit::write_bars_csv(&bars_path, &bars).unwrap();
         // 故意不创建 EEE_events.csv。
 
@@ -203,12 +212,17 @@ mod tests {
     fn check_symbol_files_reports_none_when_events_file_missing() {
         let dir = tmp_dir("check-no-events");
         let bars_path = dir.join("FFF_daily.csv");
-        let bars = qb_testkit::random_walk_bars(8, 3, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+        let bars =
+            qb_testkit::random_walk_bars(8, 3, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
         qb_testkit::write_bars_csv(&bars_path, &bars).unwrap();
 
-        let summary = check_symbol_files(&Symbol::from("FFF"), &bars_path, CheckMode::Strict).unwrap();
+        let summary =
+            check_symbol_files(&Symbol::from("FFF"), &bars_path, CheckMode::Strict).unwrap();
         assert_eq!(summary.bars_rows, 8);
-        assert!(summary.events.is_none(), "没有 events 文件时应该是 None，不是错误");
+        assert!(
+            summary.events.is_none(),
+            "没有 events 文件时应该是 None，不是错误"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -218,7 +232,8 @@ mod tests {
         let dir = tmp_dir("check-with-events");
         let bars_path = dir.join("GGG_daily.csv");
         let events_path = dir.join("GGG_events.csv");
-        let bars = qb_testkit::random_walk_bars(8, 4, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+        let bars =
+            qb_testkit::random_walk_bars(8, 4, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
         qb_testkit::write_bars_csv(&bars_path, &bars).unwrap();
         let events = vec![CorporateEvent {
             symbol: Symbol::from("GGG"),
@@ -228,7 +243,8 @@ mod tests {
         }];
         qb_testkit::write_events_csv(&events_path, &events).unwrap();
 
-        let summary = check_symbol_files(&Symbol::from("GGG"), &bars_path, CheckMode::Strict).unwrap();
+        let summary =
+            check_symbol_files(&Symbol::from("GGG"), &bars_path, CheckMode::Strict).unwrap();
         assert_eq!(summary.bars_rows, 8);
         let (path, rows) = summary.events.expect("应该找到 events 文件");
         assert_eq!(path, events_path);
@@ -244,7 +260,8 @@ mod tests {
         let dir = tmp_dir("check-bad-events");
         let bars_path = dir.join("HHH_daily.csv");
         let events_path = dir.join("HHH_events.csv");
-        let bars = qb_testkit::random_walk_bars(5, 5, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
+        let bars =
+            qb_testkit::random_walk_bars(5, 5, NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 10.0);
         qb_testkit::write_bars_csv(&bars_path, &bars).unwrap();
         let mut f = std::fs::File::create(&events_path).unwrap();
         use std::io::Write as _;
@@ -252,7 +269,8 @@ mod tests {
         writeln!(f, "2024-01-03,-0.5,1.0").unwrap();
         drop(f);
 
-        let err = check_symbol_files(&Symbol::from("HHH"), &bars_path, CheckMode::Strict).unwrap_err();
+        let err =
+            check_symbol_files(&Symbol::from("HHH"), &bars_path, CheckMode::Strict).unwrap_err();
         assert!(err.to_string().contains("负"), "应该报出负分红错误: {err}");
 
         std::fs::remove_dir_all(&dir).ok();

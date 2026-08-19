@@ -39,14 +39,20 @@ impl MarketData {
     /// 保持 M1 时期已有调用点（黄金测试等，不涉及公司行为）不必改动。
     pub fn with_corporate_events(mut self, events: Vec<CorporateEvent>) -> Self {
         for ev in events {
-            self.corporate_events.entry(ev.ex_date).or_default().push(ev);
+            self.corporate_events
+                .entry(ev.ex_date)
+                .or_default()
+                .push(ev);
         }
         self
     }
 
     /// 某日待处理的公司行为事件（只读视图，引擎在开盘撮合之前消费）。
     pub fn corporate_events_on(&self, date: NaiveDate) -> &[CorporateEvent] {
-        self.corporate_events.get(&date).map(|v| v.as_slice()).unwrap_or(&[])
+        self.corporate_events
+            .get(&date)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 
     /// 全局交易日轴（升序）。
@@ -113,7 +119,10 @@ impl MarketData {
 
         let mut series: BTreeMap<Symbol, BTreeMap<NaiveDate, Bar>> = BTreeMap::new();
         for (symbol, per_symbol) in &self.series {
-            let sliced: BTreeMap<NaiveDate, Bar> = per_symbol.range(start..=end_inclusive).map(|(d, b)| (*d, *b)).collect();
+            let sliced: BTreeMap<NaiveDate, Bar> = per_symbol
+                .range(start..=end_inclusive)
+                .map(|(d, b)| (*d, *b))
+                .collect();
             series.insert(symbol.clone(), sliced);
         }
 
@@ -194,7 +203,10 @@ mod tests {
     #[test]
     fn slice_by_date_range_keeps_corporate_events_within_range() {
         let mut raw = BTreeMap::new();
-        raw.insert(Symbol::from("A"), vec![bar(d(2020, 1, 1), 1.0), bar(d(2020, 1, 2), 2.0)]);
+        raw.insert(
+            Symbol::from("A"),
+            vec![bar(d(2020, 1, 1), 1.0), bar(d(2020, 1, 2), 2.0)],
+        );
         let events = vec![qb_core::CorporateEvent {
             symbol: Symbol::from("A"),
             ex_date: d(2020, 1, 2),

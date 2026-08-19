@@ -13,7 +13,9 @@ struct History {
 
 impl History {
     fn new() -> Self {
-        History { buf: VecDeque::new() }
+        History {
+            buf: VecDeque::new(),
+        }
     }
 
     fn push(&mut self, capacity: usize, value: f64) {
@@ -146,7 +148,13 @@ impl Strategy for CsMomentum {
         //    top_k 排名集合"，跟原来直接 `.take(top_k)` 逐字节一致（见该模块的零回归
         //    测试）。
         let ranked: Vec<Symbol> = scored.iter().map(|(s, _)| s.clone()).collect();
-        let winners = self.selector.select(&ranked, self.top_k, self.rank_buffer, self.min_hold_days, current_day);
+        let winners = self.selector.select(
+            &ranked,
+            self.top_k,
+            self.rank_buffer,
+            self.min_hold_days,
+            current_day,
+        );
 
         // 4. 全池广播：池内每个"曾经出现过 bar"的标的都发一条信号——top_k 内的拿
         //    weight/top_k，其余一律清零（SPEC §3.1："池内其余标的 target_weight = 0"）。
@@ -159,7 +167,11 @@ impl Strategy for CsMomentum {
         self.history
             .keys()
             .map(|symbol| {
-                let target_weight = if winners.contains(symbol) { per_winner_weight } else { 0.0 };
+                let target_weight = if winners.contains(symbol) {
+                    per_winner_weight
+                } else {
+                    0.0
+                };
                 Signal {
                     symbol: symbol.clone(),
                     target_weight,
@@ -192,7 +204,11 @@ mod tests {
         }
     }
 
-    fn ctx_for<'a>(date: NaiveDate, bars: &'a BTreeMap<Symbol, Bar>, portfolio: &'a Portfolio) -> Ctx<'a> {
+    fn ctx_for<'a>(
+        date: NaiveDate,
+        bars: &'a BTreeMap<Symbol, Bar>,
+        portfolio: &'a Portfolio,
+    ) -> Ctx<'a> {
         Ctx {
             date,
             bars,
@@ -236,7 +252,11 @@ mod tests {
         // 路径：AAA 涨、BBB 跌、CCC 持平，d0/d1 铺垫历史，d2 才是分数分出高下的一天。
         let mut strat = CsMomentum::new(2, 1, 1, 0.9, 0, 0).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
-        let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+        let (aaa, bbb, ccc) = (
+            Symbol::from("AAA"),
+            Symbol::from("BBB"),
+            Symbol::from("CCC"),
+        );
         let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
 
         let mut bars0 = BTreeMap::new();
@@ -260,8 +280,14 @@ mod tests {
         let sigs = strat.on_session_close(&ctx_for(d2, &bars2, &portfolio));
 
         assert_eq!(sigs.len(), 3);
-        let by_symbol: BTreeMap<Symbol, f64> = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
-        assert!((by_symbol[&aaa] - 0.9).abs() < 1e-9, "AAA 动量最高应该入选 top_k=1");
+        let by_symbol: BTreeMap<Symbol, f64> = sigs
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
+        assert!(
+            (by_symbol[&aaa] - 0.9).abs() < 1e-9,
+            "AAA 动量最高应该入选 top_k=1"
+        );
         assert_eq!(by_symbol[&bbb], 0.0);
         assert_eq!(by_symbol[&ccc], 0.0);
     }
@@ -292,7 +318,10 @@ mod tests {
         bars2.insert(bbb.clone(), bar(11.0));
         let sigs = strat.on_session_close(&ctx_for(d2, &bars2, &portfolio));
 
-        let by_symbol: BTreeMap<Symbol, f64> = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
+        let by_symbol: BTreeMap<Symbol, f64> = sigs
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
         assert_eq!(by_symbol[&aaa], 1.0, "并列时应该选字典序更小的 AAA");
         assert_eq!(by_symbol[&bbb], 0.0);
     }
@@ -348,9 +377,15 @@ mod tests {
         let sigs2 = strat.on_session_close(&ctx_for(d2, &bars2, &portfolio));
         // BBB 今天没有 bar，不参与打分（不在 ctx.bars.keys() 里），但仍在
         // self.history 的 key 集合里，所以仍会被广播到，只是不可能是 winner -> 0。
-        assert!(sigs2.iter().any(|s| s.symbol == bbb && s.target_weight == 0.0));
         assert!(
-            !sigs2.iter().any(|s| s.symbol == aaa && s.target_weight == 0.0),
+            sigs2
+                .iter()
+                .any(|s| s.symbol == bbb && s.target_weight == 0.0)
+        );
+        assert!(
+            !sigs2
+                .iter()
+                .any(|s| s.symbol == aaa && s.target_weight == 0.0),
             "AAA 历史已满、且是唯一候选，top_k=2 应该让它入选拿到非零权重"
         );
 
@@ -363,7 +398,10 @@ mod tests {
         bars3.insert(aaa.clone(), bar(13.0));
         bars3.insert(bbb.clone(), bar(23.0));
         let sigs3 = strat.on_session_close(&ctx_for(d3, &bars3, &portfolio));
-        let by_symbol: BTreeMap<Symbol, f64> = sigs3.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
+        let by_symbol: BTreeMap<Symbol, f64> = sigs3
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
         // top_k=2，池内只有 AAA/BBB 两个标的，两个都应该入选（无论动量分是多少）。
         assert_eq!(by_symbol[&aaa], 0.5);
         assert_eq!(by_symbol[&bbb], 0.5);
@@ -387,7 +425,11 @@ mod tests {
     fn golden_rank_buffer_holds_through_boundary_oscillation_then_exits_when_truly_outranked() {
         let mut strat = CsMomentum::new(2, 1, 1, 1.0, 1, 0).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
-        let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+        let (aaa, bbb, ccc) = (
+            Symbol::from("AAA"),
+            Symbol::from("BBB"),
+            Symbol::from("CCC"),
+        );
 
         let a_prices = [10.0, 10.0, 11.0, 10.5, 9.0];
         let b_prices = [10.0, 10.0, 10.2, 11.0, 12.0];
@@ -402,7 +444,11 @@ mod tests {
             bars.insert(bbb.clone(), bar(b_prices[i]));
             bars.insert(ccc.clone(), bar(c_prices[i]));
             let sigs = strat.on_session_close(&ctx_for(date, &bars, &portfolio));
-            day_signals.push(sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect());
+            day_signals.push(
+                sigs.into_iter()
+                    .map(|s| (s.symbol, s.target_weight))
+                    .collect(),
+            );
         }
 
         // day2（下标2）：A 首次建仓，target_weight=1.0；B/C=0。
@@ -415,11 +461,17 @@ mod tests {
             day_signals[3][&aaa], 1.0,
             "day3: A 名次跌到第 2 但仍在 rank_buffer 允许的 top_2 内，不应该被换出"
         );
-        assert_eq!(day_signals[3][&bbb], 0.0, "day3: 排名第一的 B 不应该被换入——A 还在缓冲带内占着位置");
+        assert_eq!(
+            day_signals[3][&bbb], 0.0,
+            "day3: 排名第一的 B 不应该被换入——A 还在缓冲带内占着位置"
+        );
         assert_eq!(day_signals[3][&ccc], 0.0);
 
         // day4（下标4）：A 跌到第 3，超出 top_2，应该被换出；新赢家是当前排名第一的 C。
-        assert_eq!(day_signals[4][&aaa], 0.0, "day4: A 名次=3，超出 rank_buffer 的 top_2，应该被换出");
+        assert_eq!(
+            day_signals[4][&aaa], 0.0,
+            "day4: A 名次=3，超出 rank_buffer 的 top_2，应该被换出"
+        );
         assert_eq!(day_signals[4][&ccc], 1.0, "day4: C 排名第一，应该被换入");
         assert_eq!(day_signals[4][&bbb], 0.0);
     }
@@ -430,7 +482,11 @@ mod tests {
         // 证明"day3 不换"这个结果确实是 rank_buffer=1 造成的，不是数据本身凑巧的结果。
         let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
-        let (aaa, bbb, ccc) = (Symbol::from("AAA"), Symbol::from("BBB"), Symbol::from("CCC"));
+        let (aaa, bbb, ccc) = (
+            Symbol::from("AAA"),
+            Symbol::from("BBB"),
+            Symbol::from("CCC"),
+        );
 
         let a_prices = [10.0, 10.0, 11.0, 10.5, 9.0];
         let b_prices = [10.0, 10.0, 10.2, 11.0, 12.0];
@@ -446,10 +502,19 @@ mod tests {
             bars.insert(ccc.clone(), bar(c_prices[i]));
             let sigs = strat.on_session_close(&ctx_for(date, &bars, &portfolio));
             if i == 3 {
-                day3_sigs = sigs.into_iter().map(|s| (s.symbol, s.target_weight)).collect();
+                day3_sigs = sigs
+                    .into_iter()
+                    .map(|s| (s.symbol, s.target_weight))
+                    .collect();
             }
         }
-        assert_eq!(day3_sigs[&bbb], 1.0, "buffer=0：day3 应该立刻换成排名第一的 B");
-        assert_eq!(day3_sigs[&aaa], 0.0, "buffer=0：A 跌出 top_1 应该立刻被换出");
+        assert_eq!(
+            day3_sigs[&bbb], 1.0,
+            "buffer=0：day3 应该立刻换成排名第一的 B"
+        );
+        assert_eq!(
+            day3_sigs[&aaa], 0.0,
+            "buffer=0：A 跌出 top_1 应该立刻被换出"
+        );
     }
 }

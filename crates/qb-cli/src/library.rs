@@ -75,7 +75,8 @@ pub fn write_to_library(
     // 家族不会再影响 cs_momentum 自己的指纹（`fingerprint_v3_is_unaffected_by_a_
     // simulated_future_field...` 测试锁死这一点）。
     let relevant = relevant_params_value(strat_cfg);
-    let params_bytes = serde_json::to_vec(&relevant).context("序列化策略参数失败（用于计算指纹）")?;
+    let params_bytes =
+        serde_json::to_vec(&relevant).context("序列化策略参数失败（用于计算指纹）")?;
     let fingerprint = short_fingerprint(&params_bytes);
 
     let report_filename = format!("{}_{}_{}.json", strat_cfg.kind, fingerprint, run_at);
@@ -154,7 +155,15 @@ pub fn library_cmd(dir: &Path) -> anyhow::Result<()> {
 
 fn render_library_table(records: &[IndexRecord]) -> String {
     let headers = [
-        "策略", "标的", "参数摘要", "总收益", "Sharpe", "最大回撤", "费用比", "数据范围", "时间",
+        "策略",
+        "标的",
+        "参数摘要",
+        "总收益",
+        "Sharpe",
+        "最大回撤",
+        "费用比",
+        "数据范围",
+        "时间",
     ];
     let rows: Vec<[String; 9]> = records
         .iter()
@@ -230,8 +239,17 @@ pub(crate) fn canonical_params_value(p: &StrategyConfig) -> serde_json::Value {
 /// 那样忘记接就静默回落成 "kind=xxx"。顺序取自 M7.5 之前每个策略手写分支的既有顺序
 /// （零回归要求：这次重构不改变任何一份现有 walk-forward 报告里 `*_params_summary`
 /// 字段的字节内容）。
-const PARAM_DISPLAY_ORDER: &[&str] =
-    &["factors", "fast", "slow", "lookback", "entry_z", "exit_z", "top_k", "rebalance_days", "weight"];
+const PARAM_DISPLAY_ORDER: &[&str] = &[
+    "factors",
+    "fast",
+    "slow",
+    "lookback",
+    "entry_z",
+    "exit_z",
+    "top_k",
+    "rebalance_days",
+    "weight",
+];
 
 /// 数组元素若是"含 `name` 字段的对象"（目前只有 `factors: Vec<FactorEntryConfig>`
 /// 这一种情况），按 "name(其余字段缩写=值,...)" 渲染——`lookback`/`weight` 分别缩写
@@ -253,9 +271,19 @@ fn format_scalar(v: &serde_json::Value) -> String {
         // 走 `as_f64()` + Rust 的 `f64::to_string()`（不是 `serde_json::Number` 自己的
         // Display）：前者对整数值的浮点数省略尾随 `.0`（`1.0` -> `"1"`），后者不一定，
         // 跟旧版手写 `v.to_string()`（Rust f64 Display）的展示口径保持一致。
-        serde_json::Value::Number(n) => n.as_f64().map(|f| f.to_string()).unwrap_or_else(|| n.to_string()),
+        serde_json::Value::Number(n) => n
+            .as_f64()
+            .map(|f| f.to_string())
+            .unwrap_or_else(|| n.to_string()),
         serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(items) => format!("[{}]", items.iter().map(format_scalar).collect::<Vec<_>>().join("+")),
+        serde_json::Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(format_scalar)
+                .collect::<Vec<_>>()
+                .join("+")
+        ),
         serde_json::Value::Object(obj) => {
             if let Some(serde_json::Value::String(name)) = obj.get("name") {
                 let rest: Vec<String> = obj
@@ -312,7 +340,11 @@ fn render_field_summary(obj: &serde_json::Map<String, serde_json::Value>) -> Str
 /// 改这个函数，只是排序位置需要显式登记（否则按字母序追加在末尾，不会丢失）。
 pub(crate) fn summarize_params(p: &StrategyConfig) -> String {
     let value = canonical_params_value(p);
-    render_field_summary(value.as_object().expect("StrategyConfig 序列化后一定是 JSON object"))
+    render_field_summary(
+        value
+            .as_object()
+            .expect("StrategyConfig 序列化后一定是 JSON object"),
+    )
 }
 
 /// `render_library_table` 用：`r.params` 现在是 `relevant_params_value` 存下来的
@@ -334,13 +366,21 @@ fn summarize_relevant_value(v: &serde_json::Value) -> String {
 /// map（模拟"未来加了个新字段"），不需要真的改 `StrategyConfig` struct。
 pub(crate) fn relevant_params_value(p: &StrategyConfig) -> serde_json::Value {
     let full = canonical_params_value(p);
-    let obj = full.as_object().expect("StrategyConfig 序列化后一定是 JSON object");
+    let obj = full
+        .as_object()
+        .expect("StrategyConfig 序列化后一定是 JSON object");
     relevant_fields_from_object(obj, &p.kind)
 }
 
-fn relevant_fields_from_object(obj: &serde_json::Map<String, serde_json::Value>, kind: &str) -> serde_json::Value {
+fn relevant_fields_from_object(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    kind: &str,
+) -> serde_json::Value {
     let mut out = serde_json::Map::new();
-    out.insert("kind".to_string(), serde_json::Value::String(kind.to_string()));
+    out.insert(
+        "kind".to_string(),
+        serde_json::Value::String(kind.to_string()),
+    );
     for key in PARAM_DISPLAY_ORDER {
         if let Some(v) = obj.get(*key)
             && !v.is_null()
@@ -450,7 +490,12 @@ mod tests {
             data: DataSummary {
                 files: symbols
                     .iter()
-                    .map(|s| (s.to_string(), PathBuf::from(format!("data/ashare/{s}_daily.csv"))))
+                    .map(|s| {
+                        (
+                            s.to_string(),
+                            PathBuf::from(format!("data/ashare/{s}_daily.csv")),
+                        )
+                    })
                     .collect(),
                 rows: 2823,
                 first_date: NaiveDate::from_ymd_opt(2015, 1, 5),
@@ -501,13 +546,23 @@ mod tests {
         // 两个标的应该分别出现在各自那一行里，不是随便出现在表格任意角落。
         let line_510300 = table.lines().find(|l| l.contains("510300")).unwrap();
         let line_600519 = table.lines().find(|l| l.contains("600519")).unwrap();
-        assert!(line_510300.contains("-22.08%"), "510300 那一行应该是负收益: {line_510300}");
-        assert!(line_600519.contains("393.81%"), "600519 那一行应该是正收益: {line_600519}");
+        assert!(
+            line_510300.contains("-22.08%"),
+            "510300 那一行应该是负收益: {line_510300}"
+        );
+        assert!(
+            line_600519.contains("393.81%"),
+            "600519 那一行应该是正收益: {line_600519}"
+        );
     }
 
     #[test]
     fn comparison_table_joins_multiple_symbols_with_comma() {
-        let records = vec![sample_record(&["510300", "600519"], "20260817T080047533Z", 0.1)];
+        let records = vec![sample_record(
+            &["510300", "600519"],
+            "20260817T080047533Z",
+            0.1,
+        )];
         let table = render_library_table(&records);
         assert!(table.contains("510300,600519"), "多标的应逗号连接: {table}");
     }
@@ -529,7 +584,10 @@ mod tests {
             min_hold_days: None,
         };
         let summary = summarize_params(&p);
-        assert!(!summary.starts_with("kind="), "应该展开真实参数，不是回落成 kind=xxx: {summary}");
+        assert!(
+            !summary.starts_with("kind="),
+            "应该展开真实参数，不是回落成 kind=xxx: {summary}"
+        );
         assert!(summary.contains("lookback=120"));
         assert!(summary.contains("top_k=3"));
         assert!(summary.contains("rebalance_days=20"));
@@ -572,7 +630,10 @@ mod tests {
             rank_buffer: None,
             min_hold_days: None,
         };
-        assert_eq!(summarize_params(&p), "lookback=20,entry_z=-2,exit_z=0,weight=0.95");
+        assert_eq!(
+            summarize_params(&p),
+            "lookback=20,entry_z=-2,exit_z=0,weight=0.95"
+        );
     }
 
     // --- SPEC-M9-增量.md §3：指纹 v3 ---
@@ -601,9 +662,18 @@ mod tests {
         // 这几个字段名。
         let value = relevant_params_value(&cs_momentum_sample());
         let json = serde_json::to_string(&value).unwrap();
-        assert!(!json.contains("entry_z"), "cs_momentum 不该带 entry_z 噪声: {json}");
-        assert!(!json.contains("exit_z"), "cs_momentum 不该带 exit_z 噪声: {json}");
-        assert!(!json.contains("factors"), "cs_momentum 不该带 factors 噪声: {json}");
+        assert!(
+            !json.contains("entry_z"),
+            "cs_momentum 不该带 entry_z 噪声: {json}"
+        );
+        assert!(
+            !json.contains("exit_z"),
+            "cs_momentum 不该带 exit_z 噪声: {json}"
+        );
+        assert!(
+            !json.contains("factors"),
+            "cs_momentum 不该带 factors 噪声: {json}"
+        );
         assert!(json.contains("\"kind\":\"cs_momentum\""));
         assert!(json.contains("\"lookback\":120"));
     }
@@ -651,7 +721,10 @@ mod tests {
         let without_fake = relevant_fields_from_object(&base_obj, &p.kind);
 
         let mut obj_with_value = base_obj;
-        obj_with_value.insert("a_field_with_a_real_value".to_string(), serde_json::json!(42));
+        obj_with_value.insert(
+            "a_field_with_a_real_value".to_string(),
+            serde_json::json!(42),
+        );
         let with_value = relevant_fields_from_object(&obj_with_value, &p.kind);
 
         assert_ne!(
@@ -679,10 +752,16 @@ mod tests {
             rank_buffer: None,
             min_hold_days: None,
         };
-        let ewh = StrategyConfig { kind: "equal_weight_hold".to_string(), ..bah.clone() };
+        let ewh = StrategyConfig {
+            kind: "equal_weight_hold".to_string(),
+            ..bah.clone()
+        };
         let fp_bah = short_fingerprint(&serde_json::to_vec(&relevant_params_value(&bah)).unwrap());
         let fp_ewh = short_fingerprint(&serde_json::to_vec(&relevant_params_value(&ewh)).unwrap());
-        assert_ne!(fp_bah, fp_ewh, "不同 kind 即使字段值完全重叠，指纹也不应该相同");
+        assert_ne!(
+            fp_bah, fp_ewh,
+            "不同 kind 即使字段值完全重叠，指纹也不应该相同"
+        );
     }
 
     #[test]

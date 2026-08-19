@@ -26,7 +26,7 @@ use qb_core::Symbol;
 use qb_data::CheckMode;
 use qb_report::RunResult;
 
-use crate::backtest::{run_backtest, Role};
+use crate::backtest::{Role, run_backtest};
 use crate::color;
 use crate::config::{Config, PaperConfig};
 use crate::validate;
@@ -46,12 +46,17 @@ fn backup_path(path: &Path) -> PathBuf {
 /// 加载 + 校验配置，加载**全量**（不切片）行情数据。`quantbrew run`/`check` 用的是同
 /// 一套 `qb_data::load_market_data`，切片留到调用方按 `as_of` 再做——`init`/`status`
 /// 不需要切片（`status` 甚至不需要行情数据，只读台账），只有 `step` 需要。
-fn load_paper_context(config_path: &Path) -> anyhow::Result<(Config, PaperConfig, qb_data::MarketData)> {
+fn load_paper_context(
+    config_path: &Path,
+) -> anyhow::Result<(Config, PaperConfig, qb_data::MarketData)> {
     let cfg = crate::config::load_config(config_path)
         .with_context(|| format!("加载配置 {} 失败", config_path.display()))?;
     validate::validate_paper_config(&cfg)
         .with_context(|| format!("配置校验失败: {}", config_path.display()))?;
-    let paper = cfg.paper.clone().expect("validate_paper_config 已确认 [paper] 存在");
+    let paper = cfg
+        .paper
+        .clone()
+        .expect("validate_paper_config 已确认 [paper] 存在");
 
     let files: BTreeMap<Symbol, PathBuf> = cfg
         .data
@@ -59,15 +64,27 @@ fn load_paper_context(config_path: &Path) -> anyhow::Result<(Config, PaperConfig
         .iter()
         .map(|(sym, path)| (Symbol::from(sym.clone()), path.clone()))
         .collect();
-    let market_data = qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref()).with_context(|| {
-        format!("加载行情数据失败（配置 {}）。下一步：用 `quantbrew check <路径>` 单独质检某个文件", config_path.display())
+    let market_data = qb_data::load_market_data(
+        &files,
+        CheckMode::Strict,
+        cfg.data.sanity.as_ref(),
+    )
+    .with_context(|| {
+        format!(
+            "加载行情数据失败（配置 {}）。下一步：用 `quantbrew check <路径>` 单独质检某个文件",
+            config_path.display()
+        )
     })?;
 
     Ok((cfg, paper, market_data))
 }
 
 fn symbol_set(cfg: &Config) -> BTreeSet<Symbol> {
-    cfg.data.files.keys().map(|s| Symbol::from(s.clone())).collect()
+    cfg.data
+        .files
+        .keys()
+        .map(|s| Symbol::from(s.clone()))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -85,21 +102,46 @@ pub fn init_cmd(config_path: &Path) -> anyhow::Result<()> {
 
     let ledger_file = ledger_path(&paper);
     let existing = ledger::read_ledger(&ledger_file)?;
-    let strat_cfg = cfg.strategy.as_ref().expect("validate_paper_config 已确认 [strategy] 存在");
+    let strat_cfg = cfg
+        .strategy
+        .as_ref()
+        .expect("validate_paper_config 已确认 [strategy] 存在");
 
     println!("模拟盘已初始化: {}", config_path.display());
     println!("  起点日期 (inception_date): {}", paper.inception_date);
-    println!("  台账目录 (ledger_dir):     {}", paper.ledger_dir.display());
+    println!(
+        "  台账目录 (ledger_dir):     {}",
+        paper.ledger_dir.display()
+    );
     println!("  策略 (strategy.kind):      {}", strat_cfg.kind);
-    println!("  标的池 ({} 个):            {}", cfg.data.files.len(), symbol_set(&cfg).iter().map(|s| s.0.clone()).collect::<Vec<_>>().join(", "));
+    println!(
+        "  标的池 ({} 个):            {}",
+        cfg.data.files.len(),
+        symbol_set(&cfg)
+            .iter()
+            .map(|s| s.0.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     println!(
         "  数据覆盖: {} ~ {}（{} 个交易日）",
-        market_data.dates().first().map(|d| d.to_string()).unwrap_or_default(),
-        market_data.dates().last().map(|d| d.to_string()).unwrap_or_default(),
+        market_data
+            .dates()
+            .first()
+            .map(|d| d.to_string())
+            .unwrap_or_default(),
+        market_data
+            .dates()
+            .last()
+            .map(|d| d.to_string())
+            .unwrap_or_default(),
         market_data.dates().len()
     );
     if existing.is_empty() {
-        println!("  台账现状: 空（还没有 step 过）。下一步：`quantbrew paper step {}`", config_path.display());
+        println!(
+            "  台账现状: 空（还没有 step 过）。下一步：`quantbrew paper step {}`",
+            config_path.display()
+        );
     } else {
         println!(
             "  台账现状: 已有 {} 条记录（{} ~ {}）——init 不会清空已有台账，可以直接 step",
@@ -124,11 +166,9 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
 
     let as_of_date = match as_of {
         Some(d) => d,
-        None => market_data
-            .dates()
-            .last()
-            .copied()
-            .ok_or_else(|| anyhow::anyhow!("行情数据为空，无法确定 as_of（默认取数据里最新一天）"))?,
+        None => market_data.dates().last().copied().ok_or_else(|| {
+            anyhow::anyhow!("行情数据为空，无法确定 as_of（默认取数据里最新一天）")
+        })?,
     };
 
     if as_of_date < paper.inception_date {
@@ -157,7 +197,8 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
     // 的话术给建议，对这种情况会给出错误的下一步指引）。`--rebase` 允许对台账已有的
     // 任意日期集合重建，不受这条限制（`rebase_ledger` 自己会处理 `existing ∪ {as_of}`
     // 的并集，`as_of` 更早也能得出合理结果）。
-    if !rebase && let Some(latest) = existing.last()
+    if !rebase
+        && let Some(latest) = existing.last()
         && latest.date > as_of_date
     {
         anyhow::bail!(
@@ -170,36 +211,89 @@ pub fn step_cmd(config_path: &Path, as_of: Option<NaiveDate>, rebase: bool) -> a
 
     let sliced = market_data.slice_by_date_range(paper.inception_date, as_of_date);
     if sliced.dates().is_empty() {
-        anyhow::bail!("从 inception_date {} 到 --as-of {as_of_date} 之间没有任何交易日", paper.inception_date);
+        anyhow::bail!(
+            "从 inception_date {} 到 --as-of {as_of_date} 之间没有任何交易日",
+            paper.inception_date
+        );
     }
     let dates: Vec<NaiveDate> = sliced.dates().to_vec();
 
-    let strat_cfg = cfg.strategy.as_ref().expect("validate_paper_config 已确认 [strategy] 存在");
+    let strat_cfg = cfg
+        .strategy
+        .as_ref()
+        .expect("validate_paper_config 已确认 [strategy] 存在");
     let strategy_result = run_backtest(&cfg, &sliced, strat_cfg, "strategy", None, Role::Strategy)
         .with_context(|| "重跑策略回测失败".to_string())?;
-    let benchmark_result = run_backtest(&cfg, &sliced, &cfg.benchmark, "benchmark", None, Role::Benchmark)
-        .with_context(|| "重跑基准回测失败".to_string())?;
+    let benchmark_result = run_backtest(
+        &cfg,
+        &sliced,
+        &cfg.benchmark,
+        "benchmark",
+        None,
+        Role::Benchmark,
+    )
+    .with_context(|| "重跑基准回测失败".to_string())?;
 
     if rebase {
-        return rebase_ledger(&cfg, &paper, &market_data, &symbols, &existing, as_of_date, &ledger_file);
+        return rebase_ledger(
+            &cfg,
+            &paper,
+            &market_data,
+            &symbols,
+            &existing,
+            as_of_date,
+            &ledger_file,
+        );
     }
 
-    if let Err(d) = reconcile::reconcile_existing(&existing, &dates, as_of_date, &sliced, &symbols, &strategy_result) {
+    if let Err(d) = reconcile::reconcile_existing(
+        &existing,
+        &dates,
+        as_of_date,
+        &sliced,
+        &symbols,
+        &strategy_result,
+    ) {
         anyhow::bail!(reconcile::divergence_message(&d, &ledger_file));
     }
 
     if existing.iter().any(|e| e.date == as_of_date) {
         println!("今日 ({as_of_date}) 已记账，无变化（幂等：不重复追加台账）。");
-        print_snapshot(&as_of_date, &sliced, &strategy_result, &benchmark_result, &existing);
+        print_snapshot(
+            &as_of_date,
+            &sliced,
+            &strategy_result,
+            &benchmark_result,
+            &existing,
+        );
         return Ok(());
     }
 
-    let entry = build_frontier_entry(&sliced, &symbols, as_of_date, &strategy_result, &benchmark_result)?;
+    let entry = build_frontier_entry(
+        &sliced,
+        &symbols,
+        as_of_date,
+        &strategy_result,
+        &benchmark_result,
+    )?;
     ledger::append_entry(&ledger_file, &entry)?;
 
-    println!("对账通过：台账已有 {} 条记录与本次重跑逐日一致（数据指纹未变）。", existing.len());
-    print_snapshot(&as_of_date, &sliced, &strategy_result, &benchmark_result, &existing);
-    println!("已追加台账记录: {}（现有 {} 条）", ledger_file.display(), existing.len() + 1);
+    println!(
+        "对账通过：台账已有 {} 条记录与本次重跑逐日一致（数据指纹未变）。",
+        existing.len()
+    );
+    print_snapshot(
+        &as_of_date,
+        &sliced,
+        &strategy_result,
+        &benchmark_result,
+        &existing,
+    );
+    println!(
+        "已追加台账记录: {}（现有 {} 条）",
+        ledger_file.display(),
+        existing.len() + 1
+    );
 
     Ok(())
 }
@@ -221,19 +315,33 @@ fn rebase_ledger(
     let mut target_dates: BTreeSet<NaiveDate> = existing.iter().map(|e| e.date).collect();
     target_dates.insert(as_of_date);
 
-    let strat_cfg = cfg.strategy.as_ref().expect("validate_paper_config 已确认 [strategy] 存在");
+    let strat_cfg = cfg
+        .strategy
+        .as_ref()
+        .expect("validate_paper_config 已确认 [strategy] 存在");
 
     let mut new_entries = Vec::with_capacity(target_dates.len());
     for date in &target_dates {
         let sliced = market_data_full.slice_by_date_range(paper.inception_date, *date);
         if sliced.dates().is_empty() {
-            anyhow::bail!("--rebase 重跑到 {date} 时发现没有任何交易日数据（inception_date 是否被改动过？）");
+            anyhow::bail!(
+                "--rebase 重跑到 {date} 时发现没有任何交易日数据（inception_date 是否被改动过？）"
+            );
         }
-        let strategy_result = run_backtest(cfg, &sliced, strat_cfg, "strategy", None, Role::Strategy)
-            .with_context(|| format!("--rebase 重跑策略回测失败（date={date}）"))?;
-        let benchmark_result = run_backtest(cfg, &sliced, &cfg.benchmark, "benchmark", None, Role::Benchmark)
-            .with_context(|| format!("--rebase 重跑基准回测失败（date={date}）"))?;
-        let entry = build_frontier_entry(&sliced, symbols, *date, &strategy_result, &benchmark_result)?;
+        let strategy_result =
+            run_backtest(cfg, &sliced, strat_cfg, "strategy", None, Role::Strategy)
+                .with_context(|| format!("--rebase 重跑策略回测失败（date={date}）"))?;
+        let benchmark_result = run_backtest(
+            cfg,
+            &sliced,
+            &cfg.benchmark,
+            "benchmark",
+            None,
+            Role::Benchmark,
+        )
+        .with_context(|| format!("--rebase 重跑基准回测失败（date={date}）"))?;
+        let entry =
+            build_frontier_entry(&sliced, symbols, *date, &strategy_result, &benchmark_result)?;
         new_entries.push(entry);
     }
 
@@ -247,8 +355,14 @@ fn rebase_ledger(
     println!(
         "--rebase 完成：台账已用当前数据重建，共 {} 条记录（{} ~ {}）。",
         new_entries.len(),
-        new_entries.first().map(|e| e.date.to_string()).unwrap_or_default(),
-        new_entries.last().map(|e| e.date.to_string()).unwrap_or_default()
+        new_entries
+            .first()
+            .map(|e| e.date.to_string())
+            .unwrap_or_default(),
+        new_entries
+            .last()
+            .map(|e| e.date.to_string())
+            .unwrap_or_default()
     );
     println!(
         "注意：重建出的历史记录里，非最新一天的 planned_orders 是当次重跑里\"那一天恰好是终点\"算出来的真实快照\
@@ -273,13 +387,41 @@ fn build_frontier_entry(
         .iter()
         .find(|(d, _)| *d == date)
         .map(|(_, v)| *v)
-        .ok_or_else(|| anyhow::anyhow!("重跑结果的权益曲线里找不到 {date}（这不应该发生：切片终点应该恰好是 {date}）"))?;
-    let cash = strategy_result.cash_curve.iter().find(|(d, _)| *d == date).map(|(_, v)| *v).unwrap_or(0.0);
-    let benchmark_equity = benchmark_result.equity_curve.iter().find(|(d, _)| *d == date).map(|(_, v)| *v);
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "重跑结果的权益曲线里找不到 {date}（这不应该发生：切片终点应该恰好是 {date}）"
+            )
+        })?;
+    let cash = strategy_result
+        .cash_curve
+        .iter()
+        .find(|(d, _)| *d == date)
+        .map(|(_, v)| *v)
+        .unwrap_or(0.0);
+    let benchmark_equity = benchmark_result
+        .equity_curve
+        .iter()
+        .find(|(d, _)| *d == date)
+        .map(|(_, v)| *v);
 
-    let fills_today: Vec<_> = strategy_result.fills.iter().filter(|f| f.date == date).cloned().collect();
-    let corporate_events_today: Vec<_> = strategy_result.corporate_events.iter().filter(|c| c.date == date).cloned().collect();
-    let risk_events_today: Vec<_> = strategy_result.risk_events.iter().filter(|r| r.date == date).cloned().collect();
+    let fills_today: Vec<_> = strategy_result
+        .fills
+        .iter()
+        .filter(|f| f.date == date)
+        .cloned()
+        .collect();
+    let corporate_events_today: Vec<_> = strategy_result
+        .corporate_events
+        .iter()
+        .filter(|c| c.date == date)
+        .cloned()
+        .collect();
+    let risk_events_today: Vec<_> = strategy_result
+        .risk_events
+        .iter()
+        .filter(|r| r.date == date)
+        .cloned()
+        .collect();
     let data_fingerprint = fingerprint::compute_fingerprint(sliced, symbols, date);
 
     Ok(LedgerEntry {
@@ -303,15 +445,42 @@ fn build_frontier_entry(
 /// 像 `status_cmd` 那样单独再加载一遍行情）。`prev_equity` 从 `existing`
 /// （追加/对账之前的台账）里找严格早于 `date` 的最后一条记录，覆盖"今天是
 /// 第一天"（`None`）和"幂等重复 step 同一天"（用倒数第二条而不是最后一条）两种情形。
-fn print_snapshot(date: &NaiveDate, sliced: &qb_data::MarketData, strategy_result: &RunResult, benchmark_result: &RunResult, existing: &[LedgerEntry]) {
+fn print_snapshot(
+    date: &NaiveDate,
+    sliced: &qb_data::MarketData,
+    strategy_result: &RunResult,
+    benchmark_result: &RunResult,
+    existing: &[LedgerEntry],
+) {
     let color_on = color::stdout_colorize();
-    let equity = strategy_result.equity_curve.iter().find(|(d, _)| d == date).map(|(_, v)| *v).unwrap_or(0.0);
-    let cash = strategy_result.cash_curve.iter().find(|(d, _)| d == date).map(|(_, v)| *v).unwrap_or(0.0);
-    let bench_equity = benchmark_result.equity_curve.iter().find(|(d, _)| d == date).map(|(_, v)| *v);
-    let prev_equity = existing.iter().rev().find(|e| e.date < *date).map(|e| e.equity);
+    let equity = strategy_result
+        .equity_curve
+        .iter()
+        .find(|(d, _)| d == date)
+        .map(|(_, v)| *v)
+        .unwrap_or(0.0);
+    let cash = strategy_result
+        .cash_curve
+        .iter()
+        .find(|(d, _)| d == date)
+        .map(|(_, v)| *v)
+        .unwrap_or(0.0);
+    let bench_equity = benchmark_result
+        .equity_curve
+        .iter()
+        .find(|(d, _)| d == date)
+        .map(|(_, v)| *v);
+    let prev_equity = existing
+        .iter()
+        .rev()
+        .find(|e| e.date < *date)
+        .map(|e| e.equity);
 
     println!("本日 ({date}) 快照:");
-    println!("{}", snapshot::render_overview_line(*date, equity, cash, prev_equity, bench_equity, color_on));
+    println!(
+        "{}",
+        snapshot::render_overview_line(*date, equity, cash, prev_equity, bench_equity, color_on)
+    );
 
     let positions = &strategy_result.final_portfolio.positions;
     let mut prices: BTreeMap<Symbol, f64> = BTreeMap::new();
@@ -320,15 +489,25 @@ fn print_snapshot(date: &NaiveDate, sliced: &qb_data::MarketData, strategy_resul
             prices.insert(symbol.clone(), bar.close);
         }
     }
-    print!("{}", snapshot::render_positions_table(positions, &prices, equity, color_on));
+    print!(
+        "{}",
+        snapshot::render_positions_table(positions, &prices, equity, color_on)
+    );
 
-    let fills_today: Vec<_> = strategy_result.fills.iter().filter(|f| f.date == *date).collect();
+    let fills_today: Vec<_> = strategy_result
+        .fills
+        .iter()
+        .filter(|f| f.date == *date)
+        .collect();
     if fills_today.is_empty() {
         println!("当日成交: 无");
     } else {
         println!("当日成交 ({} 笔):", fills_today.len());
         for f in &fills_today {
-            println!("  {:<4} {:<8} x {:>10.1} @ {:>10.3}  手续费 {:.2}", f.side, f.symbol, f.shares, f.price, f.fee);
+            println!(
+                "  {:<4} {:<8} x {:>10.1} @ {:>10.3}  手续费 {:.2}",
+                f.side, f.symbol, f.shares, f.price, f.fee
+            );
         }
     }
 
@@ -340,13 +519,38 @@ fn print_snapshot(date: &NaiveDate, sliced: &qb_data::MarketData, strategy_resul
             ref_prices.insert(o.symbol.clone(), bar.close);
         }
     }
-    print!("{}", snapshot::render_plan_block(&strategy_result.pending_orders, &ref_prices, color_on));
+    print!(
+        "{}",
+        snapshot::render_plan_block(&strategy_result.pending_orders, &ref_prices, color_on)
+    );
 
-    let corp: Vec<_> = strategy_result.corporate_events.iter().filter(|c| c.date == *date).collect();
-    println!("  当日公司行为: {}", if corp.is_empty() { "无".to_string() } else { format!("{corp:?}") });
+    let corp: Vec<_> = strategy_result
+        .corporate_events
+        .iter()
+        .filter(|c| c.date == *date)
+        .collect();
+    println!(
+        "  当日公司行为: {}",
+        if corp.is_empty() {
+            "无".to_string()
+        } else {
+            format!("{corp:?}")
+        }
+    );
 
-    let risk: Vec<_> = strategy_result.risk_events.iter().filter(|r| r.date == *date).collect();
-    println!("  当日风控干预: {}", if risk.is_empty() { "无".to_string() } else { format!("{risk:?}") });
+    let risk: Vec<_> = strategy_result
+        .risk_events
+        .iter()
+        .filter(|r| r.date == *date)
+        .collect();
+    println!(
+        "  当日风控干预: {}",
+        if risk.is_empty() {
+            "无".to_string()
+        } else {
+            format!("{risk:?}")
+        }
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +564,10 @@ pub fn status_cmd(config_path: &Path) -> anyhow::Result<()> {
         .with_context(|| format!("加载配置 {} 失败", config_path.display()))?;
     validate::validate_paper_config(&cfg)
         .with_context(|| format!("配置校验失败: {}", config_path.display()))?;
-    let paper = cfg.paper.clone().expect("validate_paper_config 已确认 [paper] 存在");
+    let paper = cfg
+        .paper
+        .clone()
+        .expect("validate_paper_config 已确认 [paper] 存在");
     let ledger_file = ledger_path(&paper);
 
     let mut entries = ledger::read_ledger(&ledger_file)?;
@@ -368,14 +575,25 @@ pub fn status_cmd(config_path: &Path) -> anyhow::Result<()> {
 
     println!("[quantbrew paper status] 配置: {}", config_path.display());
     println!("  起点日期 (inception_date): {}", paper.inception_date);
-    println!("  台账目录 (ledger_dir):     {}", paper.ledger_dir.display());
+    println!(
+        "  台账目录 (ledger_dir):     {}",
+        paper.ledger_dir.display()
+    );
 
     let Some(latest) = entries.last() else {
-        println!("  记录数: 0（还没有 step 过）。下一步：`quantbrew paper step {}`", config_path.display());
+        println!(
+            "  记录数: 0（还没有 step 过）。下一步：`quantbrew paper step {}`",
+            config_path.display()
+        );
         return Ok(());
     };
     let first = entries.first().expect("非空则必有首个元素");
-    println!("  记录数: {} （{} ~ {}）", entries.len(), first.date, latest.date);
+    println!(
+        "  记录数: {} （{} ~ {}）",
+        entries.len(),
+        first.date,
+        latest.date
+    );
 
     let color_on = color::stdout_colorize();
     // SPEC-M11-增量.md §2 第 2 条要求持仓表带现价/盈亏%/仓位%，但台账本身不携带现价
@@ -386,7 +604,12 @@ pub fn status_cmd(config_path: &Path) -> anyhow::Result<()> {
     // 不是让整个 `status` 命令报错退出（这是裁量决定，见回报）。
     let mut prices: BTreeMap<Symbol, f64> = BTreeMap::new();
     if !latest.positions.is_empty() {
-        let files: BTreeMap<Symbol, PathBuf> = cfg.data.files.iter().map(|(s, p)| (Symbol::from(s.clone()), p.clone())).collect();
+        let files: BTreeMap<Symbol, PathBuf> = cfg
+            .data
+            .files
+            .iter()
+            .map(|(s, p)| (Symbol::from(s.clone()), p.clone()))
+            .collect();
         match qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref()) {
             Ok(market_data) => {
                 for symbol in latest.positions.keys() {
@@ -396,24 +619,58 @@ pub fn status_cmd(config_path: &Path) -> anyhow::Result<()> {
                 }
             }
             Err(e) => {
-                println!("{}", color::warn(&format!("  注意：加载行情数据失败（{e}），持仓表将不含现价/盈亏%/仓位%"), color_on));
+                println!(
+                    "{}",
+                    color::warn(
+                        &format!("  注意：加载行情数据失败（{e}），持仓表将不含现价/盈亏%/仓位%"),
+                        color_on
+                    )
+                );
             }
         }
     }
 
-    let prev_equity = entries.iter().rev().find(|e| e.date < latest.date).map(|e| e.equity);
+    let prev_equity = entries
+        .iter()
+        .rev()
+        .find(|e| e.date < latest.date)
+        .map(|e| e.equity);
     println!("最新快照 ({}):", latest.date);
-    println!("{}", snapshot::render_overview_line(latest.date, latest.equity, latest.cash, prev_equity, latest.benchmark_equity, color_on));
-    print!("{}", snapshot::render_positions_table(&latest.positions, &prices, latest.equity, color_on));
-    print!("{}", snapshot::render_plan_block(&latest.planned_orders, &prices, color_on));
+    println!(
+        "{}",
+        snapshot::render_overview_line(
+            latest.date,
+            latest.equity,
+            latest.cash,
+            prev_equity,
+            latest.benchmark_equity,
+            color_on
+        )
+    );
+    print!(
+        "{}",
+        snapshot::render_positions_table(&latest.positions, &prices, latest.equity, color_on)
+    );
+    print!(
+        "{}",
+        snapshot::render_plan_block(&latest.planned_orders, &prices, color_on)
+    );
 
     println!(
         "当日公司行为: {}",
-        if latest.corporate_events_today.is_empty() { "无".to_string() } else { format!("{:?}", latest.corporate_events_today) }
+        if latest.corporate_events_today.is_empty() {
+            "无".to_string()
+        } else {
+            format!("{:?}", latest.corporate_events_today)
+        }
     );
     println!(
         "当日风控干预: {}",
-        if latest.risk_events_today.is_empty() { "无".to_string() } else { format!("{:?}", latest.risk_events_today) }
+        if latest.risk_events_today.is_empty() {
+            "无".to_string()
+        } else {
+            format!("{:?}", latest.risk_events_today)
+        }
     );
 
     let strategy_total_return = latest.equity / cfg.engine.initial_cash - 1.0;
