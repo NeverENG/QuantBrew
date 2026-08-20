@@ -138,10 +138,11 @@ impl Strategy for CsMomentum {
         {
             for symbol in ctx.bars.keys() {
                 let adj_close = ctx.adj_close(symbol).unwrap_or(0.0);
+                let amount = ctx.amount(symbol).unwrap_or(0.0);
                 self.vol_states
                     .entry(symbol.clone())
                     .or_insert_with(|| FactorState::new(vol_lookback))
-                    .push(adj_close);
+                    .push(adj_close, amount);
             }
         }
 

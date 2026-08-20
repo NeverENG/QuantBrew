@@ -150,11 +150,12 @@ impl Strategy for FactorCombo {
         //    （语义与 CsMomentum::History::push 完全一致，见该文件的注释）。
         for symbol in ctx.bars.keys() {
             let adj_close = ctx.adj_close(symbol).unwrap_or(0.0);
+            let amount = ctx.amount(symbol).unwrap_or(0.0);
             for (i, entry) in self.factors.iter().enumerate() {
                 self.states[i]
                     .entry(symbol.clone())
                     .or_insert_with(|| FactorState::new(entry.lookback))
-                    .push(adj_close);
+                    .push(adj_close, amount);
             }
         }
 
@@ -166,10 +167,11 @@ impl Strategy for FactorCombo {
         {
             for symbol in ctx.bars.keys() {
                 let adj_close = ctx.adj_close(symbol).unwrap_or(0.0);
+                let amount = ctx.amount(symbol).unwrap_or(0.0);
                 self.vol_states
                     .entry(symbol.clone())
                     .or_insert_with(|| FactorState::new(vol_lookback))
-                    .push(adj_close);
+                    .push(adj_close, amount);
             }
         }
 
@@ -339,6 +341,15 @@ mod tests {
             volume: 100.0,
             amount: 1000.0,
             adj_close: close,
+        }
+    }
+
+    /// 同 `bar`，但 `amount` 可自定义——SPEC-M27-增量.md §1.2（`amihud_illiq`）测试专用
+    /// （其余因子都不关心 amount，`bar()` 的固定 1000.0 已经够用）。
+    fn bar_with_amount(close: f64, amount: f64) -> Bar {
+        Bar {
+            amount,
+            ..bar(close)
         }
     }
 
@@ -867,5 +878,83 @@ mod tests {
             by_symbol[&lowvol] > equal_share,
             "LOWVOL 波动率远低于 HIVOL，最终权重应远高于等权份额: {by_symbol:?}"
         );
+    }
+
+    /// SPEC-M27-增量.md §1.2：`Bar.amount` 首次被因子使用——这条测试钉住"`ctx.amount()`
+    /// 真的从 `FactorCombo::on_session_close` 流进了 `FactorState::push()`"，不能只靠
+    /// `factors.rs` 里 `FactorState` 自己的单元测试（那些直接手调 `push(v, amount)`，
+    /// 测不出 `FactorCombo` 这一层有没有正确接线）就默认接对了——跟
+    /// `rank_buffer_is_wired_into_factor_combo_too`/
+    /// `sizing_inverse_volatility_is_wired_into_factor_combo_independently_of_cs_momentum`
+    /// 同一条先例理由（各自见其文档）。
+    ///
+    /// 两个标的价格路径完全相同（收益率序列逐日恒等），只有 `amount` 常量不同：
+    /// `amihud_illiq` 分数 = mean(|r|/amount)，同样的 |r| 下 amount 越小分数越高
+    /// （越不流动）。第一轮 AAA 低 amount 应该胜出；第二轮互换 amount 后改成 BBB
+    /// 胜出——两轮都做是为了排除"AAA 字典序恰好更小，胜出只是巧合"这个假阳性
+    /// （如果 amount 根本没接进去，两组分数会因为价格路径相同而恒等，两轮都会退化
+    /// 成字典序打破平局，永远选 AAA，第二轮就会失败，从而暴露接线缺失）。
+    #[test]
+    fn amihud_illiq_amount_actually_flows_from_ctx_into_factor_state() {
+        let make_strat = || {
+            FactorCombo::new(
+                vec![FactorSpec {
+                    name: "amihud_illiq".to_string(),
+                    lookback: 2,
+                    weight: 1.0,
+                }],
+                1,
+                1,
+                1.0,
+                0,
+                0,
+                SizingSpec::default(),
+            )
+            .unwrap()
+        };
+        let portfolio = Portfolio::new(1_000_000.0);
+        let (aaa, bbb) = (Symbol::from("AAA"), Symbol::from("BBB"));
+        let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let prices = [10.0, 11.0, 10.5];
+
+        // 第一轮：AAA 低成交额（更不流动），BBB 高成交额（更流动）——AAA 应该胜出。
+        let mut strat = make_strat();
+        let mut sigs = Vec::new();
+        for (i, &p) in prices.iter().enumerate() {
+            let date = d0 + chrono::Days::new(i as u64);
+            let mut bars = BTreeMap::new();
+            bars.insert(aaa.clone(), bar_with_amount(p, 100.0));
+            bars.insert(bbb.clone(), bar_with_amount(p, 100_000.0));
+            sigs = strat.on_session_close(&ctx_for(date, &bars, &portfolio));
+        }
+        let by_symbol: BTreeMap<Symbol, f64> = sigs
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
+        assert!(
+            (by_symbol[&aaa] - 1.0).abs() < 1e-9,
+            "AAA 成交额更小(更不流动)，amihud_illiq 分数应更高，top_k=1 应选 AAA: {by_symbol:?}"
+        );
+        assert_eq!(by_symbol[&bbb], 0.0);
+
+        // 第二轮：互换 amount——这次应该反过来选 BBB，排除"字典序巧合"。
+        let mut strat2 = make_strat();
+        let mut sigs2 = Vec::new();
+        for (i, &p) in prices.iter().enumerate() {
+            let date = d0 + chrono::Days::new(i as u64);
+            let mut bars = BTreeMap::new();
+            bars.insert(aaa.clone(), bar_with_amount(p, 100_000.0));
+            bars.insert(bbb.clone(), bar_with_amount(p, 100.0));
+            sigs2 = strat2.on_session_close(&ctx_for(date, &bars, &portfolio));
+        }
+        let by_symbol2: BTreeMap<Symbol, f64> = sigs2
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
+        assert!(
+            (by_symbol2[&bbb] - 1.0).abs() < 1e-9,
+            "互换 amount 后 BBB 成交额更小，应该反过来选 BBB（排除字典序巧合）: {by_symbol2:?}"
+        );
+        assert_eq!(by_symbol2[&aaa], 0.0);
     }
 }

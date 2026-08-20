@@ -19,6 +19,19 @@ pub enum FactorKind {
     /// `FactorCombo` 自动能配 `zscore`，见下面 `min_lookback`/`parse` 的改动本身
     /// 就是唯一需要接线的地方）。
     Zscore,
+    /// SPEC-M27-增量.md §1.1（彩票效应，A 股证据强）：`-max(日收益率 r_t, 窗口内)`——
+    /// 窗口内出现过越极端的单日暴涨，分数越低（规避"赌一把"心态推高的高价股）。
+    /// 复用 `ret_buf`（跟 `LowVolatility` 同一份窗口），只是从"方差"换成"最大值"。
+    Max,
+    /// SPEC-M27-增量.md §1.2（非流动性，流动性溢价方向）：`mean(|r_t|/amount_t, 窗口内)`
+    /// ——越不流动（同样的收益率波动对应越小的成交额）分数越高。`amount_t<=0`（停牌/
+    /// 数据缺口）当天跳过不计入分子分母；窗口内有效样本 `< lookback/2` 时返回 `None`
+    /// （成交额数据大面积缺失时，均值没有代表性）。`Bar.amount` 首次被因子使用。
+    AmihudIlliq,
+    /// SPEC-M27-增量.md §1.3（52 周高点锚定动量，中国样本证据强于传统动量）：
+    /// `adj_close_t / rolling_max(adj_close, 窗口)`——越接近区间高点分数越高。统一用
+    /// `adj_close`（不用当日 `high`），避免原始价/复权价混用。
+    High52w,
 }
 
 impl FactorKind {
@@ -29,6 +42,9 @@ impl FactorKind {
             "reversal" => Some(FactorKind::Reversal),
             "low_volatility" => Some(FactorKind::LowVolatility),
             "zscore" => Some(FactorKind::Zscore),
+            "max" => Some(FactorKind::Max),
+            "amihud_illiq" => Some(FactorKind::AmihudIlliq),
+            "high_52w" => Some(FactorKind::High52w),
             _ => None,
         }
     }
@@ -39,6 +55,9 @@ impl FactorKind {
             FactorKind::Reversal => "reversal",
             FactorKind::LowVolatility => "low_volatility",
             FactorKind::Zscore => "zscore",
+            FactorKind::Max => "max",
+            FactorKind::AmihudIlliq => "amihud_illiq",
+            FactorKind::High52w => "high_52w",
         }
     }
 
@@ -46,15 +65,30 @@ impl FactorKind {
     /// "low_volatility/zscore: lookback>=5"——两者都要算样本标准差 ddof=1，n 太小时
     /// 方差退化没有意义）。`MeanReversion::MIN_LOOKBACK`（qb-strategies::validate）
     /// 直接等于这个值，不是巧合，是同一件事的两处引用——见该常量的文档注释。
+    ///
+    /// SPEC-M27-增量.md §1：`max`/`amihud_illiq`/`high_52w` 三个都不是方差类统计量
+    /// （分别是窗口最大值/条件均值/比值），不需要 `low_volatility`/`zscore` 那种
+    /// "样本标准差退化"下界，下界跟 `momentum`/`reversal` 一样取 2（至少要有 1 个
+    /// 窗口内数据点才谈得上"窗口最大值/均值/比值"，2 是"至少两个不同价格点"这个
+    /// 最基本门槛，与既有两组保持同一套下界哲学，不是随便选的数字）。
     pub fn min_lookback(&self) -> usize {
         match self {
             FactorKind::Momentum | FactorKind::Reversal => 2,
             FactorKind::LowVolatility | FactorKind::Zscore => 5,
+            FactorKind::Max | FactorKind::AmihudIlliq | FactorKind::High52w => 2,
         }
     }
 
     /// 注册表里全部因子名（供 qb-cli schema/校验错误信息枚举合法值用，保证唯一权威来源）。
-    pub const ALL_NAMES: [&'static str; 4] = ["momentum", "reversal", "low_volatility", "zscore"];
+    pub const ALL_NAMES: [&'static str; 7] = [
+        "momentum",
+        "reversal",
+        "low_volatility",
+        "zscore",
+        "max",
+        "amihud_illiq",
+        "high_52w",
+    ];
 }
 
 /// 单个因子对单个标的的增量状态：一份 `adj_close` 环形缓冲（capacity=lookback+1，
@@ -75,6 +109,15 @@ pub struct FactorState {
     price_buf: VecDeque<f64>,
     price_sum: f64,
     price_sum_sq: f64,
+    /// SPEC-M27-增量.md §1.2（`amihud_illiq`）：`|r_t|/amount_t` 的滑动窗口，跟 `ret_buf`
+    /// 严格同步入队/淘汰（同一份 `lookback` 大小、同一个"仅在已有上一个价格点"的入队
+    /// 时机）。元素是 `Option<f64>`：`None` 表示当天 `amount<=0`（跳过不计入有效样本，
+    /// 但仍占用窗口里的一个"槽位"——这一天确实存在，只是这一天没有可用的流动性读数）。
+    illiq_buf: VecDeque<Option<f64>>,
+    /// 窗口内**有效**（非 `None`）样本之和/计数——只对有效样本增减，`None` 槽位入队/
+    /// 淘汰时都不触碰这两个量。
+    illiq_sum: f64,
+    illiq_valid_count: usize,
 }
 
 impl FactorState {
@@ -88,13 +131,24 @@ impl FactorState {
             price_buf: VecDeque::with_capacity(lookback),
             price_sum: 0.0,
             price_sum_sq: 0.0,
+            illiq_buf: VecDeque::with_capacity(lookback),
+            illiq_sum: 0.0,
+            illiq_valid_count: 0,
         }
     }
 
-    /// 推入当日 `adj_close`：更新价格环形缓冲，并（若已有上一个价格点）把新产生的日
-    /// 收益率计入滑动的和/平方和（用于 O(1) 增量算样本方差，沿用 `RingSma` 的"滑动和"
-    /// 思路，这里多维护一份平方和以支持方差）；同时维护 `zscore` 用的价格窗口和/平方和。
-    pub fn push(&mut self, adj_close: f64) {
+    /// 推入当日 `adj_close` + `amount`：更新价格环形缓冲，并（若已有上一个价格点）把
+    /// 新产生的日收益率计入滑动的和/平方和（用于 O(1) 增量算样本方差，沿用 `RingSma`
+    /// 的"滑动和"思路，这里多维护一份平方和以支持方差）；同时维护 `zscore` 用的价格
+    /// 窗口和/平方和，以及（SPEC-M27-增量.md §1.2）`amihud_illiq` 用的流动性窗口。
+    ///
+    /// `amount` 参数是 M27 新增的（`Bar.amount` 首次被因子使用）——`Max`/`High52w` 两个
+    /// 新因子复用既有的 `ret_buf`/`price_buf`（`score()` 里线性扫窗口最大值，SPEC §1.1
+    /// 明确允许"单调队列或小窗口线性扫"，不需要额外状态），只有 `AmihudIlliq` 真正需要
+    /// 这个新参数；`Max`/`Zscore`/`LowVolatility` 等既有调用方也必须传入（哪怕自己的
+    /// `score()` 分支用不到 amount），因为 `push()` 是每个因子实例共用的同一份状态机，
+    /// 不按"调用方之后会不会查询这个因子种类"分叉行为。
+    pub fn push(&mut self, adj_close: f64, amount: f64) {
         if let Some(&last) = self.prices.back()
             && last > 0.0
         {
@@ -107,6 +161,24 @@ impl FactorState {
             {
                 self.ret_sum -= old;
                 self.ret_sum_sq -= old * old;
+            }
+
+            let illiq_term = if amount > 0.0 {
+                Some(ret.abs() / amount)
+            } else {
+                None
+            };
+            self.illiq_buf.push_back(illiq_term);
+            if let Some(v) = illiq_term {
+                self.illiq_sum += v;
+                self.illiq_valid_count += 1;
+            }
+            if self.illiq_buf.len() > self.lookback
+                && let Some(old) = self.illiq_buf.pop_front()
+                && let Some(v) = old
+            {
+                self.illiq_sum -= v;
+                self.illiq_valid_count -= 1;
             }
         }
         self.prices.push_back(adj_close);
@@ -176,6 +248,53 @@ impl FactorState {
                 }
                 let latest = *self.price_buf.back()?;
                 Some((latest - mean) / std)
+            }
+            FactorKind::Max => {
+                // SPEC-M27-增量.md §1.1：复用 `ret_buf`（跟 `LowVolatility` 同一份窗口，
+                // 门槛也一致——`ret_buf.len() < lookback` 时历史不足）。窗口内最大收益率
+                // 线性扫（SPEC 明确允许，lookback 通常是几十这个量级，扫一遍成本可忽略）。
+                if self.ret_buf.len() < self.lookback {
+                    return None;
+                }
+                let max_ret = self
+                    .ret_buf
+                    .iter()
+                    .cloned()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                Some(-max_ret)
+            }
+            FactorKind::AmihudIlliq => {
+                // SPEC-M27-增量.md §1.2：窗口未填满（`illiq_buf.len() < lookback`）或
+                // 有效样本占比不足一半（`illiq_valid_count < lookback/2`，浮点比较避免
+                // 奇数 lookback 的整数除法截断分歧）都返回 None——"均值"在样本大量缺失
+                // 时没有代表性，跟"直接拿能算的样本硬凑均值"不是同一件事。
+                if self.illiq_buf.len() < self.lookback {
+                    return None;
+                }
+                let threshold = self.lookback as f64 / 2.0;
+                if (self.illiq_valid_count as f64) < threshold {
+                    return None;
+                }
+                Some(self.illiq_sum / self.illiq_valid_count as f64)
+            }
+            FactorKind::High52w => {
+                // SPEC-M27-增量.md §1.3：复用 `price_buf`（跟 `Zscore` 同一份窗口/门槛——
+                // 只需要 `lookback` 个价格点，不是 `lookback+1`）。`price_buf` 在这次
+                // `push()` 里已经把当日 `adj_close` 推进去了，所以窗口内最大值天然包含
+                // "今天"，`latest/max_price` 恒 <= 1（今天正是区间高点时取等号）。
+                if self.price_buf.len() < self.lookback {
+                    return None;
+                }
+                let max_price = self
+                    .price_buf
+                    .iter()
+                    .cloned()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if max_price <= 0.0 {
+                    return None;
+                }
+                let latest = *self.price_buf.back()?;
+                Some(latest / max_price)
             }
         }
     }
@@ -260,7 +379,7 @@ mod tests {
             let expected = naive_momentum(&series, lookback);
             let mut state = FactorState::new(lookback);
             for (i, &v) in series.iter().enumerate() {
-                state.push(v);
+                state.push(v, 1000.0);
                 let got = state.score(FactorKind::Momentum);
                 match (got, expected[i]) {
                     (Some(g), Some(e)) => assert!(
@@ -281,7 +400,7 @@ mod tests {
         let expected = naive_momentum(&series, lookback);
         let mut state = FactorState::new(lookback);
         for (i, &v) in series.iter().enumerate() {
-            state.push(v);
+            state.push(v, 1000.0);
             let got = state.score(FactorKind::Reversal);
             match (got, expected[i]) {
                 (Some(g), Some(e)) => {
@@ -300,7 +419,7 @@ mod tests {
             let expected = naive_low_vol(&series, lookback);
             let mut state = FactorState::new(lookback);
             for (i, &v) in series.iter().enumerate() {
-                state.push(v);
+                state.push(v, 1000.0);
                 let got = state.score(FactorKind::LowVolatility);
                 match (got, expected[i]) {
                     (Some(g), Some(e)) => assert!(
@@ -324,7 +443,7 @@ mod tests {
         let lookback = 20;
         let mut state = FactorState::new(lookback);
         for &v in &series {
-            state.push(v);
+            state.push(v, 1000.0);
             match (state.realized_vol(), state.score(FactorKind::LowVolatility)) {
                 (Some(rv), Some(lv)) => assert!((rv - (-lv)).abs() < 1e-12),
                 (None, None) => {}
@@ -340,13 +459,13 @@ mod tests {
         // lookback=5 需要 5 个日收益率样本 = 6 个价格点（n 个价格点产生 n-1 个收益率）。
         let mut state = FactorState::new(5);
         for v in [10.0, 10.5, 9.8, 10.2, 9.9] {
-            state.push(v); // 5 个价格点 -> 只有 4 个收益率，还不够。
+            state.push(v, 1000.0); // 5 个价格点 -> 只有 4 个收益率，还不够。
         }
         assert!(
             state.realized_vol().is_none(),
             "只有 4 个收益率窗口点，lookback=5 尚未填满"
         );
-        state.push(10.1); // 第 6 个价格点 -> 第 5 个收益率，窗口填满。
+        state.push(10.1, 1000.0); // 第 6 个价格点 -> 第 5 个收益率，窗口填满。
         assert!(
             state.realized_vol().is_some(),
             "推入第 6 个价格点后应该已经有 5 个收益率样本可用"
@@ -368,6 +487,9 @@ mod tests {
         assert_eq!(FactorKind::Reversal.min_lookback(), 2);
         assert_eq!(FactorKind::LowVolatility.min_lookback(), 5);
         assert_eq!(FactorKind::Zscore.min_lookback(), 5);
+        assert_eq!(FactorKind::Max.min_lookback(), 2);
+        assert_eq!(FactorKind::AmihudIlliq.min_lookback(), 2);
+        assert_eq!(FactorKind::High52w.min_lookback(), 2);
     }
 
     fn naive_zscore(series: &[f64], lookback: usize) -> Vec<Option<f64>> {
@@ -398,7 +520,7 @@ mod tests {
             let expected = naive_zscore(&series, lookback);
             let mut state = FactorState::new(lookback);
             for (i, &v) in series.iter().enumerate() {
-                state.push(v);
+                state.push(v, 1000.0);
                 let got = state.score(FactorKind::Zscore);
                 match (got, expected[i]) {
                     // 容差比 momentum/low_volatility 的 1e-9 松一档（1e-7）：那两个测试的
@@ -427,11 +549,281 @@ mod tests {
         let mut state = FactorState::new(lookback);
         for v in [10.0, 10.5, 9.8, 10.2, 9.9] {
             // 恰好 5 个不同价格点
-            state.push(v);
+            state.push(v, 1000.0);
         }
         assert!(
             state.score(FactorKind::Zscore).is_some(),
             "推入恰好 lookback 个价格点后 zscore 应该已经可用"
+        );
+    }
+
+    // --- SPEC-M27-增量.md §1.1：Max ---
+
+    /// 与 `naive_momentum`/`naive_low_vol` 同一套模式：先把价格序列转成日收益率序列，
+    /// 再对每个下标独立扫窗口内最大值，不复用被测实现的任何增量状态。
+    fn naive_max(series: &[f64], lookback: usize) -> Vec<Option<f64>> {
+        let returns: Vec<f64> = series.windows(2).map(|w| w[1] / w[0] - 1.0).collect();
+        series
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i < lookback {
+                    None
+                } else {
+                    let window = &returns[i - lookback..i];
+                    let max_ret = window.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                    Some(-max_ret)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn max_matches_naive_recompute_on_random_walk() {
+        let series = qb_testkit::random_walk_series(500, 3141, 35.0);
+        for lookback in [2usize, 20, 60] {
+            let expected = naive_max(&series, lookback);
+            let mut state = FactorState::new(lookback);
+            for (i, &v) in series.iter().enumerate() {
+                state.push(v, 1000.0);
+                let got = state.score(FactorKind::Max);
+                match (got, expected[i]) {
+                    (Some(g), Some(e)) => assert!(
+                        (g - e).abs() < 1e-9,
+                        "max lookback={lookback} idx={i}: got {g}, want {e}"
+                    ),
+                    (None, None) => {}
+                    (g, e) => panic!("max lookback={lookback} idx={i}: got {g:?}, want {e:?}"),
+                }
+            }
+        }
+    }
+
+    /// 手算黄金测试：价格 10 -> 11(+10%) -> 9(-18.18%) -> 12(+33.33%)，lookback=3 时
+    /// 窗口内三个收益率恰好是这三个，最大值是最后一天的 +33.33%，Max 分数应为其相反数。
+    #[test]
+    fn max_hand_computed_negates_largest_window_return() {
+        let lookback = 3;
+        let mut state = FactorState::new(lookback);
+        for v in [10.0, 11.0, 9.0, 12.0] {
+            state.push(v, 1000.0);
+        }
+        let got = state
+            .score(FactorKind::Max)
+            .expect("3 个收益率样本已填满窗口");
+        let expected = -(12.0 / 9.0 - 1.0);
+        assert!((got - expected).abs() < 1e-9, "got {got}, want {expected}");
+    }
+
+    #[test]
+    fn max_returns_none_before_lookback_returns_filled() {
+        let lookback = 5;
+        let mut state = FactorState::new(lookback);
+        for v in [10.0, 10.5, 9.8, 10.2, 9.9] {
+            state.push(v, 1000.0); // 5 个价格点 -> 只有 4 个收益率，还不够。
+        }
+        assert!(
+            state.score(FactorKind::Max).is_none(),
+            "只有 4 个收益率窗口点，lookback=5 尚未填满"
+        );
+        state.push(10.1, 1000.0); // 第 6 个价格点 -> 第 5 个收益率，窗口填满。
+        assert!(
+            state.score(FactorKind::Max).is_some(),
+            "推入第 6 个价格点后应该已经有 5 个收益率样本可用"
+        );
+    }
+
+    // --- SPEC-M27-增量.md §1.2：AmihudIlliq ---
+
+    /// 独立重算：`amounts[i]` 是 `series[i]` 这一天（push 时同时传入）的成交额；
+    /// `returns[r]`（r 从 1 开始，`series[r]/series[r-1]-1`）用 `amounts[r]`（"今天"
+    /// 的成交额，跟 `FactorState::push` 里 "ret 与当日 amount 同一次 push 传入" 的语义
+    /// 一致）判定有效性——`amounts[r]<=0` 的收益率跳过不计入分子分母。
+    fn naive_amihud(series: &[f64], amounts: &[f64], lookback: usize) -> Vec<Option<f64>> {
+        series
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i < lookback {
+                    return None;
+                }
+                let mut sum = 0.0;
+                let mut valid = 0usize;
+                for r in (i - lookback + 1)..=i {
+                    let ret = series[r] / series[r - 1] - 1.0;
+                    if amounts[r] > 0.0 {
+                        sum += ret.abs() / amounts[r];
+                        valid += 1;
+                    }
+                }
+                if (valid as f64) < (lookback as f64) / 2.0 {
+                    None
+                } else {
+                    Some(sum / valid as f64)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn amihud_illiq_matches_naive_recompute_with_synthetic_amounts() {
+        let series = qb_testkit::random_walk_series(400, 12321, 55.0);
+        // 确定性的"偶尔停牌"成交额序列：i%9==0 那天记 0（无效样本），其余是随 i 变化
+        // 的正数（避免所有有效样本恰好相等，掩盖潜在的加权错误）。
+        let amounts: Vec<f64> = (0..series.len())
+            .map(|i| {
+                if i % 9 == 0 {
+                    0.0
+                } else {
+                    1000.0 + (i % 17) as f64 * 250.0
+                }
+            })
+            .collect();
+        for lookback in [2usize, 10, 40] {
+            let expected = naive_amihud(&series, &amounts, lookback);
+            let mut state = FactorState::new(lookback);
+            for (i, &v) in series.iter().enumerate() {
+                state.push(v, amounts[i]);
+                let got = state.score(FactorKind::AmihudIlliq);
+                match (got, expected[i]) {
+                    (Some(g), Some(e)) => assert!(
+                        (g - e).abs() < 1e-9,
+                        "amihud lookback={lookback} idx={i}: got {g}, want {e}"
+                    ),
+                    (None, None) => {}
+                    (g, e) => panic!("amihud lookback={lookback} idx={i}: got {g:?}, want {e:?}"),
+                }
+            }
+        }
+    }
+
+    /// 手算黄金测试：5 个价格点 -> 4 个收益率，lookback=4（窗口恰好装满，无淘汰）。
+    /// day2 的 amount=0（停牌/无成交额）应被跳过，不计入分子分母；其余 3 天有效。
+    #[test]
+    fn amihud_illiq_hand_computed_skips_halted_day_and_matches_manual_mean() {
+        let lookback = 4;
+        let mut state = FactorState::new(lookback);
+        state.push(10.0, 1000.0); // day0：无上一个价格点，不产生收益率。
+        state.push(11.0, 1000.0); // day1：ret=0.1，          illiq=0.1/1000=0.0001。
+        state.push(9.0, 0.0); // day2：ret=9/11-1，        amount<=0 -> 跳过。
+        state.push(9.0, 500.0); // day3：ret=0，             illiq=0/500=0。
+        state.push(12.0, 2000.0); // day4：ret=12/9-1=1/3，    illiq=(1/3)/2000。
+
+        let got = state
+            .score(FactorKind::AmihudIlliq)
+            .expect("4 个收益率样本已填满窗口，且 3/4 有效样本 >= lookback/2=2");
+        let expected = (0.1 / 1000.0 + 0.0 / 500.0 + (1.0 / 3.0) / 2000.0) / 3.0;
+        assert!(
+            (got - expected).abs() < 1e-9,
+            "手算 mean(|r|/amount)（跳过 amount<=0 那天）应为 {expected}，实得 {got}"
+        );
+    }
+
+    #[test]
+    fn amihud_illiq_returns_none_when_valid_samples_below_half_window() {
+        // 窗口填满(4 个收益率)，但只有 1 个有效样本 < lookback/2=2，应返回 None
+        // （"均值"在样本大量缺失时没有代表性）。
+        let lookback = 4;
+        let mut state = FactorState::new(lookback);
+        state.push(10.0, 1000.0);
+        state.push(11.0, 0.0); // 停牌
+        state.push(9.0, 0.0); // 停牌
+        state.push(9.0, 0.0); // 停牌
+        state.push(12.0, 500.0); // 唯一有效样本
+        assert!(
+            state.score(FactorKind::AmihudIlliq).is_none(),
+            "4 个收益率样本里只有 1 个有效（amount>0），< lookback/2=2，应返回 None"
+        );
+    }
+
+    #[test]
+    fn amihud_illiq_returns_none_before_window_is_full() {
+        let lookback = 4;
+        let mut state = FactorState::new(lookback);
+        state.push(10.0, 1000.0);
+        state.push(11.0, 1000.0);
+        state.push(9.0, 1000.0); // 只有 2 个收益率样本，lookback=4 还没填满。
+        assert!(
+            state.score(FactorKind::AmihudIlliq).is_none(),
+            "即便全部有效，窗口未填满也应返回 None"
+        );
+    }
+
+    // --- SPEC-M27-增量.md §1.3：High52w ---
+
+    /// 与 `naive_zscore` 同一套模式：门槛是 `lookback` 个价格点（不是 `lookback+1`），
+    /// 因为不需要派生收益率，直接对价格本身取窗口最大值。
+    fn naive_high52w(series: &[f64], lookback: usize) -> Vec<Option<f64>> {
+        series
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i + 1 < lookback {
+                    return None;
+                }
+                let window = &series[i + 1 - lookback..=i];
+                let max_price = window.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                if max_price <= 0.0 {
+                    None
+                } else {
+                    Some(series[i] / max_price)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn high52w_matches_naive_recompute_on_random_walk() {
+        let series = qb_testkit::random_walk_series(500, 9001, 45.0);
+        for lookback in [2usize, 20, 252] {
+            let expected = naive_high52w(&series, lookback);
+            let mut state = FactorState::new(lookback);
+            for (i, &v) in series.iter().enumerate() {
+                state.push(v, 1000.0);
+                let got = state.score(FactorKind::High52w);
+                match (got, expected[i]) {
+                    (Some(g), Some(e)) => assert!(
+                        (g - e).abs() < 1e-9,
+                        "high52w lookback={lookback} idx={i}: got {g}, want {e}"
+                    ),
+                    (None, None) => {}
+                    (g, e) => panic!("high52w lookback={lookback} idx={i}: got {g:?}, want {e:?}"),
+                }
+            }
+        }
+    }
+
+    /// 手算黄金测试：价格 10 -> 12 -> 8 -> 11，lookback=3：窗口(装满后即最近 3 个价格
+    /// 点 [12,8,11])最大值=12，今天(11)/12 ≈ 0.91667。
+    #[test]
+    fn high52w_hand_computed_ratio_to_window_max() {
+        let lookback = 3;
+        let mut state = FactorState::new(lookback);
+        for v in [10.0, 12.0, 8.0, 11.0] {
+            state.push(v, 1000.0);
+        }
+        let got = state
+            .score(FactorKind::High52w)
+            .expect("3 个价格点已填满窗口");
+        let expected = 11.0 / 12.0;
+        assert!((got - expected).abs() < 1e-9, "got {got}, want {expected}");
+    }
+
+    #[test]
+    fn high52w_returns_none_before_window_full() {
+        let lookback = 5;
+        let mut state = FactorState::new(lookback);
+        for v in [10.0, 10.5, 9.8, 10.2] {
+            state.push(v, 1000.0); // 只有 4 个价格点，不足 lookback=5。
+        }
+        assert!(
+            state.score(FactorKind::High52w).is_none(),
+            "只有 4 个价格点，lookback=5 尚未填满"
+        );
+        state.push(9.9, 1000.0); // 第 5 个价格点，窗口填满。
+        assert!(
+            state.score(FactorKind::High52w).is_some(),
+            "推入第 5 个价格点后应该已经可用"
         );
     }
 }

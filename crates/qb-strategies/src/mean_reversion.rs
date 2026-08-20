@@ -68,6 +68,7 @@ impl Strategy for MeanReversion {
             // ctx.bars 里存在这个 symbol，adj_close 必然是 Some；unwrap_or 是防御性写法
             // （同 SmaCross 惯例）。
             let adj_close = ctx.adj_close(symbol).unwrap_or(0.0);
+            let amount = ctx.amount(symbol).unwrap_or(0.0);
             let st = self
                 .state
                 .entry(symbol.clone())
@@ -75,7 +76,7 @@ impl Strategy for MeanReversion {
                     z: FactorState::new(self.lookback),
                     holding: false,
                 });
-            st.z.push(adj_close);
+            st.z.push(adj_close, amount);
             let Some(z) = st.z.score(FactorKind::Zscore) else {
                 continue;
             };

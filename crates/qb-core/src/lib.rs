@@ -378,6 +378,12 @@ impl<'a> Ctx<'a> {
     pub fn adj_close(&self, symbol: &Symbol) -> Option<f64> {
         self.bars.get(symbol).map(|b| b.adj_close)
     }
+
+    /// 当日成交额（SPEC-M27-增量.md §1.2：`AmihudIlliq` 因子首次用到 `Bar.amount`）——
+    /// 跟 `adj_close` 同一种"只读投影"访问器，不是新概念，只是之前没有因子需要它。
+    pub fn amount(&self, symbol: &Symbol) -> Option<f64> {
+        self.bars.get(symbol).map(|b| b.amount)
+    }
 }
 
 pub trait Strategy {

@@ -215,8 +215,8 @@ pub const SCHEMA_JSON: &str = r##"{
       "properties": {
         "name": {
           "type": "string",
-          "enum": ["momentum", "reversal", "low_volatility", "zscore"],
-          "description": "因子注册表：momentum/reversal 的 lookback 下界是 2，low_volatility/zscore 的下界是 5（各自不同，加载配置时按具体因子校验）"
+          "enum": ["momentum", "reversal", "low_volatility", "zscore", "max", "amihud_illiq", "high_52w"],
+          "description": "因子注册表：momentum/reversal/max/amihud_illiq/high_52w 的 lookback 下界是 2，low_volatility/zscore 的下界是 5（各自不同，加载配置时按具体因子校验）。SPEC-M27-增量.md §1：max=彩票效应(-窗口内最大日收益率，缺省 lookback=20)，amihud_illiq=非流动性(mean(|r|/amount)，amount<=0 跳过，有效样本<lookback/2 返回 None，缺省 20)，high_52w=52 周高点锚定(adj_close/rolling_max(adj_close)，缺省 252)"
         },
         "lookback": { "type": "integer", "minimum": 2, "description": "该因子自己的回看窗口；low_volatility/zscore 实际下界更高（5），schema 里只能表达全部因子共同的最小下界" },
         "weight": { "type": "number", "description": "该因子在综合分里的线性权重，有限且非零，不要求归一，可以为负（反向贡献）" }
