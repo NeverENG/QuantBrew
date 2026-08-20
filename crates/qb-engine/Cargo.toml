@@ -11,4 +11,5 @@ chrono.workspace = true
 
 [dev-dependencies]
 qb-testkit.workspace = true
+qb-strategies.workspace = true
 serde_json.workspace = true

@@ -68,6 +68,7 @@ fn below_one_lot_rejections_are_classified_correctly_in_metrics() {
         corporate_events: out.corporate_events,
         risk_events: out.risk_events,
         exit_events: out.exit_events,
+        universe_exit_events: out.universe_exit_events,
         initial_cash,
         cash_curve: out.cash_curve,
         final_portfolio: out.final_portfolio,

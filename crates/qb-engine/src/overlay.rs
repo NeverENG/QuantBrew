@@ -1,17 +1,23 @@
-//! 信号叠加层责任链（SPEC-M24-增量.md §3，协调者修订）：M9 的 `RiskOverlay` 是第一个
-//! 信号叠加层，本里程碑新增的止损/止盈插槽（`ExitOverlay`）是第二个——按"第二个实现
-//! 出现时抽象转正"的纪律，这里把此前隐式的"策略产出信号 -> 风控 -> 转订单"调用顺序
-//! 形式化为显式责任链：`Engine::run` 在每个非预热交易日按固定顺序 `[Risk, Exit]`
-//! （组合级熔断优先于个股止损）依次调用每个叠加层的 [`SignalOverlay::apply`]。
+//! 信号叠加层责任链（SPEC-M24-增量.md §3，协调者修订；SPEC-M26-增量.md §3 新增第三环）：
+//! M9 的 `RiskOverlay` 是第一个信号叠加层，M24 新增的止损/止盈插槽（`ExitOverlay`）是
+//! 第二个——按"第二个实现出现时抽象转正"的纪律，这里把此前隐式的"策略产出信号 -> 风控
+//! -> 转订单"调用顺序形式化为显式责任链。M26 新增的强制清算插槽
+//! （`UniverseExitOverlay`）是第三个，`Engine::run` 在每个非预热交易日按固定顺序
+//! `[UniverseExit, Risk, Exit]` 依次调用每个叠加层的 [`SignalOverlay::apply`]——宇宙退出
+//! 强制清算是"红线"（跟前视禁令同级），必须排在风控/止盈止损这两个可选策略性质的
+//! 环节之前：一个已退出标的的信号必须先被清零，再谈"要不要因为集中度/波动率/止损
+//! 再调整"没有意义。
 //!
 //! 链序是显式数据（`Engine::run` 里现场构造的 `Vec<Box<dyn SignalOverlay>>`，push
 //! 顺序即链序），不是运行时可配置项——SPEC §3 明确禁止链的运行时动态编排/插拔配置，
-//! 当前只有固定两环，第三个 `SignalOverlay` 出现时再评估要不要开放编排。
+//! 当前固定三环，第四个 `SignalOverlay` 出现时再评估要不要开放编排。
 
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
-use qb_core::{Bar, CorporateEvent, ExitEvent, Portfolio, RiskEvent, Signal, Symbol};
+use qb_core::{
+    Bar, CorporateEvent, ExitEvent, Portfolio, RiskEvent, Signal, Symbol, UniverseExitEvent,
+};
 
 /// 责任链每一环共享的只读上下文：字段集合是 `RiskOverlay`（M9 既有需要）与
 /// `ExitOverlay`（本里程碑新增需要）两者真实需要的并集，不为假设中的未来叠加层
@@ -40,6 +46,8 @@ pub(crate) struct OverlayCtx<'a> {
 pub(crate) enum SignalOverlayEvent {
     Risk(RiskEvent),
     Exit(ExitEvent),
+    /// SPEC-M26-增量.md §3：`UniverseExitOverlay` 产出的强制清算/拦截重入记录。
+    UniverseExit(UniverseExitEvent),
 }
 
 /// 信号叠加层（SPEC-M24-增量.md §3）：策略产出信号之后、转换成订单之前，依次对

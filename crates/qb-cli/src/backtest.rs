@@ -125,6 +125,7 @@ pub fn run_backtest(
         corporate_events: out.corporate_events,
         risk_events: out.risk_events,
         exit_events: out.exit_events,
+        universe_exit_events: out.universe_exit_events,
         initial_cash: cfg.engine.initial_cash,
         cash_curve: out.cash_curve,
         final_portfolio: out.final_portfolio,

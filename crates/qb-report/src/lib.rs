@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use chrono::{Datelike, NaiveDate};
 use qb_core::{
     CorporateEventRecord, ExitEvent, Fill, Order, Portfolio, RebalanceAttribution,
-    RebalanceWeightCheck, RejectReason, Rejection, RiskEvent, Symbol,
+    RebalanceWeightCheck, RejectReason, Rejection, RiskEvent, Symbol, UniverseExitEvent,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,9 @@ pub struct RunResult {
     /// 止损/止盈插槽干预记录（SPEC-M24-增量.md §3/§8）。不配 `[exit]` 时恒为空
     /// `Vec`，来自 `qb_engine::EngineOutput::exit_events`。
     pub exit_events: Vec<ExitEvent>,
+    /// 强制清算插槽干预记录（SPEC-M26-增量.md §3）。`exit_dates` 为空（`files` 模式
+    /// 恒如此）时恒为空 `Vec`，来自 `qb_engine::EngineOutput::universe_exit_events`。
+    pub universe_exit_events: Vec<UniverseExitEvent>,
     pub initial_cash: f64,
     /// 每日快照时刻的账户现金（SPEC-M6-增量.md §2：台账 `cash` 字段需要逐日现金，不能
     /// 只有期末 `final_portfolio.cash`）。来自 `qb_engine::EngineOutput::cash_curve`，
@@ -564,6 +567,14 @@ pub struct Report {
     pub strategy_exit_events: Vec<ExitEvent>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub benchmark_exit_events: Vec<ExitEvent>,
+    /// SPEC-M26-增量.md §3："账务/报告显式标注'宇宙退出强制平仓'事件类型"——跟
+    /// `exit_events` 同一个先例（`skip_serializing_if`/`default` 的理由完全相同：
+    /// `exit_dates` 为空、即不在 `universe` 模式下有显式退出记录时，report.json
+    /// 逐字节不变，见上面 `strategy_risk_events` 的文档注释）。
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub strategy_universe_exit_events: Vec<UniverseExitEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub benchmark_universe_exit_events: Vec<UniverseExitEvent>,
     /// SPEC-M9-增量.md §2："进 report.json（`rebalance_attribution` 数组，空缺省时
     /// skip）"。契约字面只给了这一个字段名（不像 risk_events 那样区分 strategy_/
     /// benchmark_ 两侧）——裁量决定：只取 `[strategy]` 侧（`FactorCombo` 唯一有意义的
@@ -616,6 +627,8 @@ pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
         benchmark_risk_events: benchmark.risk_events.clone(),
         strategy_exit_events: strategy.exit_events.clone(),
         benchmark_exit_events: benchmark.exit_events.clone(),
+        strategy_universe_exit_events: strategy.universe_exit_events.clone(),
+        benchmark_universe_exit_events: benchmark.universe_exit_events.clone(),
         rebalance_attribution: strategy.attribution.clone(),
         strategy_rebalance_weight_checks: strategy.rebalance_weight_checks.clone(),
         benchmark_rebalance_weight_checks: benchmark.rebalance_weight_checks.clone(),
@@ -868,6 +881,18 @@ fn render_table_impl(report: &Report, color: bool) -> String {
             "止损/止盈干预次数",
             report.strategy_exit_events.len().to_string(),
             report.benchmark_exit_events.len().to_string(),
+        ));
+    }
+
+    // SPEC-M26-增量.md §3：同一个裁量决定——只有至少一侧真的发生过宇宙退出强制清算
+    // （或拦截重入）时才加这一行，`exit_dates` 为空时终端输出逐字节不变。
+    if !report.strategy_universe_exit_events.is_empty()
+        || !report.benchmark_universe_exit_events.is_empty()
+    {
+        rows.push((
+            "宇宙退出强制平仓次数",
+            report.strategy_universe_exit_events.len().to_string(),
+            report.benchmark_universe_exit_events.len().to_string(),
         ));
     }
 

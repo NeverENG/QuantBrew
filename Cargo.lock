@@ -260,6 +260,7 @@ dependencies = [
  "chrono",
  "qb-core",
  "qb-data",
+ "qb-strategies",
  "qb-testkit",
  "serde_json",
 ]

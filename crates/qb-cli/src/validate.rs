@@ -319,6 +319,24 @@ pub fn validate_exit_config(exit: &crate::config::ExitConfig) -> Result<(), Conf
 pub fn validate_config(cfg: &Config) -> Result<(), ConfigError> {
     validate_common(cfg)?;
 
+    // SPEC-M26-增量.md §5（阶段1验收后补充裁决）：`universe` 模式下 `[benchmark].kind`
+    // 强制为 `buy_and_hold`，结构化拒绝其他取值——横截面策略（`cs_momentum` 等）跑在
+    // 单标的基准数据上（`main.rs` 为对照A单独装配的 510300 单标的市场数据）"能构造但
+    // 无意义"：`equal_weight_hold`/`mean_reversion` 这类需要多标的截面的策略在只有
+    // 一个标的的数据上会立刻被 N=1/截面为空之类的既有校验拒绝或产出没有实际含义的
+    // 结果，不如在这里直接拦掉，不静默产出。只在 `run` 命令检查（`paper`/
+    // `validate_walkforward_config` 已经在各自的校验函数里结构化拒绝了整个
+    // `universe` 模式，不会走到这里）。
+    if cfg.data.mode == crate::config::DataMode::Universe && cfg.benchmark.kind != "buy_and_hold" {
+        return Err(ConfigError {
+            field: "benchmark.kind".to_string(),
+            value: cfg.benchmark.kind.clone(),
+            expected:
+                "universe 模式下必须为 \"buy_and_hold\"（见 SPEC-M26-增量.md §5 阶段1验收后补充裁决）"
+                    .to_string(),
+        });
+    }
+
     let strat_cfg = cfg.strategy.as_ref().ok_or_else(|| ConfigError {
         field: "strategy".to_string(),
         value: "<missing>".to_string(),

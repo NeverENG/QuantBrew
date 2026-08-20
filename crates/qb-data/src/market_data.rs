@@ -13,6 +13,13 @@ pub struct MarketData {
     series: BTreeMap<Symbol, BTreeMap<NaiveDate, Bar>>,
     /// 按除权除息/送转日索引的公司行为事件（SPEC-M2 §3：引擎在开盘撮合之前按 ex_date 消费）。
     corporate_events: BTreeMap<NaiveDate, Vec<CorporateEvent>>,
+    /// 显式宇宙退出记录（SPEC-M26-增量.md §3）：`symbol -> 退出日`。来源留给数据层
+    /// （真实 QuantScout"退出确认"归档尚不存在，本阶段合成数据装配），`qb-engine`
+    /// 侧的 `UniverseExitOverlay` 只消费这份只读表，不做任何"连续 N 天无 bar 即判
+    /// 退市"式的隐式推断——这条红线的唯一合法触发源就是这个显式表，见该 overlay
+    /// 文档。空表（`files` 模式恒如此，`universe` 模式在真实归档接入前也恒如此）时
+    /// `UniverseExitOverlay` 不会被装配，零回归。
+    exit_dates: BTreeMap<Symbol, NaiveDate>,
 }
 
 impl MarketData {
@@ -32,6 +39,7 @@ impl MarketData {
             dates,
             series,
             corporate_events: BTreeMap::new(),
+            exit_dates: BTreeMap::new(),
         }
     }
 
@@ -53,6 +61,21 @@ impl MarketData {
             .get(&date)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
+    }
+
+    /// 附加显式宇宙退出记录（SPEC-M26-增量.md §3）。裁量决定同 `with_corporate_events`：
+    /// 不并入 `from_series` 签名，保持既有调用点（不涉及宇宙退出的黄金测试/装配路径）
+    /// 不必改动。`exit_dates` 的键是标的、不是日期（跟 `corporate_events` 按日期建索引
+    /// 不同）——退出是"这个标的从此之后永久生效"的状态，不是某一天的一次性事件，引擎
+    /// 侧每天都要能查"这个标的退出了没"，而不是"今天有没有退出事件"。
+    pub fn with_exit_dates(mut self, exit_dates: BTreeMap<Symbol, NaiveDate>) -> Self {
+        self.exit_dates = exit_dates;
+        self
+    }
+
+    /// 显式宇宙退出记录的只读视图（`UniverseExitOverlay` 消费，SPEC-M26-增量.md §3）。
+    pub fn exit_dates(&self) -> &BTreeMap<Symbol, NaiveDate> {
+        &self.exit_dates
     }
 
     /// 全局交易日轴（升序）。
@@ -139,6 +162,12 @@ impl MarketData {
             dates,
             series,
             corporate_events,
+            // SPEC-M26-增量.md §3：`exit_dates` 不按日期区间过滤，整份拷贝——退出是
+            // "永久生效"的状态，一个退出日早于窗口起点的标的仍然必须在窗口内被
+            // `UniverseExitOverlay` 拦住（不能因为窗口切片就让"永久冷静期"失效）；
+            // 按标的建索引的表本身很小（标的数量级，不随日期区间缩放），不存在
+            // `series`/`corporate_events` 那样的稀疏化性能顾虑（SPEC §7）。
+            exit_dates: self.exit_dates.clone(),
         }
     }
 }

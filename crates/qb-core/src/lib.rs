@@ -314,6 +314,47 @@ pub struct ExitEvent {
     pub detail: String,
 }
 
+/// `UniverseExitOverlay`（qb-engine，SPEC-M26-增量.md §3）干预记录的两种子类型——
+/// 跟 `ExitEventKind` 拆 `StopLoss`/`TrailingStop`/`TimeStop`/`Cooldown` 四种一样，这里
+/// 也不能只有一个"宇宙退出"笼统变体：`ForcedLiquidation`（正在强制清仓一个仍持有的
+/// 头寸，覆盖窗口有限——最多到订单真正成交那天为止）和 `ReEntryBlocked`（拦截一次
+/// 策略对已退出标的的重新买入尝试，永久冷静期下可能天天发生）是两件量级完全不同的
+/// 事——如果合并成一种，"这次回测到底强制清算了几次"这个问题在"策略每天都想买回来"
+/// 的场景下（如 `buy_and_hold`/`equal_weight_hold` 对 `ctx.bars` 里每个标的每天都发
+/// 信号）就会被"多少次拦截重新入场"的计数完全淹没，两者必须能分别计数
+/// （CLAUDE.md 禁令 1：不能靠 `detail` 字符串里的关键字事后区分）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UniverseExitEventKind {
+    /// 覆盖一个仍持有的头寸的目标权重为 0，触发/延续强制清仓。
+    ForcedLiquidation,
+    /// 拦截一次策略对已退出标的的正权重信号（不持有该标的时发生）。
+    ReEntryBlocked,
+}
+
+impl std::fmt::Display for UniverseExitEventKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            UniverseExitEventKind::ForcedLiquidation => "forced_liquidation",
+            UniverseExitEventKind::ReEntryBlocked => "re_entry_blocked",
+        };
+        write!(f, "{s}")
+    }
+}
+
+/// `UniverseExitOverlay`（qb-engine，SPEC-M26-增量.md §3）的一次干预记录：跟
+/// [`ExitEvent`] 同一种"引擎子系统产出结构化记录、报告层直接消费"的模式，刻意不复用
+/// `ExitEvent`——这个插槽不是"止损/止盈"，是"宇宙退出强制平仓"，触发来源（显式退出
+/// 记录 vs 价格/时间条件）跟账务含义（区别于策略主动卖出）都不同，语义不同的子系统
+/// 各自有自己的记录类型（见 `ExitEvent` 文档同一条理由）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UniverseExitEvent {
+    pub date: NaiveDate,
+    pub symbol: Symbol,
+    pub kind: UniverseExitEventKind,
+    pub detail: String,
+}
+
 /// 一次再平衡里，一个入选标的的单个因子归因明细（SPEC-M9-增量.md §2）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FactorContribution {

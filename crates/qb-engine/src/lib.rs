@@ -11,11 +11,13 @@ pub mod exit;
 pub mod overlay;
 pub mod risk;
 pub mod rules;
+pub mod universe_exit;
 
 pub use cost::{AShareCost, ImpactConfig};
 pub use exit::{ExitConfig, ExitOverlay, ExitTrigger};
 pub use risk::{ConcentrationConfig, DrawdownConfig, RiskConfig, RiskOverlay, VolTargetConfig};
 pub use rules::{AShareRules, CryptoRules};
+pub use universe_exit::UniverseExitOverlay;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,7 +26,7 @@ use overlay::{OverlayCtx, SignalOverlay, SignalOverlayEvent};
 use qb_core::{
     Bar, CorporateEventRecord, CostModel, Ctx, EPS, ExitEvent, Fill, Order, Portfolio, Position,
     RebalanceAttribution, RebalanceWeightCheck, Rejection, RiskEvent, Side, Signal, Strategy,
-    Symbol, TradingRules, Validated,
+    Symbol, TradingRules, UniverseExitEvent, Validated,
 };
 use qb_data::MarketData;
 
@@ -65,6 +67,10 @@ pub struct EngineOutput {
     /// 止损/止盈插槽的干预记录（SPEC-M24-增量.md §3/§8）。不配 `[exit]` 时恒为空
     /// （`Engine::with_exit_config` 未被调用，`self.exit` 是 `None`，零回归）。
     pub exit_events: Vec<ExitEvent>,
+    /// 强制清算插槽的干预记录（SPEC-M26-增量.md §3）。`self.data.exit_dates()` 为空
+    /// （`files` 模式恒如此，`universe` 模式在真实退出确认归档接入前也恒如此）时
+    /// `UniverseExitOverlay` 不会被装配，这个字段恒为空 `Vec`——零回归。
+    pub universe_exit_events: Vec<UniverseExitEvent>,
     pub final_portfolio: Portfolio,
     /// 收盘后由最后一根 bar 的策略信号生成、但因为数据到这里截止而**从未被撮合**的
     /// 挂单（SPEC-M6-增量.md §2："明日计划订单"）。正常情况下每天循环都会在下一次
@@ -214,13 +220,25 @@ impl<'a> Engine<'a> {
         let mut corporate_events = Vec::new();
         let mut risk_events = Vec::new();
         let mut exit_events = Vec::new();
-        // SPEC-M24-增量.md §3：责任链，链序固定为 [RiskOverlay, ExitOverlay]（push 顺序
-        // 即链序，是显式数据，不是运行时可配置项）。`Engine::run(&self, ...)` 不能把
-        // 叠加层存在 `self` 上（那需要 `&mut self`，会破坏全部既有调用点的可变性写法），
-        // 所以链跟以前的 `risk_overlay` 一样，在每次 `run()` 调用里现场构造一份局部
-        // 状态——状态跟着这次回测的生命周期走，链序跟着装配时的 push 顺序走，两者都不
-        // 依赖运行时编排配置。
+        let mut universe_exit_events = Vec::new();
+        // SPEC-M24-增量.md §3 + SPEC-M26-增量.md §3：责任链，链序固定为
+        // [UniverseExitOverlay, RiskOverlay, ExitOverlay]（push 顺序即链序，是显式数据，
+        // 不是运行时可配置项）。`Engine::run(&self, ...)` 不能把叠加层存在 `self` 上
+        // （那需要 `&mut self`，会破坏全部既有调用点的可变性写法），所以链在每次
+        // `run()` 调用里现场构造一份局部状态——状态跟着这次回测的生命周期走，链序跟着
+        // 装配时的 push 顺序走，两者都不依赖运行时编排配置。
+        //
+        // `UniverseExitOverlay` 直接从 `self.data.exit_dates()` 构造、不经过任何
+        // `with_*` 建造者方法/`Role` 门控（跟 `risk`/`exit` 两个可选策略性质的叠加层不
+        // 同）：宇宙退出强制清算是"强制清算红线"，不是可以按角色（策略/基准）选择性
+        // 关闭的风控策略——见 `qb_engine::universe_exit` 模块文档。`exit_dates()` 为空
+        // （`files` 模式恒如此）时不构造这一环，零回归。
         let mut chain: Vec<Box<dyn SignalOverlay>> = Vec::new();
+        if !self.data.exit_dates().is_empty() {
+            chain.push(Box::new(UniverseExitOverlay::new(
+                self.data.exit_dates().clone(),
+            )));
+        }
         if let Some(cfg) = self.risk {
             chain.push(Box::new(RiskOverlay::new(cfg)));
         }
@@ -380,6 +398,7 @@ impl<'a> Engine<'a> {
                         match event {
                             SignalOverlayEvent::Risk(e) => risk_events.push(e),
                             SignalOverlayEvent::Exit(e) => exit_events.push(e),
+                            SignalOverlayEvent::UniverseExit(e) => universe_exit_events.push(e),
                         }
                     }
                 }
@@ -443,6 +462,7 @@ impl<'a> Engine<'a> {
             corporate_events,
             risk_events,
             exit_events,
+            universe_exit_events,
             final_portfolio: portfolio,
             pending_orders: pending,
             attribution: strategy.attribution(),
