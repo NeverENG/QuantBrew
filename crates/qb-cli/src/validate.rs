@@ -349,17 +349,35 @@ const WARMUP_SAFETY_MARGIN: usize = 5;
 /// （详见回报里对这一点的讨论）。
 pub(crate) fn required_history(cfg: &StrategyConfig) -> usize {
     match cfg.kind.as_str() {
-        "cs_momentum" => cfg.lookback.unwrap_or(0),
+        "cs_momentum" => cfg
+            .lookback
+            .unwrap_or(0)
+            .max(sizing_lookback_requirement(cfg)),
         "sma_cross" => cfg.slow.unwrap_or(0),
         "factor_combo" => cfg
             .factors
             .as_ref()
             .map(|fs| fs.iter().map(|f| f.lookback).max().unwrap_or(0))
-            .unwrap_or(0),
+            .unwrap_or(0)
+            .max(sizing_lookback_requirement(cfg)),
         // SPEC-M8-增量.md §2："required_history = lookback+1"——契约给出的字面公式，
         // 跟 sma_cross/cs_momentum/factor_combo 都直接用 lookback 本身不同（+1 是这份
         // 契约的既定要求，不是从 `MeanReversion` 内部实现细节反推的）。
         "mean_reversion" => cfg.lookback.map(|lb| lb + 1).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// SPEC-M23-增量.md §5："必须修正 `qb-cli::validate::required_history` 把
+/// `sizing_lookback` 纳入 `max_lookback`"——只有 `sizing_kind == "inverse_volatility"`
+/// 时 `sizing_lookback` 才是真实生效的历史需求（`equal_weight`/未配置时 sizer 根本
+/// 不看历史，纳入进来只会无谓抬高 `warmup_days` 下界）。不校验 `sizing_lookback` 本身
+/// 是否合法（那是 `qb_strategies::parse_sizing_kind` 的职责，在 `build_strategy` 里
+/// 已经对 grid 每一项调用过一次）——这里只取字面值参与 max，不合法的值会在
+/// `build_strategy` 那一步先被拒绝，走不到这里的计算被采信。
+fn sizing_lookback_requirement(cfg: &StrategyConfig) -> usize {
+    match cfg.sizing_kind.as_deref() {
+        Some("inverse_volatility") => cfg.sizing_lookback.unwrap_or(0),
         _ => 0,
     }
 }
@@ -414,8 +432,23 @@ pub fn build_strategy(
             // SPEC-M9-增量.md §1：两个都是可选字段，缺省 0（现行为，零回归）。
             let rank_buffer = cfg.rank_buffer.unwrap_or(0);
             let min_hold_days = cfg.min_hold_days.unwrap_or(0);
-            let strat =
-                CsMomentum::new(lookback, top_k, rebalance_days, weight, rank_buffer, min_hold_days).map_err(|e| e.prefixed(role))?;
+            // SPEC-M23-增量.md §5：sizing_kind/sizing_lookback 是两个可选原始字段，
+            // 原样打包成 `SizingSpec` 交给 `CsMomentum::new` 内部解析/校验（不在这里
+            // 重复解析——唯一权威来源是 `qb_strategies::parse_sizing_kind`）。
+            let sizing = qb_strategies::SizingSpec {
+                kind: cfg.sizing_kind.clone(),
+                lookback: cfg.sizing_lookback,
+            };
+            let strat = CsMomentum::new(
+                lookback,
+                top_k,
+                rebalance_days,
+                weight,
+                rank_buffer,
+                min_hold_days,
+                sizing,
+            )
+            .map_err(|e| e.prefixed(role))?;
             Ok(Box::new(strat))
         }
         "equal_weight_hold" => {
@@ -445,8 +478,21 @@ pub fn build_strategy(
             // SPEC-M9-增量.md §1：两个都是可选字段，缺省 0（现行为，零回归）。
             let rank_buffer = cfg.rank_buffer.unwrap_or(0);
             let min_hold_days = cfg.min_hold_days.unwrap_or(0);
-            let strat =
-                FactorCombo::new(factors, top_k, rebalance_days, weight, rank_buffer, min_hold_days).map_err(|e| e.prefixed(role))?;
+            // SPEC-M23-增量.md §5：同 `cs_momentum` 分支，见上面的注释。
+            let sizing = qb_strategies::SizingSpec {
+                kind: cfg.sizing_kind.clone(),
+                lookback: cfg.sizing_lookback,
+            };
+            let strat = FactorCombo::new(
+                factors,
+                top_k,
+                rebalance_days,
+                weight,
+                rank_buffer,
+                min_hold_days,
+                sizing,
+            )
+            .map_err(|e| e.prefixed(role))?;
             Ok(Box::new(strat))
         }
         "mean_reversion" => {
@@ -506,6 +552,8 @@ mod tests {
                 exit_z: None,
                 rank_buffer: None,
                 min_hold_days: None,
+                sizing_kind: None,
+                sizing_lookback: None,
             }),
             benchmark: StrategyConfig {
                 kind: "buy_and_hold".to_string(),
@@ -520,6 +568,8 @@ mod tests {
                 exit_z: None,
                 rank_buffer: None,
                 min_hold_days: None,
+                sizing_kind: None,
+                sizing_lookback: None,
             },
             walkforward: None,
             risk: None,
@@ -781,6 +831,8 @@ mod tests {
             exit_z: None,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         }
     }
 
@@ -836,6 +888,8 @@ mod tests {
             exit_z,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         }
     }
 
@@ -924,6 +978,37 @@ mod tests {
         );
     }
 
+    /// SPEC-M23-增量.md §5："必须修正 `required_history` 把 `sizing_lookback` 纳入
+    /// `max_lookback`"。这条测试专门钉住"纳入"这个动作本身——如果 `.max(...)` 那一行
+    /// 被删掉或写反，`required_history` 会退回 60（cs_momentum 自己的 lookback），
+    /// 断言会失败。
+    #[test]
+    fn required_history_for_cs_momentum_takes_sizing_lookback_when_larger() {
+        let mut cfg = cs_momentum_config(Some(60), Some(3), Some(20), Some(0.95));
+        cfg.sizing_kind = Some("inverse_volatility".to_string());
+        cfg.sizing_lookback = Some(200);
+        assert_eq!(
+            required_history(&cfg),
+            200,
+            "sizing_lookback(200) > lookback(60)，required_history 应该取更大的那个"
+        );
+    }
+
+    /// 反向情形：`sizing_kind` 没配置成 `inverse_volatility` 时，`sizing_lookback`
+    /// 不该被纳入（哪怕它字面上很大）——`sizing_lookback_requirement` 只在
+    /// `sizing_kind == "inverse_volatility"` 时才生效。
+    #[test]
+    fn required_history_for_cs_momentum_ignores_sizing_lookback_when_kind_is_equal_weight() {
+        let mut cfg = cs_momentum_config(Some(60), Some(3), Some(20), Some(0.95));
+        cfg.sizing_kind = Some("equal_weight".to_string());
+        cfg.sizing_lookback = Some(200);
+        assert_eq!(
+            required_history(&cfg),
+            60,
+            "sizing_kind=equal_weight 时 sizing_lookback 不生效，应该仍是策略自己的 lookback"
+        );
+    }
+
     fn equal_weight_hold_config(weight: Option<f64>) -> StrategyConfig {
         StrategyConfig {
             kind: "equal_weight_hold".to_string(),
@@ -938,6 +1023,8 @@ mod tests {
             exit_z: None,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         }
     }
 
@@ -1045,6 +1132,8 @@ mod tests {
             exit_z: None,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         };
         cfg.walkforward = Some(walkforward_config(0, vec![bah.clone()]));
         let err = validate_walkforward_config(&cfg).unwrap_err();
@@ -1075,6 +1164,8 @@ mod tests {
             exit_z: None,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         }
     }
 
@@ -1157,6 +1248,26 @@ mod tests {
     fn required_history_for_factor_combo_without_factors_is_zero() {
         let cfg = factor_combo_config(Some(3), Some(20), Some(0.95), None);
         assert_eq!(required_history(&cfg), 0);
+    }
+
+    /// SPEC-M23-增量.md §5：`factor_combo` 分支同样要纳入 `sizing_lookback`（跟
+    /// `cs_momentum` 分支各自独立的一行 `.max(...)`，必须分别验证，不能只测一个分支
+    /// 就假设另一个也对——两处是各自的 `match` 分支，不是共享同一行代码）。
+    #[test]
+    fn required_history_for_factor_combo_takes_sizing_lookback_when_larger() {
+        let mut cfg = factor_combo_config(
+            Some(3),
+            Some(20),
+            Some(0.95),
+            Some(vec![factor_entry("momentum", 60, 0.6)]),
+        );
+        cfg.sizing_kind = Some("inverse_volatility".to_string());
+        cfg.sizing_lookback = Some(150);
+        assert_eq!(
+            required_history(&cfg),
+            150,
+            "sizing_lookback(150) > 因子最大 lookback(60)，应该取更大的那个"
+        );
     }
 
     #[test]

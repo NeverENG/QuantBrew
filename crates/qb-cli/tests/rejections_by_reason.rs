@@ -72,6 +72,7 @@ fn below_one_lot_rejections_are_classified_correctly_in_metrics() {
         final_portfolio: out.final_portfolio,
         pending_orders: out.pending_orders,
         attribution: out.attribution,
+        rebalance_weight_checks: out.rebalance_weight_checks,
     };
 
     let metrics = compute_metrics(&result);

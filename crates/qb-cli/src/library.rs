@@ -486,6 +486,8 @@ mod tests {
                 exit_z: None,
                 rank_buffer: None,
                 min_hold_days: None,
+                sizing_kind: None,
+                sizing_lookback: None,
             }),
             data: DataSummary {
                 files: symbols
@@ -583,6 +585,8 @@ mod tests {
             exit_z: None,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         };
         let summary = summarize_params(&p);
         assert!(
@@ -593,6 +597,37 @@ mod tests {
         assert!(summary.contains("top_k=3"));
         assert!(summary.contains("rebalance_days=20"));
         assert!(summary.contains("weight=0.95"));
+    }
+
+    /// SPEC-M23-增量.md §5："必须修正 `summarize_params` 纳入两个新字段（否则不同 sizer
+    /// 的网格候选在摘要表里无法区分）"。`sizing_kind`/`sizing_lookback` 没有被登记进
+    /// `PARAM_DISPLAY_ORDER`（跟 `rank_buffer`/`min_hold_days` 同样的既有先例——两者也
+    /// 没有登记，见该常量的文档：未登记字段不会丢失，只是按字母序追加在末尾）；这条
+    /// 测试钉住"确实没丢"这个事实本身，不是靠隐含假设。
+    #[test]
+    fn sizing_kind_and_lookback_are_summarized_when_present() {
+        let p = StrategyConfig {
+            kind: "cs_momentum".to_string(),
+            fast: None,
+            slow: None,
+            weight: Some(0.95),
+            lookback: Some(120),
+            top_k: Some(3),
+            rebalance_days: Some(20),
+            factors: None,
+            entry_z: None,
+            exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
+            sizing_kind: Some("inverse_volatility".to_string()),
+            sizing_lookback: Some(60),
+        };
+        let summary = summarize_params(&p);
+        assert!(
+            summary.contains("sizing_kind=inverse_volatility"),
+            "{summary}"
+        );
+        assert!(summary.contains("sizing_lookback=60"), "{summary}");
     }
 
     #[test]
@@ -610,6 +645,8 @@ mod tests {
             exit_z: None,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         };
         assert_eq!(summarize_params(&p), "weight=1");
     }
@@ -630,6 +667,8 @@ mod tests {
             exit_z: Some(0.0),
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         };
         assert_eq!(
             summarize_params(&p),
@@ -653,6 +692,8 @@ mod tests {
             exit_z: None,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         }
     }
 
@@ -752,6 +793,8 @@ mod tests {
             exit_z: None,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         };
         let ewh = StrategyConfig {
             kind: "equal_weight_hold".to_string(),

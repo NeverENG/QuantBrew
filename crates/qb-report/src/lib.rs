@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use chrono::{Datelike, NaiveDate};
 use qb_core::{
-    CorporateEventRecord, Fill, Order, Portfolio, RebalanceAttribution, RejectReason, Rejection,
-    RiskEvent, Symbol,
+    CorporateEventRecord, Fill, Order, Portfolio, RebalanceAttribution, RebalanceWeightCheck,
+    RejectReason, Rejection, RiskEvent, Symbol,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,11 @@ pub struct RunResult {
     /// 非空数据）。来自 `qb_engine::EngineOutput::attribution`。绝大多数策略/回测
     /// 恒为空 `Vec`，零回归。
     pub attribution: Vec<RebalanceAttribution>,
+    /// SPEC-M23-增量.md §4/§6（协调者 2026-08-20 裁决）：每次再平衡的"目标权重合计 vs
+    /// 实际成交后市值权重合计"对照量。来自
+    /// `qb_engine::EngineOutput::rebalance_weight_checks`。对全部策略统一生效，不区分
+    /// sizing_kind——只要该次回测发生过至少一次带正权重信号的再平衡，就会非空。
+    pub rebalance_weight_checks: Vec<RebalanceWeightCheck>,
 }
 
 /// 绩效指标。Sharpe/Calmar 在分母为 0 时用 `None`（JSON 显式 `null`），不产生 Inf/NaN
@@ -537,6 +542,20 @@ pub struct Report {
     /// 零回归；`default` 同上，补 `Deserialize` 侧的缺省值。
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub rebalance_attribution: Vec<RebalanceAttribution>,
+    /// SPEC-M23-增量.md §4/§6（协调者 2026-08-20 裁决："§4 保留，§6 措辞修正为交易
+    /// 行为零回归——新增报告字段不改变成交/权益/指标数值，同 M20 加
+    /// `rejections_by_reason` 的先例"）：每次再平衡的"目标权重合计 vs 实际成交后
+    /// 市值权重合计"对照量。跟 `risk_events` 一样区分 strategy_/benchmark_ 两侧
+    /// （不像 `rebalance_attribution` 那样只留策略侧——这项对照是引擎层通用概念，
+    /// 对全部策略统一生效，不区分 sizing_kind/策略种类，基准侧同样有意义：
+    /// `equal_weight_hold` 基准的唯一一次建仓也会产生一条记录）。`skip_serializing_if`
+    /// 只在真的没有任何带正权重信号的再平衡时才生效（极短回测/纯观察型基准等边界
+    /// 情形），绝大多数回测里这两个字段都会非空——这是有意的："对等权缺省同样填充"
+    /// （SPEC §6），不做 `sizing_kind` 门控。
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub strategy_rebalance_weight_checks: Vec<RebalanceWeightCheck>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub benchmark_rebalance_weight_checks: Vec<RebalanceWeightCheck>,
 }
 
 pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
@@ -564,6 +583,8 @@ pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
         strategy_risk_events: strategy.risk_events.clone(),
         benchmark_risk_events: benchmark.risk_events.clone(),
         rebalance_attribution: strategy.attribution.clone(),
+        strategy_rebalance_weight_checks: strategy.rebalance_weight_checks.clone(),
+        benchmark_rebalance_weight_checks: benchmark.rebalance_weight_checks.clone(),
     }
 }
 

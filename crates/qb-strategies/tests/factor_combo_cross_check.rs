@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
 use qb_core::{Ctx, Portfolio, Strategy, Symbol};
-use qb_strategies::{CsMomentum, FactorCombo, FactorSpec};
+use qb_strategies::{CsMomentum, FactorCombo, FactorSpec, SizingSpec};
 
 fn build_pool(
     symbols: &[&str],
@@ -95,7 +95,16 @@ fn factor_combo_single_momentum_factor_matches_cs_momentum_stock_picks() {
     let rebalance_days = 10;
     let weight = 0.9;
 
-    let cs = CsMomentum::new(lookback, top_k, rebalance_days, weight, 0, 0).unwrap();
+    let cs = CsMomentum::new(
+        lookback,
+        top_k,
+        rebalance_days,
+        weight,
+        0,
+        0,
+        SizingSpec::default(),
+    )
+    .unwrap();
     let fc = FactorCombo::new(
         vec![FactorSpec {
             name: "momentum".to_string(),
@@ -107,6 +116,7 @@ fn factor_combo_single_momentum_factor_matches_cs_momentum_stock_picks() {
         weight,
         0,
         0,
+        SizingSpec::default(),
     )
     .unwrap();
 
@@ -124,7 +134,16 @@ fn factor_combo_single_momentum_factor_matches_cs_momentum_with_different_positi
     let rebalance_days = 15;
     let weight = 0.8;
 
-    let cs = CsMomentum::new(lookback, top_k, rebalance_days, weight, 0, 0).unwrap();
+    let cs = CsMomentum::new(
+        lookback,
+        top_k,
+        rebalance_days,
+        weight,
+        0,
+        0,
+        SizingSpec::default(),
+    )
+    .unwrap();
     let fc = FactorCombo::new(
         vec![FactorSpec {
             name: "momentum".to_string(),
@@ -136,6 +155,7 @@ fn factor_combo_single_momentum_factor_matches_cs_momentum_with_different_positi
         weight,
         0,
         0,
+        SizingSpec::default(),
     )
     .unwrap();
 

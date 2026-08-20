@@ -6,6 +6,7 @@ use qb_core::{
 
 use crate::factors::{FactorKind, FactorState};
 use crate::rank_buffer::{RankBufferSelector, SelectionParams, affordable_at_least_one_lot};
+use crate::sizing::{SizingKind, SizingSpec, allocate, parse_sizing_kind};
 use crate::validate::{FactorSpec as ValidateFactorSpec, validate_factor_combo};
 
 /// 配置里的一份因子条目（对外公开的构造参数形状，qb-cli 从 `[[strategy.factors]]`
@@ -65,12 +66,20 @@ pub struct FactorCombo {
     /// 结束后整体取出（见该 trait 方法的文档）。只在真正入选（top_k 名单内）的标的上
     /// 记录——候选池可能很大，只记入选的能把数据量控制在跟"实际持仓变化"同一个量级。
     attribution_log: Vec<RebalanceAttribution>,
+    /// SPEC-M23-增量.md §1：仓位算法种类，缺省 `EqualWeight`（零回归）。
+    sizing: SizingKind,
+    /// 仅当 `sizing` 是 `InverseVolatility` 时才会被推入/查询，语义与
+    /// `CsMomentum::vol_states` 完全一致（含"为什么跟 `states` 分开维护"的理由，见该
+    /// 字段文档）——`states` 里每个因子各自的 `lookback` 是因子自己的窗口，跟 sizing
+    /// 自己的波动率窗口是独立的配置。
+    vol_states: BTreeMap<Symbol, FactorState>,
 }
 
 impl FactorCombo {
     /// 校验失败返回结构化 [`ConfigError`]，不 panic（SPEC-M5-增量.md §2）。
     /// `rank_buffer`/`min_hold_days` 不需要额外校验（同 `CsMomentum::new`，两者都是
-    /// `usize`，0 是合法且是缺省值，没有规定的上界）。
+    /// `usize`，0 是合法且是缺省值，没有规定的上界）。`sizing`（SPEC-M23-增量.md §1）
+    /// 校验见 [`crate::sizing::parse_sizing_kind`]。
     pub fn new(
         factors: Vec<FactorSpec>,
         top_k: usize,
@@ -78,6 +87,7 @@ impl FactorCombo {
         weight: f64,
         rank_buffer: usize,
         min_hold_days: usize,
+        sizing: SizingSpec,
     ) -> Result<Self, ConfigError> {
         let validate_specs: Vec<ValidateFactorSpec> = factors
             .iter()
@@ -88,6 +98,7 @@ impl FactorCombo {
             })
             .collect();
         validate_factor_combo(&validate_specs, top_k, rebalance_days, weight)?;
+        let sizing = parse_sizing_kind(&sizing)?;
 
         let entries: Vec<FactorEntry> = factors
             .into_iter()
@@ -111,6 +122,8 @@ impl FactorCombo {
             states,
             selector: RankBufferSelector::new(),
             attribution_log: Vec::new(),
+            sizing,
+            vol_states: BTreeMap::new(),
         })
     }
 }
@@ -141,6 +154,21 @@ impl Strategy for FactorCombo {
                 self.states[i]
                     .entry(symbol.clone())
                     .or_insert_with(|| FactorState::new(entry.lookback))
+                    .push(adj_close);
+            }
+        }
+
+        // 1.5. SPEC-M23-增量.md §1：同 `CsMomentum` 的对应步骤（见该文件注释）——只在
+        //    `sizing` 是 `InverseVolatility` 时维护这份独立的波动率窗口。
+        if let SizingKind::InverseVolatility {
+            lookback: vol_lookback,
+        } = self.sizing
+        {
+            for symbol in ctx.bars.keys() {
+                let adj_close = ctx.adj_close(symbol).unwrap_or(0.0);
+                self.vol_states
+                    .entry(symbol.clone())
+                    .or_insert_with(|| FactorState::new(vol_lookback))
                     .push(adj_close);
             }
         }
@@ -256,17 +284,25 @@ impl Strategy for FactorCombo {
             }
         }
 
+        // 4.7. SPEC-M23-增量.md §2：把 `weight` 分给 winners，跟 `CsMomentum` 完全同一份
+        //    `sizing::allocate` 调用（可负担性判定已在上面 4.5 步完成，winners 已敲定，
+        //    这里只是选择结束后的广播权重计算，见 SPEC §3 的显式禁止条款/`CsMomentum`
+        //    对应位置的注释）。
+        let ranked_with_vol: Vec<(Symbol, Option<f64>)> = winners
+            .iter()
+            .map(|s| {
+                let vol = self.vol_states.get(s).and_then(|st| st.realized_vol());
+                (s.clone(), vol)
+            })
+            .collect();
+        let weights = allocate(self.sizing, &ranked_with_vol, self.weight, self.top_k);
+
         // 5. 全池广播：池 = states[0] 的 key 集合（曾经出现过 bar 的标的），语义与
-        //    CsMomentum 的"全池广播"完全一致（见该文件注释）。`per_winner_weight` 已在
-        //    上面 4.5 步算过（可负担性判定需要用它换算预算），这里直接复用。
+        //    CsMomentum 的"全池广播"完全一致（见该文件注释）。
         self.states[0]
             .keys()
             .map(|symbol| {
-                let target_weight = if winners.contains(symbol) {
-                    per_winner_weight
-                } else {
-                    0.0
-                };
+                let target_weight = weights.get(symbol).copied().unwrap_or(0.0);
                 Signal {
                     symbol: symbol.clone(),
                     target_weight,
@@ -322,7 +358,7 @@ mod tests {
 
     #[test]
     fn new_propagates_validation_error_instead_of_panicking() {
-        let err = FactorCombo::new(vec![], 3, 20, 0.95, 0, 0).unwrap_err();
+        let err = FactorCombo::new(vec![], 3, 20, 0.95, 0, 0, SizingSpec::default()).unwrap_err();
         assert_eq!(err.field, "factors");
     }
 
@@ -341,6 +377,7 @@ mod tests {
             1.0,
             0,
             0,
+            SizingSpec::default(),
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -406,6 +443,7 @@ mod tests {
             0.8,
             0,
             0,
+            SizingSpec::default(),
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -453,6 +491,7 @@ mod tests {
             1.0,
             0,
             0,
+            SizingSpec::default(),
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -505,6 +544,7 @@ mod tests {
             1.0,
             0,
             0,
+            SizingSpec::default(),
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -537,6 +577,7 @@ mod tests {
             1.0,
             0,
             0,
+            SizingSpec::default(),
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -594,6 +635,7 @@ mod tests {
             1.0,
             1,
             0,
+            SizingSpec::default(),
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -662,6 +704,7 @@ mod tests {
             1.0,
             0,
             0,
+            SizingSpec::default(),
         )
         .unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
@@ -751,11 +794,78 @@ mod tests {
             1.0,
             0,
             0,
+            SizingSpec::default(),
         )
         .unwrap();
         assert!(
             strat.attribution().is_empty(),
             "还没跑过一天，归因记录应该是空的"
+        );
+    }
+
+    /// SPEC-M23-增量.md §1：`sizing` 在 `FactorCombo` 里是跟 `CsMomentum` 完全独立的一份
+    /// 接线（各自的 `vol_states` 字段/更新循环/`allocate` 调用点），必须单独验证——
+    /// 不能只靠 `sizing.rs`/`cs_momentum.rs` 的测试就假设这里也接对了（同
+    /// `rank_buffer_is_wired_into_factor_combo_too` 的先例理由，见该测试文档）。
+    /// 价格路径复用 `cs_momentum.rs::affordability_decision_...` 已经验证过的
+    /// LOWVOL/HIVOL 数值（已实现波动率相差约 4 个数量级），单因子 momentum（权重=1.0，
+    /// z-score 是原始动量分的单调仿射变换，不改变排序，两者都能正常入选 top_k=2）。
+    #[test]
+    fn sizing_inverse_volatility_is_wired_into_factor_combo_independently_of_cs_momentum() {
+        let equity = 1_000_000.0;
+        let top_k = 2;
+        let weight = 1.0;
+
+        let mut strat = FactorCombo::new(
+            vec![FactorSpec {
+                name: "momentum".to_string(),
+                lookback: 2,
+                weight: 1.0,
+            }],
+            top_k,
+            1, // rebalance_days=1：每天都重新打分，只关心最后一天（历史填满后）的结果。
+            weight,
+            0,
+            0,
+            SizingSpec {
+                kind: Some("inverse_volatility".to_string()),
+                lookback: Some(5),
+            },
+        )
+        .unwrap();
+        let portfolio = Portfolio::new(equity);
+        let (lowvol, hivol) = (Symbol::from("LOWVOL"), Symbol::from("HIVOL"));
+
+        let lowvol_prices = [100.0, 100.01, 100.02, 100.01, 100.02, 100.03];
+        let hivol_prices = [100.0, 150.0, 80.0, 160.0, 70.0, 200.0];
+        let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+
+        let mut sigs = Vec::new();
+        for i in 0..6 {
+            let date = d0 + chrono::Days::new(i as u64);
+            let mut bars = BTreeMap::new();
+            bars.insert(lowvol.clone(), bar(lowvol_prices[i]));
+            bars.insert(hivol.clone(), bar(hivol_prices[i]));
+            sigs = strat.on_session_close(&ctx_for(date, &bars, &portfolio));
+        }
+
+        let by_symbol: BTreeMap<Symbol, f64> = sigs
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
+
+        let equal_share = weight / top_k as f64;
+        assert!(
+            by_symbol[&lowvol] > 0.0 && by_symbol[&hivol] > 0.0,
+            "{by_symbol:?}"
+        );
+        assert!(
+            by_symbol[&hivol] < equal_share,
+            "HIVOL 波动率远高于 LOWVOL，最终权重应远低于等权份额: {by_symbol:?}"
+        );
+        assert!(
+            by_symbol[&lowvol] > equal_share,
+            "LOWVOL 波动率远低于 HIVOL，最终权重应远高于等权份额: {by_symbol:?}"
         );
     }
 }

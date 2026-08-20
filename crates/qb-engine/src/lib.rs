@@ -14,14 +14,25 @@ pub use cost::{AShareCost, ImpactConfig};
 pub use risk::{ConcentrationConfig, DrawdownConfig, RiskConfig, RiskOverlay, VolTargetConfig};
 pub use rules::{AShareRules, CryptoRules};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use qb_core::{
     Bar, CorporateEventRecord, CostModel, Ctx, EPS, Fill, Order, Portfolio, Position,
-    RebalanceAttribution, Rejection, RiskEvent, Side, Signal, Strategy, TradingRules, Validated,
+    RebalanceAttribution, RebalanceWeightCheck, Rejection, RiskEvent, Side, Signal, Strategy,
+    Symbol, TradingRules, Validated,
 };
 use qb_data::MarketData;
+
+/// `Engine::run` 内部记账用：某一天的信号广播出的目标权重（`target_weight>0` 的那些
+/// 条目），等到下一次循环迭代（T+1 开盘撮合完那批订单之后）才能算出对应的
+/// `actual_weight_sum`，凑成一条 [`RebalanceWeightCheck`]（SPEC-M23-增量.md §4/§6）。
+/// 不是 `pub`——纯粹是 `run()` 内部跨迭代传递状态的载体，不需要对外暴露。
+struct PendingRebalanceTarget {
+    date: NaiveDate,
+    target_weight_sum: f64,
+    symbols: BTreeSet<Symbol>,
+}
 
 /// 引擎的输出：权益曲线、逐笔成交、逐笔拒单、公司行为处理记录、风控干预记录、期末账户状态。
 #[derive(Debug, Clone)]
@@ -55,6 +66,13 @@ pub struct EngineOutput {
     /// 一次 `strategy.attribution()`（不是每天都调，归因数据本来就是策略内部全程
     /// 累积的，这里只是取出来）。
     pub attribution: Vec<RebalanceAttribution>,
+    /// SPEC-M23-增量.md §4/§6（协调者 2026-08-20 裁决）：每次再平衡的"目标权重合计 vs
+    /// 实际成交后市值权重合计"对照量，见 [`RebalanceWeightCheck`] 的文档。对全部策略
+    /// 统一生效（不区分 sizing_kind/策略种类）——引擎只看 `Signal.target_weight`。
+    /// 最后一天新生成的、从未被撮合的信号（跟 `pending_orders` 同样的边界情形）不会
+    /// 产出对应的记录，理由同 `pending_orders` 的文档：那批目标从未真正走到"实际成交
+    /// 后"这一步，没有 `actual_weight_sum` 可算。
+    pub rebalance_weight_checks: Vec<RebalanceWeightCheck>,
 }
 
 pub struct Engine<'a> {
@@ -141,6 +159,8 @@ impl<'a> Engine<'a> {
         let mut equity_curve = Vec::new();
         let mut cash_curve = Vec::new();
         let mut holdings_curve = Vec::new();
+        let mut rebalance_weight_checks = Vec::new();
+        let mut pending_weight_target: Option<PendingRebalanceTarget> = None;
 
         for &date in self.data.dates() {
             let is_warmup = self.trade_start_date.is_some_and(|tsd| date < tsd);
@@ -211,6 +231,39 @@ impl<'a> Engine<'a> {
             //     产出的信号在这里被丢弃，不转换成订单——丢在引擎层，策略本身不需要
             //     知道"预热"这回事。
             let equity = compute_equity(&portfolio, &today_bars, self.data, date);
+
+            // --- 3.0 SPEC-M23-增量.md §4/§6：先把"上一次再平衡"的目标兑现情况结算掉
+            //     ——`pending_weight_target` 记的是上一个迭代（T-1 那天）广播出的目标
+            //     权重合计，今天步骤 1 已经把它对应的挂单撮合完了，此刻的 `portfolio`/
+            //     `equity` 正是"实际成交后"的账户状态，可以算 `actual_weight_sum` 了。
+            //     必须在下面覆盖 `pending_weight_target`（今天自己的新目标）之前结算，
+            //     否则会把上一轮的目标弄丢。
+            if let Some(target) = pending_weight_target.take() {
+                let actual_market_value: f64 = target
+                    .symbols
+                    .iter()
+                    .filter_map(|s| portfolio.positions.get(s).map(|pos| (s, pos)))
+                    .map(|(s, pos)| {
+                        let price = today_bars.get(s).map(|b| b.close).unwrap_or(pos.avg_cost);
+                        pos.shares * price
+                    })
+                    .sum();
+                // `equity<=0` 在正常回测里不该发生（初始资金>0，账务守恒 property 测试
+                // 断言逐日 cash>=0），这里仍防御性地不产生 Inf/NaN——跟本仓库"宁可退化
+                // 也不产生非法浮点值"的一贯哲学一致（如 `factors::z_scores` 对零方差
+                // 截面的处理）。
+                let actual_weight_sum = if equity > 0.0 {
+                    actual_market_value / equity
+                } else {
+                    0.0
+                };
+                rebalance_weight_checks.push(RebalanceWeightCheck {
+                    date: target.date,
+                    target_weight_sum: target.target_weight_sum,
+                    actual_weight_sum,
+                });
+            }
+
             let ctx = Ctx {
                 date,
                 bars: &today_bars,
@@ -234,6 +287,32 @@ impl<'a> Engine<'a> {
                     }
                     None => signals,
                 };
+
+                // SPEC-M23-增量.md §4/§6：记下这批（风控调整后、真正会变成订单的）信号
+                // 里 `target_weight>0` 的部分，供下一次迭代结算 `actual_weight_sum`（见
+                // 上面 3.0 步）。`target_weight_sum<=0`（没有任何正权重信号——比如非
+                // 再平衡日的空信号，或全清仓）时不产生记录，跟 `pending` 队列同样的
+                // "今天没有新目标就不覆盖/清空"语义：`pending_weight_target` 直接设回
+                // `None`，不会有下一轮的"上一次目标"可结算。
+                let target_weight_sum: f64 = signals
+                    .iter()
+                    .filter(|s| s.target_weight > EPS)
+                    .map(|s| s.target_weight)
+                    .sum();
+                pending_weight_target = if target_weight_sum > EPS {
+                    Some(PendingRebalanceTarget {
+                        date,
+                        target_weight_sum,
+                        symbols: signals
+                            .iter()
+                            .filter(|s| s.target_weight > EPS)
+                            .map(|s| s.symbol.clone())
+                            .collect(),
+                    })
+                } else {
+                    None
+                };
+
                 let mut new_orders =
                     signals_to_orders(&signals, &portfolio, &today_bars, equity, date);
                 new_orders.sort_by(|a, b| a.symbol.cmp(&b.symbol));
@@ -267,6 +346,7 @@ impl<'a> Engine<'a> {
             final_portfolio: portfolio,
             pending_orders: pending,
             attribution: strategy.attribution(),
+            rebalance_weight_checks,
         }
     }
 

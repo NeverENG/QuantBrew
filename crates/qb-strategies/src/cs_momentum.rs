@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use qb_core::{ConfigError, Ctx, Signal, Strategy, Symbol};
 
+use crate::factors::FactorState;
 use crate::rank_buffer::{RankBufferSelector, SelectionParams, affordable_at_least_one_lot};
+use crate::sizing::{SizingKind, SizingSpec, allocate, parse_sizing_kind};
 use crate::validate::validate_cs_momentum;
 
 /// 每个标的的复权收盘价滚动历史（容量固定为 `lookback+1`，环形缓冲）。
@@ -64,13 +66,22 @@ pub struct CsMomentum {
     day_index: usize,
     history: BTreeMap<Symbol, History>,
     selector: RankBufferSelector,
+    /// SPEC-M23-增量.md §1：仓位算法种类，缺省 `EqualWeight`（零回归）。
+    sizing: SizingKind,
+    /// 仅当 `sizing` 是 `InverseVolatility` 时才会被推入/查询——`EqualWeight` 下这个
+    /// map 永远为空，不产生任何多余的每日计算（`on_session_close` 里用 `if let` 门控
+    /// 更新，见该方法的注释）。跟 `history` 分开维护：`history` 的容量是
+    /// `lookback+1`（策略自己的动量窗口），这里的容量是 `sizing` 自己的
+    /// `lookback`（波动率窗口），两者是完全独立的两份配置。
+    vol_states: BTreeMap<Symbol, FactorState>,
 }
 
 impl CsMomentum {
     /// 校验失败返回结构化 [`ConfigError`]（SPEC-M3-增量.md §3.1/§3.5-B），不 panic：
     /// `lookback >= 2`、`top_k >= 1`、`rebalance_days >= 1`、`weight ∈ (0,1]`。
     /// `rank_buffer`/`min_hold_days` 不需要额外校验（SPEC-M9-增量.md §1：两者都是
-    /// `usize`，0 是合法且是缺省值，没有规定的上界）。
+    /// `usize`，0 是合法且是缺省值，没有规定的上界）。`sizing`（SPEC-M23-增量.md §1）
+    /// 校验见 [`crate::sizing::parse_sizing_kind`]。
     pub fn new(
         lookback: usize,
         top_k: usize,
@@ -78,8 +89,10 @@ impl CsMomentum {
         weight: f64,
         rank_buffer: usize,
         min_hold_days: usize,
+        sizing: SizingSpec,
     ) -> Result<Self, ConfigError> {
         validate_cs_momentum(lookback, top_k, rebalance_days, weight)?;
+        let sizing = parse_sizing_kind(&sizing)?;
         Ok(CsMomentum {
             lookback,
             top_k,
@@ -90,6 +103,8 @@ impl CsMomentum {
             day_index: 0,
             history: BTreeMap::new(),
             selector: RankBufferSelector::new(),
+            sizing,
+            vol_states: BTreeMap::new(),
         })
     }
 
@@ -111,6 +126,23 @@ impl Strategy for CsMomentum {
                 .entry(symbol.clone())
                 .or_insert_with(History::new)
                 .push(capacity, adj_close);
+        }
+
+        // 1.5. SPEC-M23-增量.md §1：`sizing` 是 `InverseVolatility` 时同步维护每个标的
+        //    自己的波动率窗口（跟 1. 同一份"当日有 bar 才更新"规则，独立于 `history`
+        //    ——两者容量不同，见字段文档）。`EqualWeight` 下这段整体跳过，不产生任何
+        //    多余状态/计算（零回归的一部分：不配置 `sizing_kind` 时这个 if 恒为假）。
+        if let SizingKind::InverseVolatility {
+            lookback: vol_lookback,
+        } = self.sizing
+        {
+            for symbol in ctx.bars.keys() {
+                let adj_close = ctx.adj_close(symbol).unwrap_or(0.0);
+                self.vol_states
+                    .entry(symbol.clone())
+                    .or_insert_with(|| FactorState::new(vol_lookback))
+                    .push(adj_close);
+            }
         }
 
         let current_day = self.day_index;
@@ -182,21 +214,33 @@ impl Strategy for CsMomentum {
             is_affordable,
         );
 
-        // 4. 全池广播：池内每个"曾经出现过 bar"的标的都发一条信号——top_k 内的拿
-        //    weight/top_k，其余一律清零（SPEC §3.1："池内其余标的 target_weight = 0"）。
-        //    池 = `self.history` 里累计出现过的标的集合（裁量决定，见回报里的裁量决定
-        //    清单：CsMomentum 没有显式的"标的池"构造参数，池由数据侧自然发现）。
-        //    某标的今天恰好停牌也照样发 target_weight=0 的信号——引擎在没有当日 bar 时
-        //    会跳过该信号对应的下单（见 qb-engine::signals_to_orders），效果等价于
-        //    "停牌期间无法清仓"，与 SPEC §3.2 的"不可卖出"语义天然一致，不需要额外代码。
+        // 3.6. SPEC-M23-增量.md §2：把 `weight` 分给 winners——`EqualWeight` 时恒等于
+        //    `per_winner_weight`（上面已经算过，直接复用同一个数，见 `sizing::allocate`
+        //    对应分支的文档），`InverseVolatility` 时按每个 winner 的已实现波动率重新
+        //    分配。**可负担性判定（上面的 `budget`/`is_affordable`）已经完成、winners
+        //    集合已经敲定**——这里只是选择结束后的广播权重计算，不反过来影响 winners
+        //    是谁（SPEC-M23-增量.md §3 的显式禁止条款：sizer 与可负担性判定零耦合）。
+        let ranked_with_vol: Vec<(Symbol, Option<f64>)> = winners
+            .iter()
+            .map(|s| {
+                let vol = self.vol_states.get(s).and_then(|st| st.realized_vol());
+                (s.clone(), vol)
+            })
+            .collect();
+        let weights = allocate(self.sizing, &ranked_with_vol, self.weight, self.top_k);
+
+        // 4. 全池广播：池内每个"曾经出现过 bar"的标的都发一条信号——winners 拿
+        //    `weights` 里算出的权重，其余一律清零（SPEC §3.1："池内其余标的
+        //    target_weight = 0"）。池 = `self.history` 里累计出现过的标的集合
+        //    （裁量决定，见回报里的裁量决定清单：CsMomentum 没有显式的"标的池"构造
+        //    参数，池由数据侧自然发现）。某标的今天恰好停牌也照样发 target_weight=0
+        //    的信号——引擎在没有当日 bar 时会跳过该信号对应的下单（见
+        //    qb-engine::signals_to_orders），效果等价于"停牌期间无法清仓"，与 SPEC
+        //    §3.2 的"不可卖出"语义天然一致，不需要额外代码。
         self.history
             .keys()
             .map(|symbol| {
-                let target_weight = if winners.contains(symbol) {
-                    per_winner_weight
-                } else {
-                    0.0
-                };
+                let target_weight = weights.get(symbol).copied().unwrap_or(0.0);
                 Signal {
                     symbol: symbol.clone(),
                     target_weight,
@@ -245,7 +289,7 @@ mod tests {
 
     #[test]
     fn new_propagates_validation_error_instead_of_panicking() {
-        let err = CsMomentum::new(1, 3, 20, 0.95, 0, 0).unwrap_err();
+        let err = CsMomentum::new(1, 3, 20, 0.95, 0, 0, SizingSpec::default()).unwrap_err();
         assert_eq!(err.field, "lookback");
     }
 
@@ -253,7 +297,7 @@ mod tests {
     fn no_signal_before_history_is_full() {
         // lookback=2 需要 3 个点(t, t-1, t-2)才有动量分；rebalance_days=1 让每天都是
         // 再平衡日，专门用来测试"历史不够就不参与排名"这条规则本身，与再平衡节奏无关。
-        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0, SizingSpec::default()).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let symbol = Symbol::from("AAA");
 
@@ -276,7 +320,7 @@ mod tests {
         // lookback=2（MIN_LOOKBACK；3 个点才能打分：t、t-1、t-2），top_k=1，
         // rebalance_days=1（每天都再平衡，专注测试排名本身）。三个标的走三条不同的
         // 路径：AAA 涨、BBB 跌、CCC 持平，d0/d1 铺垫历史，d2 才是分数分出高下的一天。
-        let mut strat = CsMomentum::new(2, 1, 1, 0.9, 0, 0).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 1, 0.9, 0, 0, SizingSpec::default()).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let (aaa, bbb, ccc) = (
             Symbol::from("AAA"),
@@ -322,7 +366,7 @@ mod tests {
     fn ties_are_broken_by_symbol_lexicographic_order() {
         // BBB 和 AAA 涨幅完全相同（都是 +10%），top_k=1：按 Symbol 字典序，AAA < BBB，
         // 应该选 AAA（确定性要求，SPEC-M3-增量.md §3.1 第 2 条）。
-        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0, SizingSpec::default()).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let (aaa, bbb) = (Symbol::from("AAA"), Symbol::from("BBB"));
         let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
@@ -354,7 +398,7 @@ mod tests {
 
     #[test]
     fn no_signal_on_non_rebalance_day() {
-        let mut strat = CsMomentum::new(2, 1, 3, 1.0, 0, 0).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 3, 1.0, 0, 0, SizingSpec::default()).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let symbol = Symbol::from("AAA");
 
@@ -378,7 +422,7 @@ mod tests {
         // AAA 连续四天都有行情；BBB 在 d2 停牌（当日无 bar），d3 复牌。BBB 的历史应该
         // 在停牌日原地不动（既不清空也不重复计入停牌前最后一天的价格），复牌后从
         // 停牌前最后一个值继续累积。lookback=2，capacity=3。
-        let mut strat = CsMomentum::new(2, 2, 1, 1.0, 0, 0).unwrap();
+        let mut strat = CsMomentum::new(2, 2, 1, 1.0, 0, 0, SizingSpec::default()).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let (aaa, bbb) = (Symbol::from("AAA"), Symbol::from("BBB"));
         let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
@@ -449,7 +493,7 @@ mod tests {
     ///   top_2 -> 应该被换出，新赢家是当前排名第 1 的 C。
     #[test]
     fn golden_rank_buffer_holds_through_boundary_oscillation_then_exits_when_truly_outranked() {
-        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 1, 0).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 1, 0, SizingSpec::default()).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let (aaa, bbb, ccc) = (
             Symbol::from("AAA"),
@@ -506,7 +550,7 @@ mod tests {
     fn without_rank_buffer_the_same_scenario_switches_immediately() {
         // 对照组：rank_buffer=0（老行为）在同一份数据上，day3 应该立刻换成排名第一的 B——
         // 证明"day3 不换"这个结果确实是 rank_buffer=1 造成的，不是数据本身凑巧的结果。
-        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0).unwrap();
+        let mut strat = CsMomentum::new(2, 1, 1, 1.0, 0, 0, SizingSpec::default()).unwrap();
         let portfolio = Portfolio::new(1_000_000.0);
         let (aaa, bbb, ccc) = (
             Symbol::from("AAA"),
@@ -541,6 +585,96 @@ mod tests {
         assert_eq!(
             day3_sigs[&aaa], 0.0,
             "buffer=0：A 跌出 top_1 应该立刻被换出"
+        );
+    }
+
+    /// SPEC-M23-增量.md §7 第 3 条（可负担性零耦合黄金测试）：`InverseVolatility` 给
+    /// HIVOL（波动率远高于 LOWVOL）的最终权重远低于等权份额（`weight/top_k`）——但
+    /// "是否入选"这道判定用的预算恒是等权预算 `equity×(weight/top_k)`，不是这个更小的
+    /// 最终权重。如果错误地用最终权重当预算，按 `min_tradable_shares=100` 这一手的
+    /// 门槛，HIVOL 会被判定"买不起一手"而出局；实际实现用的是等权预算，HIVOL 应该
+    /// 正常入选，只是分到一份远低于等权的目标权重（"仅下单股数受影响"，SPEC 原文）。
+    #[test]
+    fn affordability_decision_uses_equal_weight_budget_independent_of_inverse_volatility_final_weight()
+     {
+        let equity = 1_000_000.0;
+        let top_k = 2;
+        let weight = 1.0;
+        let min_tradable_shares = 100.0;
+
+        let mut strat = CsMomentum::new(
+            2,
+            top_k,
+            1, // rebalance_days=1：每天都重新打分，只关心最后一天（历史填满后）的结果。
+            weight,
+            0,
+            0,
+            SizingSpec {
+                kind: Some("inverse_volatility".to_string()),
+                lookback: Some(5),
+            },
+        )
+        .unwrap();
+        let portfolio = Portfolio::new(equity);
+        let (lowvol, hivol) = (Symbol::from("LOWVOL"), Symbol::from("HIVOL"));
+
+        // LOWVOL：日收益率幅度约 0.0001（几乎恒定）；HIVOL：日收益率在 -56%~+186% 间
+        // 剧烈震荡——两者已实现波动率相差约 4 个数量级，足以让 InverseVolatility 产出
+        // 悬殊到远超/远低于等权份额的目标权重。sizing lookback=5 需要 6 个价格点
+        // （5 个日收益率样本）才有定义。
+        let lowvol_prices = [100.0, 100.01, 100.02, 100.01, 100.02, 100.03];
+        let hivol_prices = [100.0, 150.0, 80.0, 160.0, 70.0, 200.0];
+        let d0 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+
+        let mut sigs = Vec::new();
+        for i in 0..6 {
+            let date = d0 + chrono::Days::new(i as u64);
+            let mut bars = BTreeMap::new();
+            bars.insert(lowvol.clone(), bar(lowvol_prices[i]));
+            bars.insert(hivol.clone(), bar(hivol_prices[i]));
+            let ctx = Ctx {
+                date,
+                bars: &bars,
+                portfolio: &portfolio,
+                equity,
+                min_tradable_shares,
+            };
+            sigs = strat.on_session_close(&ctx);
+        }
+
+        let by_symbol: BTreeMap<Symbol, f64> = sigs
+            .into_iter()
+            .map(|s| (s.symbol, s.target_weight))
+            .collect();
+
+        let equal_share = weight / top_k as f64;
+        assert!(
+            by_symbol[&hivol] > 0.0,
+            "HIVOL 应该正常入选（等权预算下可负担）: {by_symbol:?}"
+        );
+        assert!(by_symbol[&lowvol] > 0.0, "{by_symbol:?}");
+        assert!(
+            by_symbol[&hivol] < equal_share,
+            "HIVOL 波动率远高于 LOWVOL，最终权重应远低于等权份额: {by_symbol:?}"
+        );
+        assert!(
+            by_symbol[&lowvol] > equal_share,
+            "LOWVOL 波动率远低于 HIVOL，最终权重应远高于等权份额: {by_symbol:?}"
+        );
+
+        // 核心断言：把 HIVOL 实际拿到的（很小的）最终权重当预算去反推，会判定"买不起
+        // 一手"；但代码实际用来做入选判定的等权预算能买够一手——证明可负担性判定
+        // 用的是等权预算，不是这个更小的最终权重（否则 HIVOL 压根不会出现在信号里）。
+        let hivol_price = hivol_prices[5];
+        let final_weight_budget = equity * by_symbol[&hivol];
+        let equal_weight_budget = equity * equal_share;
+        assert!(
+            !affordable_at_least_one_lot(final_weight_budget, hivol_price, min_tradable_shares),
+            "用 HIVOL 实际拿到的最终权重当预算，本该买不起一手（反证不是用它做可负担性判定）: budget={final_weight_budget}"
+        );
+        assert!(
+            affordable_at_least_one_lot(equal_weight_budget, hivol_price, min_tradable_shares),
+            "等权预算应该能买够一手，且这正是代码里真正用来做入选判定的预算: budget={equal_weight_budget}"
         );
     }
 }

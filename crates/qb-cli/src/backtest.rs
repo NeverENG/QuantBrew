@@ -108,6 +108,7 @@ pub fn run_backtest(
         final_portfolio: out.final_portfolio,
         pending_orders: out.pending_orders,
         attribution: out.attribution,
+        rebalance_weight_checks: out.rebalance_weight_checks,
     })
 }
 

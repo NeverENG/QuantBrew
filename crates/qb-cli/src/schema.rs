@@ -155,6 +155,17 @@ pub const SCHEMA_JSON: &str = r##"{
           "minimum": 0,
           "default": 0,
           "description": "cs_momentum / factor_combo 可选（SPEC-M9-增量.md §1）：新建仓位最短持有交易日数，缺省 0（不限制，零回归）。"
+        },
+        "sizing_kind": {
+          "type": "string",
+          "enum": ["equal_weight", "inverse_volatility"],
+          "default": "equal_weight",
+          "description": "cs_momentum / factor_combo 可选（SPEC-M23-增量.md §5）：仓位算法种类，缺省 equal_weight（零回归，逐字节等价于不配置这个字段）。inverse_volatility 需要同时给出 sizing_lookback。"
+        },
+        "sizing_lookback": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "仅 sizing_kind=\"inverse_volatility\" 需要（SPEC-M23-增量.md §5）：波动率估计窗口（日收益率样本数，下界 2——样本标准差 ddof=1 至少需要 2 个样本）。历史不足这个窗口的入选标的退化为参与等权分摊，不报错。"
         }
       }
     },
@@ -367,6 +378,21 @@ mod tests {
         assert_eq!(
             strategy_props["min_hold_days"]["default"].as_u64().unwrap(),
             0
+        );
+
+        // SPEC-M23-增量.md §5：sizing_kind 的合法取值集合、sizing_lookback 的下界，
+        // 跟 `qb_strategies::{SIZING_KIND_NAMES, MIN_SIZING_LOOKBACK}` 绑在一起。
+        let sizing_kind_enum = strategy_props["sizing_kind"]["enum"].as_array().unwrap();
+        let sizing_kind_strs: Vec<&str> = sizing_kind_enum
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(sizing_kind_strs, qb_strategies::SIZING_KIND_NAMES.to_vec());
+        assert_eq!(
+            strategy_props["sizing_lookback"]["minimum"]
+                .as_u64()
+                .unwrap(),
+            qb_strategies::MIN_SIZING_LOOKBACK as u64
         );
 
         let rules_enum = schema["properties"]["engine"]["properties"]["rules"]["enum"]

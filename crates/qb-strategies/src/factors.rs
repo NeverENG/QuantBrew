@@ -179,6 +179,24 @@ impl FactorState {
             }
         }
     }
+
+    /// 已实现波动率：`lookback` 日窗口日收益率样本标准差（ddof=1），**原始值**（不像
+    /// `score(LowVolatility)` 那样取负号——那个负号是"低波动因子分数越高越好"这个排序
+    /// 约定的产物，跟"波动率本身多大"是两件事）。SPEC-M23-增量.md §1："波动率估计
+    /// 复用 M8 已验证的增量算法...不重新实现滑动方差"——这里复用的就是 `ret_sum`/
+    /// `ret_sum_sq` 这份已经被 `LowVolatility` 分支验证过的增量统计量，不是重新写一份。
+    ///
+    /// 历史不足 `lookback` 个收益率样本时返回 `None`（调用方——`qb_strategies::sizing`
+    /// ——把这当作"退化为参与等权分摊"的信号，见该模块文档）。
+    pub fn realized_vol(&self) -> Option<f64> {
+        if self.ret_buf.len() < self.lookback {
+            return None;
+        }
+        let n = self.lookback as f64;
+        let mean = self.ret_sum / n;
+        let var = ((self.ret_sum_sq - n * mean * mean) / (n - 1.0)).max(0.0);
+        Some(var.sqrt())
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +312,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// SPEC-M23-增量.md §1：`realized_vol()` 是 `score(LowVolatility)` 去掉符号
+    /// 的原始值——两者复用同一份增量统计量，这条测试钉住这个恒等关系，不是重新验证
+    /// 一遍朴素重算（那个已经被 `low_volatility_matches_naive_recompute_on_random_walk`
+    /// 验证过）。
+    #[test]
+    fn realized_vol_is_unsigned_low_volatility_score() {
+        let series = qb_testkit::random_walk_series(300, 555, 40.0);
+        let lookback = 20;
+        let mut state = FactorState::new(lookback);
+        for &v in &series {
+            state.push(v);
+            match (state.realized_vol(), state.score(FactorKind::LowVolatility)) {
+                (Some(rv), Some(lv)) => assert!((rv - (-lv)).abs() < 1e-12),
+                (None, None) => {}
+                (rv, lv) => panic!(
+                    "realized_vol={rv:?} 与 score(LowVolatility)={lv:?} 应同时可用/同时不可用"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn realized_vol_none_before_lookback_returns_filled() {
+        // lookback=5 需要 5 个日收益率样本 = 6 个价格点（n 个价格点产生 n-1 个收益率）。
+        let mut state = FactorState::new(5);
+        for v in [10.0, 10.5, 9.8, 10.2, 9.9] {
+            state.push(v); // 5 个价格点 -> 只有 4 个收益率，还不够。
+        }
+        assert!(
+            state.realized_vol().is_none(),
+            "只有 4 个收益率窗口点，lookback=5 尚未填满"
+        );
+        state.push(10.1); // 第 6 个价格点 -> 第 5 个收益率，窗口填满。
+        assert!(
+            state.realized_vol().is_some(),
+            "推入第 6 个价格点后应该已经有 5 个收益率样本可用"
+        );
     }
 
     #[test]

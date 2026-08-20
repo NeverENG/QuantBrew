@@ -149,6 +149,15 @@ pub struct StrategyConfig {
     /// 交易日数，缺省 0（不限制，零回归）。
     #[serde(default)]
     pub min_hold_days: Option<usize>,
+    /// 仅 `cs_momentum`/`factor_combo` 需要（SPEC-M23-增量.md §5）：仓位算法种类，
+    /// "equal_weight" | "inverse_volatility"，缺省等权（零回归）——见
+    /// `qb_strategies::{SizingKind, parse_sizing_kind}`。
+    #[serde(default)]
+    pub sizing_kind: Option<String>,
+    /// 仅 `sizing_kind = "inverse_volatility"` 需要（SPEC-M23-增量.md §5）：波动率
+    /// 估计窗口（日收益率样本数）。
+    #[serde(default)]
+    pub sizing_lookback: Option<usize>,
 }
 
 /// `[[strategy.factors]]` 的一项（SPEC-M5-增量.md §2）：`name` ∈ 因子注册表

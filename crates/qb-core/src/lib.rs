@@ -292,6 +292,30 @@ pub struct RebalanceAttribution {
     pub contribution: FactorContribution,
 }
 
+/// SPEC-M23-增量.md §4/§6（协调者 2026-08-20 裁决："§4 保留，§6 措辞修正为交易行为零
+/// 回归"）：每次再平衡的"目标权重合计 vs 实际成交后市值权重合计"对照量。
+///
+/// `date` 是策略发出这批目标权重信号的那一天（引擎在 T+1 开盘撮合完那批订单之后，
+/// 用当天收盘价/账户状态算出 `actual_weight_sum`，记录到这同一个 `date`——"这次
+/// 再平衡"整体上属于信号被发出的那一天，不是执行日）。
+///
+/// 对全部策略统一生效，引擎只看 `Signal.target_weight`，不知道也不需要知道这批权重
+/// 是哪个策略、用什么 sizing_kind 产生的——"等权 + 可负担性拒单"场景正是这项对照最
+/// 有价值的场景：某些 winner 因为买不起一手被拒单，`target_weight_sum` 与
+/// `actual_weight_sum` 之间的缺口就是"留在现金里的那部分"（SPEC §4："不回填，留
+/// 现金"）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RebalanceWeightCheck {
+    pub date: NaiveDate,
+    /// 策略当天广播的信号里，`target_weight > 0` 的那些条目之和（"这次再平衡打算
+    /// 达到的总仓位权重"）。
+    pub target_weight_sum: f64,
+    /// 由这批信号生成的订单在 T+1 开盘撮合完成之后，那批同一批标的的实际市值合计
+    /// 占当日权益的比例（"实际达到的总仓位权重"）。跟 `target_weight_sum` 的差值
+    /// 体现拒单/停牌/手数取整等原因造成的执行缺口。
+    pub actual_weight_sum: f64,
+}
+
 /// 策略上下文：只读视图。策略拿不到未来数据——引擎只喂到当前 bar，这是架构级防前视保证。
 pub struct Ctx<'a> {
     pub date: NaiveDate,

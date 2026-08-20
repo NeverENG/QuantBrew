@@ -8,6 +8,7 @@ mod factor_combo;
 mod factors;
 mod mean_reversion;
 mod rank_buffer;
+mod sizing;
 mod sma;
 mod sma_cross;
 mod validate;
@@ -18,6 +19,9 @@ pub use equal_weight_hold::EqualWeightHold;
 pub use factor_combo::{FactorCombo, FactorSpec};
 pub use factors::FactorKind;
 pub use mean_reversion::MeanReversion;
+pub use sizing::{
+    MIN_SIZING_LOOKBACK, SIZING_KIND_NAMES, SizingKind, SizingSpec, parse_sizing_kind,
+};
 pub use sma::RingSma;
 pub use sma_cross::SmaCross;
 /// 重新导出校验常量/函数：qb-cli 的 `quantbrew schema` 输出与校验逻辑要绑定同一组数值

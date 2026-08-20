@@ -234,6 +234,8 @@ fn evaluation_battery_config(code: &str) -> Config {
         exit_z: Some(EXIT_Z),
         rank_buffer: None,
         min_hold_days: None,
+        sizing_kind: None,
+        sizing_lookback: None,
     };
 
     Config {
@@ -267,6 +269,8 @@ fn evaluation_battery_config(code: &str) -> Config {
             exit_z: None,
             rank_buffer: None,
             min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
         },
         walkforward: Some(WalkForwardConfig {
             train_days: TRAIN_DAYS,
