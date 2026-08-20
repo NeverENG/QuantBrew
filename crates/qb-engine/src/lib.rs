@@ -7,18 +7,22 @@
 //! 同步事件循环，禁止 async（SPEC §0.1）；全程使用 BTreeMap/排序保证确定性（SPEC §0.2）。
 
 pub mod cost;
+pub mod exit;
+pub mod overlay;
 pub mod risk;
 pub mod rules;
 
 pub use cost::{AShareCost, ImpactConfig};
+pub use exit::{ExitConfig, ExitOverlay, ExitTrigger};
 pub use risk::{ConcentrationConfig, DrawdownConfig, RiskConfig, RiskOverlay, VolTargetConfig};
 pub use rules::{AShareRules, CryptoRules};
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
+use overlay::{OverlayCtx, SignalOverlay, SignalOverlayEvent};
 use qb_core::{
-    Bar, CorporateEventRecord, CostModel, Ctx, EPS, Fill, Order, Portfolio, Position,
+    Bar, CorporateEventRecord, CostModel, Ctx, EPS, ExitEvent, Fill, Order, Portfolio, Position,
     RebalanceAttribution, RebalanceWeightCheck, Rejection, RiskEvent, Side, Signal, Strategy,
     Symbol, TradingRules, Validated,
 };
@@ -53,6 +57,9 @@ pub struct EngineOutput {
     /// 风控叠加层的干预记录（SPEC-M5-增量.md §3）。不配 `[risk]` 时恒为空
     /// （`Engine::with_risk_config` 未被调用，`self.risk` 是 `None`，零回归）。
     pub risk_events: Vec<RiskEvent>,
+    /// 止损/止盈插槽的干预记录（SPEC-M24-增量.md §3/§8）。不配 `[exit]` 时恒为空
+    /// （`Engine::with_exit_config` 未被调用，`self.exit` 是 `None`，零回归）。
+    pub exit_events: Vec<ExitEvent>,
     pub final_portfolio: Portfolio,
     /// 收盘后由最后一根 bar 的策略信号生成、但因为数据到这里截止而**从未被撮合**的
     /// 挂单（SPEC-M6-增量.md §2："明日计划订单"）。正常情况下每天循环都会在下一次
@@ -92,6 +99,10 @@ pub struct Engine<'a> {
     /// 跨日状态的 `RiskOverlay` 在每次 `run()` 里现场构造一份局部变量，这样 `run`
     /// 不需要 `&mut self`，不影响既有调用点的可变性写法。
     risk: Option<RiskConfig>,
+    /// SPEC-M24-增量.md §3/§8（止损/止盈退出插槽）。`None` = 无叠加层，现行为，全部
+    /// 既有测试零回归——见 `with_exit_config`，跟 `risk` 字段同样的"只存配置、真正带
+    /// 跨日状态的 `ExitOverlay` 在每次 `run()` 里现场构造一份局部变量"设计。
+    exit: Option<ExitConfig>,
     /// M19（可选特性，触发原因：小票评估需要量化流动性风险）：冲击滑点配置。
     /// `Default`（`impact_k=0.0`）= 现状，恒不产生额外滑点——见 `ImpactConfig` 的
     /// 文档，这不是"有/无冲击滑点"两条分支，是同一公式在 `impact_k=0` 时数学上
@@ -113,6 +124,7 @@ impl<'a> Engine<'a> {
             slippage_bps,
             trade_start_date: None,
             risk: None,
+            exit: None,
             impact: ImpactConfig::default(),
         }
     }
@@ -131,6 +143,15 @@ impl<'a> Engine<'a> {
     /// 恒等变换的 overlay 再跑一遍"——两者最终数值相同，但前者不产生任何多余开销/状态。
     pub fn with_risk_config(mut self, cfg: RiskConfig) -> Self {
         self.risk = if cfg.is_empty() { None } else { Some(cfg) };
+        self
+    }
+
+    /// 装配止损/止盈退出插槽（SPEC-M24-增量.md §3/§8）。建造者式方法，跟
+    /// `with_risk_config` 同样的门控：三类规则皆未配置的 `ExitConfig` 等价于不调用
+    /// 本方法，`run()` 不会构造 `ExitOverlay` 实例，责任链里少一环，不是"构造了一个
+    /// 恒等变换的 overlay 再跑一遍"。
+    pub fn with_exit_config(mut self, cfg: ExitConfig) -> Self {
+        self.exit = if cfg.is_empty() { None } else { Some(cfg) };
         self
     }
 
@@ -155,7 +176,20 @@ impl<'a> Engine<'a> {
         let mut rejections = Vec::new();
         let mut corporate_events = Vec::new();
         let mut risk_events = Vec::new();
-        let mut risk_overlay = self.risk.map(RiskOverlay::new);
+        let mut exit_events = Vec::new();
+        // SPEC-M24-增量.md §3：责任链，链序固定为 [RiskOverlay, ExitOverlay]（push 顺序
+        // 即链序，是显式数据，不是运行时可配置项）。`Engine::run(&self, ...)` 不能把
+        // 叠加层存在 `self` 上（那需要 `&mut self`，会破坏全部既有调用点的可变性写法），
+        // 所以链跟以前的 `risk_overlay` 一样，在每次 `run()` 调用里现场构造一份局部
+        // 状态——状态跟着这次回测的生命周期走，链序跟着装配时的 push 顺序走，两者都不
+        // 依赖运行时编排配置。
+        let mut chain: Vec<Box<dyn SignalOverlay>> = Vec::new();
+        if let Some(cfg) = self.risk {
+            chain.push(Box::new(RiskOverlay::new(cfg)));
+        }
+        if let Some(cfg) = self.exit {
+            chain.push(Box::new(ExitOverlay::new(cfg)));
+        }
         let mut equity_curve = Vec::new();
         let mut cash_curve = Vec::new();
         let mut holdings_curve = Vec::new();
@@ -273,20 +307,29 @@ impl<'a> Engine<'a> {
             };
             let signals = strategy.on_session_close(&ctx);
             if !is_warmup {
-                // SPEC-M5-增量.md §3：风控叠加层插在"策略产出信号"之后、"信号转订单"
-                // 之前，策略无关。不配 `[risk]` 时 `risk_overlay` 是 `None`，这一段
-                // 完全跳过，`signals` 原样传给 `signals_to_orders`——零回归。
-                let signals = match &mut risk_overlay {
-                    Some(overlay) => {
-                        // 回撤熔断需要反查当天撮合结束后的账户状态与当日行情（合成
-                        // 全清仓信号，见 risk.rs::force_liquidate_signals 的文档注释）。
-                        let (adjusted, events) =
-                            overlay.apply(date, signals, equity, &portfolio, &today_bars);
-                        risk_events.extend(events);
-                        adjusted
-                    }
-                    None => signals,
+                // SPEC-M24-增量.md §3：责任链依次调用（链序 = `chain` 的构造顺序，
+                // 见上面的装配代码），每一环拿到上一环调整后的信号。不配 `[risk]`/
+                // `[exit]` 时 `chain` 是空 `Vec`，这个循环零次迭代，`signals` 原样
+                // 传给 `signals_to_orders`——零回归。
+                let today_corporate_events = self.data.corporate_events_on(date);
+                let overlay_ctx = OverlayCtx {
+                    date,
+                    equity,
+                    portfolio: &portfolio,
+                    today_bars: &today_bars,
+                    corporate_events: today_corporate_events,
                 };
+                let mut signals = signals;
+                for overlay in chain.iter_mut() {
+                    let (adjusted, events) = overlay.apply(&overlay_ctx, signals);
+                    signals = adjusted;
+                    for event in events {
+                        match event {
+                            SignalOverlayEvent::Risk(e) => risk_events.push(e),
+                            SignalOverlayEvent::Exit(e) => exit_events.push(e),
+                        }
+                    }
+                }
 
                 // SPEC-M23-增量.md §4/§6：记下这批（风控调整后、真正会变成订单的）信号
                 // 里 `target_weight>0` 的部分，供下一次迭代结算 `actual_weight_sum`（见
@@ -343,6 +386,7 @@ impl<'a> Engine<'a> {
             rejections,
             corporate_events,
             risk_events,
+            exit_events,
             final_portfolio: portfolio,
             pending_orders: pending,
             attribution: strategy.attribution(),

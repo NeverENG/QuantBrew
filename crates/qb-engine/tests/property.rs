@@ -36,8 +36,8 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
-use qb_core::{Bar, CorporateEvent, Ctx, Side, Signal, Strategy, Symbol};
-use qb_engine::{AShareCost, AShareRules, Engine};
+use qb_core::{Bar, CorporateEvent, Ctx, RejectReason, Side, Signal, Strategy, Symbol};
+use qb_engine::{AShareCost, AShareRules, Engine, ExitConfig};
 use qb_testkit::Lcg;
 
 /// 每天对当日出现的每个标的独立掷硬币决定要不要发信号；权重是 `[0, 1.2)` 的随机数
@@ -347,5 +347,45 @@ fn accounting_invariants_hold_under_random_signals_with_corporate_events_for_all
             "seed={seed}: 本种子一个公司行为事件都没摇中，跟不含事件的测试没有区分度（概率上不该发生，若发生请检查 synthetic_corporate_events 的掷骰逻辑）"
         );
         check_accounting_invariants(seed, &market_data);
+    }
+}
+
+/// SPEC-M24-增量.md §9.3：sellable 恒等式 property 测试。§7 的架构不变量是"退出信号
+/// 与常规再平衡信号共用完全相同的次日开盘撮合路径，引擎时序保证（日终解锁先于信号
+/// 生成）使止损执行时 sellable 恒等于 shares"——可检验的形式是"`ExitOverlay` 产生的
+/// 清仓订单永远不会触发 `InsufficientSellable` 拒单"（`ExitOverlay` 只对
+/// `ctx.portfolio.positions` 里当前持仓的标的合成清零信号，而这个 `portfolio` 快照
+/// 正是当天日终解锁之后的状态，`sellable` 此刻恒等于 `shares`，不可能出现"卖出量
+/// 超过 sellable"的情况）。三类规则全部启用（`stop_loss_pct`/`trailing_stop_pct`/
+/// `time_stop_days` 都设成较激进的阈值，最大化触发频率），叠加 20 个固定种子 ×
+/// 随机信号策略，遍历全部 `Rejection`，断言里面一条 `InsufficientSellable` 都没有。
+#[test]
+fn exit_overlay_never_produces_insufficient_sellable_rejections_for_all_fixed_seeds() {
+    let n_days = 150;
+    let exit_cfg = ExitConfig {
+        stop_loss_pct: Some(0.05),
+        trailing_stop_pct: Some(0.05),
+        time_stop_days: Some(5),
+        exit_cooldown_days: 2,
+        ..Default::default()
+    };
+    for &seed in &SEEDS {
+        let market_data = synthetic_market(seed, n_days);
+        let rules = Box::new(AShareRules::default());
+        let cost = Box::new(AShareCost::default());
+        let engine = Engine::new(&market_data, rules, cost, 2.0).with_exit_config(exit_cfg);
+        let mut strategy = RandomSignalStrategy::new(seed);
+        let out = engine.run(&mut strategy, 1_000_000.0);
+
+        let bad: Vec<_> = out
+            .rejections
+            .iter()
+            .filter(|r| r.reason_kind == RejectReason::InsufficientSellable)
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "seed={seed}: ExitOverlay 触发的清仓信号不应产生 InsufficientSellable 拒单\
+             （sellable 恒等式被违反，最小复现：种子={seed}）：{bad:?}"
+        );
     }
 }

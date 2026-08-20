@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use chrono::{Datelike, NaiveDate};
 use qb_core::{
-    CorporateEventRecord, Fill, Order, Portfolio, RebalanceAttribution, RebalanceWeightCheck,
-    RejectReason, Rejection, RiskEvent, Symbol,
+    CorporateEventRecord, ExitEvent, Fill, Order, Portfolio, RebalanceAttribution,
+    RebalanceWeightCheck, RejectReason, Rejection, RiskEvent, Symbol,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,9 @@ pub struct RunResult {
     pub corporate_events: Vec<CorporateEventRecord>,
     /// 风控叠加层干预记录（SPEC-M5-增量.md §3）。不配 `[risk]` 时恒为空 `Vec`。
     pub risk_events: Vec<RiskEvent>,
+    /// 止损/止盈插槽干预记录（SPEC-M24-增量.md §3/§8）。不配 `[exit]` 时恒为空
+    /// `Vec`，来自 `qb_engine::EngineOutput::exit_events`。
+    pub exit_events: Vec<ExitEvent>,
     pub initial_cash: f64,
     /// 每日快照时刻的账户现金（SPEC-M6-增量.md §2：台账 `cash` 字段需要逐日现金，不能
     /// 只有期末 `final_portfolio.cash`）。来自 `qb_engine::EngineOutput::cash_curve`，
@@ -532,6 +535,13 @@ pub struct Report {
     pub strategy_risk_events: Vec<RiskEvent>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub benchmark_risk_events: Vec<RiskEvent>,
+    /// SPEC-M24-增量.md §3/§8："进报告 JSON 的 exit_events 数组"——跟 `risk_events`
+    /// 同一个先例（`skip_serializing_if`/`default` 的理由完全相同：不配 `[exit]` 时
+    /// report.json 逐字节不变，见上面 `strategy_risk_events` 的文档注释）。
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub strategy_exit_events: Vec<ExitEvent>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub benchmark_exit_events: Vec<ExitEvent>,
     /// SPEC-M9-增量.md §2："进 report.json（`rebalance_attribution` 数组，空缺省时
     /// skip）"。契约字面只给了这一个字段名（不像 risk_events 那样区分 strategy_/
     /// benchmark_ 两侧）——裁量决定：只取 `[strategy]` 侧（`FactorCombo` 唯一有意义的
@@ -582,6 +592,8 @@ pub fn build_report(strategy: &RunResult, benchmark: &RunResult) -> Report {
         benchmark_corporate_events: benchmark.corporate_events.clone(),
         strategy_risk_events: strategy.risk_events.clone(),
         benchmark_risk_events: benchmark.risk_events.clone(),
+        strategy_exit_events: strategy.exit_events.clone(),
+        benchmark_exit_events: benchmark.exit_events.clone(),
         rebalance_attribution: strategy.attribution.clone(),
         strategy_rebalance_weight_checks: strategy.rebalance_weight_checks.clone(),
         benchmark_rebalance_weight_checks: benchmark.rebalance_weight_checks.clone(),
@@ -824,6 +836,16 @@ fn render_table_impl(report: &Report, color: bool) -> String {
             "风控干预次数",
             report.strategy_risk_events.len().to_string(),
             report.benchmark_risk_events.len().to_string(),
+        ));
+    }
+
+    // SPEC-M24-增量.md §3/§8：同一个裁量决定（超出 SPEC 字面要求）——只有至少一侧真的
+    // 发生过止损/止盈插槽干预时才加这一行，不配 `[exit]` 时终端输出逐字节不变。
+    if !report.strategy_exit_events.is_empty() || !report.benchmark_exit_events.is_empty() {
+        rows.push((
+            "止损/止盈干预次数",
+            report.strategy_exit_events.len().to_string(),
+            report.benchmark_exit_events.len().to_string(),
         ));
     }
 

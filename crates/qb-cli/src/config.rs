@@ -37,6 +37,12 @@ pub struct Config {
     /// 显式写了这一段，`quantbrew run`/`walkforward` 才会在报告里追加"显著性"小节。
     #[serde(default)]
     pub significance: Option<SignificanceConfig>,
+    /// 止损/止盈退出插槽（SPEC-M24-增量.md §3/§8）：整段可选，缺省 = 无插槽（零回归）。
+    /// 跟 `[risk]` 同样"策略无关"的独立配置段，不挂在 `[strategy]` 下面——责任链里
+    /// `ExitOverlay` 是继 `RiskOverlay` 之后的第二环，链序固定，见
+    /// `qb_engine::overlay`。
+    #[serde(default)]
+    pub exit: Option<ExitConfig>,
 }
 
 /// `[significance]` 配置段（SPEC-M7-增量.md §1/§3）。两个字段都可选，各自有缺省值——
@@ -190,6 +196,28 @@ pub struct RiskConfig {
     /// （`equal_weight_hold`/`buy_and_hold` 这类一次性策略清仓后再也不会重新入场）
     /// 会让基准失去可比性。显式设 `true` 时恢复"两侧同风控"（适用于"同风控条件下
     /// 策略 vs 等权"的公平对比场景）。默认 `false`，不改变默认行为即为零回归。
+    #[serde(default)]
+    pub apply_to_benchmark: bool,
+}
+
+/// `[exit]` 配置段（SPEC-M24-增量.md §3/§8）：三类规则独立可选，没有"成对字段"关系
+/// （每类规则各自只有一个数值参数，不像 `[risk]` 的 `max_drawdown`/`cooldown_days`
+/// 需要成对校验）。`apply_to_benchmark` 跟 `[risk]` 同一个理由：默认只作用于
+/// `[strategy]`，基准的存在意义是"什么都不做的参照系"。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ExitConfig {
+    /// "low"（缺省，贴近盘中止损单语义）| "close"（更保守的可配置选项）。
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default)]
+    pub stop_loss_pct: Option<f64>,
+    #[serde(default)]
+    pub trailing_stop_pct: Option<f64>,
+    #[serde(default)]
+    pub time_stop_days: Option<usize>,
+    /// 再入场冷静期（交易日），缺省 0 = 清仓后可立即重新入场。
+    #[serde(default)]
+    pub exit_cooldown_days: usize,
     #[serde(default)]
     pub apply_to_benchmark: bool,
 }

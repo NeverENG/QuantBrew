@@ -288,6 +288,7 @@ fn evaluation_battery_config(code: &str) -> Config {
             embargo_days: 0,
         }),
         risk: None,
+        exit: None,
         paper: None,
         significance: Some(SignificanceConfig {
             bootstrap_samples: BOOTSTRAP_SAMPLES,

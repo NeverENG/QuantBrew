@@ -269,6 +269,51 @@ pub struct RiskEvent {
     pub detail: String,
 }
 
+/// 止损/止盈插槽（`ExitOverlay`，SPEC-M24-增量.md §8）的触发种类。跟 `RiskEventKind`
+/// 同样的理由不留一个"Other"兜底变体（CLAUDE.md 禁令 1：语义不能靠字符串承载）——
+/// `Cooldown` 不是"规则触发"本身，是 §5 再入场冷静期覆盖信号这个独立动作，单独列一种，
+/// 不跟三条规则混在一起，保持"这条记录到底是为什么产生的"可以从 `kind` 本身读出来，
+/// 不用去猜 `detail` 自由文本。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitEventKind {
+    /// 固定百分比止损（SPEC-M24-增量.md §8：`stop_loss_pct`）。
+    StopLoss,
+    /// 移动止盈（SPEC-M24-增量.md §8：`trailing_stop_pct`）。
+    TrailingStop,
+    /// 时间止损（SPEC-M24-增量.md §8：`time_stop_days`，达标线固定为 0）。
+    TimeStop,
+    /// 再入场冷静期（SPEC-M24-增量.md §5）：把策略对该标的的信号覆盖为 0。
+    Cooldown,
+}
+
+impl std::fmt::Display for ExitEventKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            ExitEventKind::StopLoss => "stop_loss",
+            ExitEventKind::TrailingStop => "trailing_stop",
+            ExitEventKind::TimeStop => "time_stop",
+            ExitEventKind::Cooldown => "cooldown",
+        };
+        write!(f, "{s}")
+    }
+}
+
+/// `ExitOverlay`（qb-engine，SPEC-M24-增量.md §3/§8）的一次干预记录：日期 + 标的 + 类型 +
+/// 人类可读的详情。跟 [`RiskEvent`] 是同一种"引擎子系统产出结构化记录、报告层直接消费"
+/// 的模式——刻意不复用 `RiskEvent`（这个插槽不是"风控"，是"止损/止盈"，语义不同的两个
+/// 子系统各自有自己的记录类型，见 `qb_engine::overlay::SignalOverlayEvent` 如何在引擎内部
+/// 把两者分流）。跟 `RiskEvent.detail`（自由文本里嵌标的名）不同，这里显式带 `symbol`
+/// 字段：`ExitEvent` 天然是"每次只针对一个标的"的记录，不像回撤熔断那样一次覆盖一批标的，
+/// 没有必要把标的塞进自由文本再让报告消费方去解析。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExitEvent {
+    pub date: NaiveDate,
+    pub symbol: Symbol,
+    pub kind: ExitEventKind,
+    pub detail: String,
+}
+
 /// 一次再平衡里，一个入选标的的单个因子归因明细（SPEC-M9-增量.md §2）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FactorContribution {

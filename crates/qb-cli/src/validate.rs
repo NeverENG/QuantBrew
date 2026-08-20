@@ -82,6 +82,10 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
         validate_risk_config(risk)?;
     }
 
+    if let Some(exit) = &cfg.exit {
+        validate_exit_config(exit)?;
+    }
+
     if let Some(sig) = &cfg.significance {
         validate_significance_config(sig)?;
     }
@@ -205,6 +209,63 @@ pub fn validate_risk_config(risk: &crate::config::RiskConfig) -> Result<(), Conf
             expected: format!(
                 "({MAX_POSITION_WEIGHT_MIN_EXCLUSIVE}, {MAX_POSITION_WEIGHT_MAX_INCLUSIVE}]"
             ),
+        });
+    }
+
+    Ok(())
+}
+
+/// `[exit]` 三类规则各自的合法范围（SPEC-M24-增量.md §8）。跟 `[risk]` 不同，这三项
+/// 没有"必须成对出现"的关系——每类规则各自只有一个数值参数，独立校验即可。
+pub const STOP_LOSS_PCT_MIN_EXCLUSIVE: f64 = 0.0;
+pub const STOP_LOSS_PCT_MAX_INCLUSIVE: f64 = 1.0;
+pub const TRAILING_STOP_PCT_MIN_EXCLUSIVE: f64 = 0.0;
+pub const TRAILING_STOP_PCT_MAX_INCLUSIVE: f64 = 1.0;
+/// 下界 1，不是 0——`time_stop_days=0` 会在建仓当天本身就参与评估，"持有满 0 个
+/// 交易日"没有实际意义（跟 `risk.cooldown_days` 下界 1 的同一个理由）。
+pub const MIN_TIME_STOP_DAYS: usize = 1;
+pub const VALID_EXIT_TRIGGERS: [&str; 2] = ["low", "close"];
+
+pub fn validate_exit_config(exit: &crate::config::ExitConfig) -> Result<(), ConfigError> {
+    if let Some(trigger) = &exit.trigger
+        && !VALID_EXIT_TRIGGERS.contains(&trigger.as_str())
+    {
+        return Err(ConfigError {
+            field: "exit.trigger".to_string(),
+            value: trigger.clone(),
+            expected: "low | close".to_string(),
+        });
+    }
+
+    if let Some(pct) = exit.stop_loss_pct
+        && !(pct > STOP_LOSS_PCT_MIN_EXCLUSIVE && pct <= STOP_LOSS_PCT_MAX_INCLUSIVE)
+    {
+        return Err(ConfigError {
+            field: "exit.stop_loss_pct".to_string(),
+            value: pct.to_string(),
+            expected: format!("({STOP_LOSS_PCT_MIN_EXCLUSIVE}, {STOP_LOSS_PCT_MAX_INCLUSIVE}]"),
+        });
+    }
+
+    if let Some(pct) = exit.trailing_stop_pct
+        && !(pct > TRAILING_STOP_PCT_MIN_EXCLUSIVE && pct <= TRAILING_STOP_PCT_MAX_INCLUSIVE)
+    {
+        return Err(ConfigError {
+            field: "exit.trailing_stop_pct".to_string(),
+            value: pct.to_string(),
+            expected: format!(
+                "({TRAILING_STOP_PCT_MIN_EXCLUSIVE}, {TRAILING_STOP_PCT_MAX_INCLUSIVE}]"
+            ),
+        });
+    }
+
+    if let Some(n) = exit.time_stop_days
+        && n < MIN_TIME_STOP_DAYS
+    {
+        return Err(ConfigError {
+            field: "exit.time_stop_days".to_string(),
+            value: n.to_string(),
+            expected: format!(">= {MIN_TIME_STOP_DAYS}"),
         });
     }
 
@@ -573,6 +634,7 @@ mod tests {
             },
             walkforward: None,
             risk: None,
+            exit: None,
             paper: None,
             significance: None,
         }

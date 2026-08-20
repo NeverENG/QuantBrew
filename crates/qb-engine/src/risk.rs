@@ -315,6 +315,33 @@ impl RiskOverlay {
     }
 }
 
+/// `RiskOverlay` 是责任链（SPEC-M24-增量.md §3）的第一环。**这个 impl 纯粹是委托**：
+/// 直接转调上面那个签名不变的 `apply` 固有方法（这份方法在本模块被 M9 全部既有测试
+/// 按位置参数 `overlay.apply(date, signals, equity, portfolio, today_bars)` 直接调用，
+/// 一个字节都不能改——固有方法与 trait 方法同名不会互相递归：`self.apply(...)` 这种
+/// 方法调用语法在 Rust 里固有方法总是优先于 trait 方法被解析，这里传的是固有方法的
+/// 5 个参数，编译器解析到的就是上面那个固有方法，不是本 trait 方法自身），只把
+/// `Vec<RiskEvent>` 包进 [`crate::overlay::SignalOverlayEvent::Risk`] 变体，供
+/// `Engine::run` 在责任链遍历时统一收集。零回归证据：本文件除了这个 impl 块和末尾
+/// 一行 `use` 之外没有任何改动，本文件里 M9 时期的全部单测原样保留、原样通过。
+impl crate::overlay::SignalOverlay for RiskOverlay {
+    fn apply(
+        &mut self,
+        ctx: &crate::overlay::OverlayCtx<'_>,
+        signals: Vec<Signal>,
+    ) -> (Vec<Signal>, Vec<crate::overlay::SignalOverlayEvent>) {
+        let (out, events) =
+            self.apply(ctx.date, signals, ctx.equity, ctx.portfolio, ctx.today_bars);
+        (
+            out,
+            events
+                .into_iter()
+                .map(crate::overlay::SignalOverlayEvent::Risk)
+                .collect(),
+        )
+    }
+}
+
 /// `drawdown_gate`/`force_liquidate_signals` 共用的"当天快照"：把 `date`/`portfolio`/
 /// `today_bars`/`equity` 打包成一个结构体，纯粹是为了不让函数参数个数超过 clippy 的
 /// `too_many_arguments` 阈值——没有任何跨日状态，生命周期绑定在单次 `apply` 调用内。

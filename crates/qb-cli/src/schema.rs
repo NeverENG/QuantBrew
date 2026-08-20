@@ -81,6 +81,10 @@ pub const SCHEMA_JSON: &str = r##"{
       "$ref": "#/definitions/riskConfig",
       "description": "SPEC-M5-增量.md §3：风控叠加层，整段可选（缺省=无叠加层）。三项各自独立可选，但同一项内部的字段必须成对出现或成对不出现（max_drawdown/cooldown_days 一组，vol_target_annual/vol_lookback 一组）。同时作用于 strategy 与 benchmark。"
     },
+    "exit": {
+      "$ref": "#/definitions/exitConfig",
+      "description": "SPEC-M24-增量.md §3/§8：止损/止盈退出插槽，整段可选（缺省=无插槽）。三类规则（stop_loss_pct/trailing_stop_pct/time_stop_days）各自独立可选。责任链里跟在风控叠加层之后（链序固定 [risk, exit]）。默认只作用于 strategy，不作用于 benchmark（同 [risk] 的 apply_to_benchmark 理由）。"
+    },
     "paper": {
       "$ref": "#/definitions/paperConfig",
       "description": "SPEC-M6-增量.md §2：quantbrew paper 需要；run/walkforward 不需要。paper 复用 [strategy]/[benchmark]/[risk] 装配，本段只补起点日期与台账目录。"
@@ -195,6 +199,22 @@ pub const SCHEMA_JSON: &str = r##"{
           "type": "boolean",
           "default": false,
           "description": "coordinator 裁决（M5 收尾）：默认 false，[risk] 只作用于 [strategy]，不作用于 [benchmark]（基准被熔断后永久空仓会失去作为参照系的可比性）。显式设 true 时两侧同风控，适用于\"同风控条件下策略 vs 等权\"的公平对比场景。"
+        }
+      }
+    },
+    "exitConfig": {
+      "type": "object",
+      "description": "SPEC-M24-增量.md §3/§8：三类规则独立可选，没有成对关系（每类各自只有一个数值参数）。",
+      "properties": {
+        "trigger": { "type": "string", "enum": ["low", "close"], "default": "low", "description": "触发价来源：low（缺省，贴近盘中止损单语义）| close（更保守）。三类规则统一用同一个触发价来源。" },
+        "stop_loss_pct": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "固定百分比止损：(entry_price - 触发价)/entry_price >= stop_loss_pct 时触发。entry_price 用原始价（Position.avg_cost 口径），公司行为发生当日跳过评估（除权陷阱护栏）。" },
+        "trailing_stop_pct": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "移动止盈：(highest_price - 触发价)/highest_price >= trailing_stop_pct 时触发。highest_price 是持有期内滚动最高（原始价）。" },
+        "time_stop_days": { "type": "integer", "minimum": 1, "description": "时间止损：持有满 time_stop_days 个交易日后，若累计收益 <= 0（跑输即退，达标线固定为 0）则触发。" },
+        "exit_cooldown_days": { "type": "integer", "minimum": 0, "default": 0, "description": "再入场冷静期（交易日），缺省 0 = 清仓后可立即重新入场。触发日/清仓日算第 1 天。" },
+        "apply_to_benchmark": {
+          "type": "boolean",
+          "default": false,
+          "description": "同 [risk] 的理由：默认 false，[exit] 只作用于 [strategy]，不作用于 [benchmark]。"
         }
       }
     },
@@ -492,6 +512,53 @@ mod tests {
         );
         assert!(
             !risk_props["apply_to_benchmark"]["default"]
+                .as_bool()
+                .unwrap()
+        );
+
+        // --- SPEC-M24-增量.md §3/§8：exitConfig 绑定 ---
+        assert_eq!(
+            schema["properties"]["exit"]["$ref"].as_str().unwrap(),
+            "#/definitions/exitConfig"
+        );
+        let exit_props = &schema["definitions"]["exitConfig"]["properties"];
+        let trigger_enum: Vec<&str> = exit_props["trigger"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(trigger_enum, crate::validate::VALID_EXIT_TRIGGERS.to_vec());
+        assert_eq!(
+            exit_props["stop_loss_pct"]["exclusiveMinimum"]
+                .as_f64()
+                .unwrap(),
+            crate::validate::STOP_LOSS_PCT_MIN_EXCLUSIVE
+        );
+        assert_eq!(
+            exit_props["stop_loss_pct"]["maximum"].as_f64().unwrap(),
+            crate::validate::STOP_LOSS_PCT_MAX_INCLUSIVE
+        );
+        assert_eq!(
+            exit_props["trailing_stop_pct"]["exclusiveMinimum"]
+                .as_f64()
+                .unwrap(),
+            crate::validate::TRAILING_STOP_PCT_MIN_EXCLUSIVE
+        );
+        assert_eq!(
+            exit_props["trailing_stop_pct"]["maximum"].as_f64().unwrap(),
+            crate::validate::TRAILING_STOP_PCT_MAX_INCLUSIVE
+        );
+        assert_eq!(
+            exit_props["time_stop_days"]["minimum"].as_u64().unwrap(),
+            crate::validate::MIN_TIME_STOP_DAYS as u64
+        );
+        assert_eq!(
+            exit_props["apply_to_benchmark"]["type"].as_str().unwrap(),
+            "boolean"
+        );
+        assert!(
+            !exit_props["apply_to_benchmark"]["default"]
                 .as_bool()
                 .unwrap()
         );

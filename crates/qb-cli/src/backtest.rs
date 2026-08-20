@@ -6,7 +6,7 @@
 
 use anyhow::Context;
 use chrono::NaiveDate;
-use qb_engine::{AShareCost, AShareRules, CryptoRules, Engine, ImpactConfig};
+use qb_engine::{AShareCost, AShareRules, CryptoRules, Engine, ExitTrigger, ImpactConfig};
 use qb_report::RunResult;
 
 use crate::config::{Config, StrategyConfig};
@@ -36,6 +36,15 @@ impl Role {
         match self {
             Role::Strategy => true,
             Role::Benchmark => risk_cfg.apply_to_benchmark,
+        }
+    }
+
+    /// `[exit]` 是否对这个角色生效（SPEC-M24-增量.md §3，跟 `[risk]` 同一个理由：
+    /// 默认只作用于 `[strategy]`）。
+    fn applies_exit(self, exit_cfg: &crate::config::ExitConfig) -> bool {
+        match self {
+            Role::Strategy => true,
+            Role::Benchmark => exit_cfg.apply_to_benchmark,
         }
     }
 }
@@ -93,6 +102,14 @@ pub fn run_backtest(
     {
         engine = engine.with_risk_config(build_risk_config(risk_cfg));
     }
+    // SPEC-M24-增量.md §3：`[exit]` 默认只作用于 `[strategy]`，跟 `[risk]` 同一个理由
+    // （见 `Role::applies_exit` 文档）。责任链链序固定为 [RiskOverlay, ExitOverlay]，
+    // 由 `qb_engine::Engine::run` 内部装配，这里只负责"要不要装配"。
+    if let Some(exit_cfg) = &cfg.exit
+        && role.applies_exit(exit_cfg)
+    {
+        engine = engine.with_exit_config(build_exit_config(exit_cfg)?);
+    }
     let out = engine.run(strategy.as_mut(), cfg.engine.initial_cash);
 
     Ok(RunResult {
@@ -103,6 +120,7 @@ pub fn run_backtest(
         rejections: out.rejections,
         corporate_events: out.corporate_events,
         risk_events: out.risk_events,
+        exit_events: out.exit_events,
         initial_cash: cfg.engine.initial_cash,
         cash_curve: out.cash_curve,
         final_portfolio: out.final_portfolio,
@@ -136,4 +154,23 @@ fn build_risk_config(risk: &crate::config::RiskConfig) -> qb_engine::RiskConfig 
             _ => None,
         },
     }
+}
+
+/// 把 `qb-cli` 的 `[exit]` 配置转换成 `qb_engine::ExitConfig`（SPEC-M24-增量.md
+/// §3/§8）。`trigger` 字符串的合法性已经在 `validate::validate_exit_config` 里校验过，
+/// 这里的 `bail!` 分支是防御性的，不依赖"validate 一定先被调用"这个调用顺序假设
+/// （跟 `cfg.engine.rules` 的既有处理方式同一个裁量）。
+fn build_exit_config(exit: &crate::config::ExitConfig) -> anyhow::Result<qb_engine::ExitConfig> {
+    let trigger = match exit.trigger.as_deref() {
+        None | Some("low") => ExitTrigger::Low,
+        Some("close") => ExitTrigger::Close,
+        Some(other) => anyhow::bail!("未知 exit.trigger: `{other}`（仅支持 low|close）"),
+    };
+    Ok(qb_engine::ExitConfig {
+        trigger,
+        stop_loss_pct: exit.stop_loss_pct,
+        trailing_stop_pct: exit.trailing_stop_pct,
+        time_stop_days: exit.time_stop_days,
+        exit_cooldown_days: exit.exit_cooldown_days,
+    })
 }
