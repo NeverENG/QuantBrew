@@ -3,6 +3,8 @@
 //! 只依赖 qb-core（+ serde/chrono）。不做任何 IO 之外的事——报告的输入是引擎已经跑完的
 //! `EngineOutput` 等价数据（这里用 `RunResult`），不重新触碰 qb-data/qb-engine。
 
+use std::collections::BTreeMap;
+
 use chrono::{Datelike, NaiveDate};
 use qb_core::{
     CorporateEventRecord, Fill, Order, Portfolio, RebalanceAttribution, RejectReason, Rejection,
@@ -78,8 +80,25 @@ pub struct Metrics {
     /// 的条数。M7.5 架构巡检修订：旧版靠 `Rejection.reason` 是否含"停牌"二字这个
     /// 字符串匹配来判定（CLAUDE.md 禁令 1 的真实反例——改一下措辞就会悄悄破坏这项
     /// 统计），现在统计一律走 `qb_core::RejectReason` 结构化枚举，跟展示用的
-    /// `reason` 字符串完全解耦。
+    /// `reason` 字符串完全解耦。M16 技术打磨专项：本字段现在直接从
+    /// `rejections_by_reason[&RejectReason::Halt]` 读出（同一份统计，不是两次独立
+    /// 计算），保证两者恒等——不是靠测试碰巧断言相等，是靠只有一个计算来源。
     pub halt_rejections: usize,
+    /// 按 `qb_core::RejectReason` 全部变体分类的拒单计数（M16 技术打磨专项：一次资金
+    /// 敏感性分析里，"不足一手拒单"只能靠 `Rejection.reason` 字符串匹配统计——违反
+    /// CLAUDE.md 禁令 1，这里把语义补到类型层）。用 `BTreeMap` 而非 `HashMap`
+    /// （SPEC §0.2 禁止 `HashMap`，`RejectReason` 已加 `Ord` 专供此处当 key）；
+    /// `compute_metrics` 里穷举初始化全部 7 个变体为 0 再计数，因此这个 map 永远是
+    /// "全枚举分类"——不会因为某类拒单在这次回测里从未发生就在 JSON 里缺席这个 key,
+    /// 序列化成如 `{"BelowOneLot":0,"Halt":0,...}` 的对象（key 是变体名字符串，serde
+    /// 对 fieldless enum 的默认序列化行为；JSON 里的 key 顺序是按变体名字母序，不是
+    /// 枚举声明顺序——两者都确定性，但不是同一个顺序，详见 `RejectReason` 文档注释）。
+    /// `#[serde(default)]`：读老版本
+    /// 没有这个字段的 `report.json`/`wf.json` 时补一个空 map，不因为新增必填字段
+    /// 让既有报告文件反序列化失败（`crates/qb-cli/src/trades.rs` 会读旧
+    /// report.json，这条防护是真实需要，不是防御性摆设）。
+    #[serde(default)]
+    pub rejections_by_reason: BTreeMap<RejectReason, usize>,
     /// Sortino 比率（SPEC-M5.5-打磨.md §3，rf=0）：跟 Sharpe 同一个分子（日收益率
     /// 均值），分母换成"下行波动"——只用日收益率 < 0 的那些点，样本标准差(ddof=1)，
     /// 但分母的样本数仍取全部交易日数 n（不是只数负收益的天数），即
@@ -188,11 +207,15 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
 
     let turnover = compute_turnover(result, curve);
 
-    let halt_rejections = result
-        .rejections
-        .iter()
-        .filter(|r| r.reason_kind == RejectReason::Halt)
-        .count();
+    let rejections_by_reason = count_rejections_by_reason(&result.rejections);
+    // 从同一份统计里读，不单独再数一遍——halt_rejections 与 rejections_by_reason[Halt]
+    // 恒等是靠"只有一个计算来源"保证的,不是靠约定。`.get(...).unwrap_or(0)`防御性写法：
+    // 即便未来 map 因为某种反序列化路径变得稀疏（如老 report.json 经 `#[serde(default)]`
+    // 补出空 map),这里也不会 panic。
+    let halt_rejections = rejections_by_reason
+        .get(&RejectReason::Halt)
+        .copied()
+        .unwrap_or(0);
 
     let sortino = compute_sortino(&daily_returns, mean);
     let monthly_returns = compute_monthly_returns(curve, initial);
@@ -214,11 +237,52 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
         avg_holdings,
         turnover,
         halt_rejections,
+        rejections_by_reason,
         sortino,
         alpha: None,
         beta: None,
         monthly_returns,
     }
+}
+
+/// 按 `RejectReason` 全部变体分类计数（`Metrics::rejections_by_reason` 的计算逻辑）。
+/// `match` 刻意不写 `_` 兜底：未来给 `RejectReason` 新增变体时,这里会编译失败,
+/// 逼着改这里同步补一个计数器,而不是让新的拒单原因悄悄漏统计（同一防呆原则见
+/// `qb_core::RejectReason` 文档注释、`AShareRules::validate` 的穷举拒单分支）。
+fn count_rejections_by_reason(rejections: &[Rejection]) -> BTreeMap<RejectReason, usize> {
+    let mut halt = 0usize;
+    let mut price_limit = 0usize;
+    let mut insufficient_sellable = 0usize;
+    let mut no_position = 0usize;
+    let mut non_positive_shares = 0usize;
+    let mut below_one_lot = 0usize;
+    let mut insufficient_cash = 0usize;
+
+    for r in rejections {
+        match r.reason_kind {
+            RejectReason::Halt => halt += 1,
+            RejectReason::PriceLimit => price_limit += 1,
+            RejectReason::InsufficientSellable => insufficient_sellable += 1,
+            RejectReason::NoPosition => no_position += 1,
+            RejectReason::NonPositiveShares => non_positive_shares += 1,
+            RejectReason::BelowOneLot => below_one_lot += 1,
+            RejectReason::InsufficientCash => insufficient_cash += 1,
+        }
+    }
+
+    // 穷举写入全部 7 个 key（即使计数为 0）——`rejections_by_reason` 是"全枚举分类"，
+    // 不是稀疏 map：某类拒单这次回测里一次没发生，JSON 里仍然要看到它的 key 是 0，
+    // 而不是这个 key 干脆不存在（两者对消费方语义不同：前者是"确认统计过、结果是
+    // 零"，后者容易被误读成"没统计这一类"）。
+    let mut by_reason = BTreeMap::new();
+    by_reason.insert(RejectReason::Halt, halt);
+    by_reason.insert(RejectReason::PriceLimit, price_limit);
+    by_reason.insert(RejectReason::InsufficientSellable, insufficient_sellable);
+    by_reason.insert(RejectReason::NoPosition, no_position);
+    by_reason.insert(RejectReason::NonPositiveShares, non_positive_shares);
+    by_reason.insert(RejectReason::BelowOneLot, below_one_lot);
+    by_reason.insert(RejectReason::InsufficientCash, insufficient_cash);
+    by_reason
 }
 
 /// Sortino 比率（见 `Metrics::sortino` 文档注释的口径说明）：分子跟 Sharpe 共用同一个
@@ -1097,6 +1161,94 @@ mod tests {
             m.halt_rejections, 1,
             "只有 reason_kind == Halt 的那一条才算停牌拒单"
         );
+        // M16 技术打磨专项：halt_rejections 必须与 rejections_by_reason[Halt] 恒等——
+        // 两者现在共享同一次计算,这条断言锁死"向后兼容"的承诺（不是两套独立逻辑碰巧
+        // 数出同一个数）。
+        assert_eq!(
+            m.halt_rejections,
+            m.rejections_by_reason[&RejectReason::Halt],
+            "halt_rejections 必须与 rejections_by_reason 里 Halt 类的值一致"
+        );
+        assert_eq!(m.rejections_by_reason[&RejectReason::PriceLimit], 1);
+        assert_eq!(m.rejections_by_reason[&RejectReason::InsufficientSellable], 1);
+        // 其余没在这个场景里出现过的分类，也必须是"存在但为 0"，而不是缺席这个 key
+        // （全枚举分类：见 rejections_by_reason 字段文档注释）。
+        assert_eq!(m.rejections_by_reason[&RejectReason::NoPosition], 0);
+        assert_eq!(m.rejections_by_reason[&RejectReason::NonPositiveShares], 0);
+        assert_eq!(m.rejections_by_reason[&RejectReason::BelowOneLot], 0);
+        assert_eq!(m.rejections_by_reason[&RejectReason::InsufficientCash], 0);
+        assert_eq!(
+            m.rejections_by_reason.len(),
+            7,
+            "rejections_by_reason 必须穷举全部 7 个 RejectReason 变体,不能是稀疏 map"
+        );
+    }
+
+    /// M16 技术打磨专项：验证 `rejections_by_reason` 真的能序列化成 JSON——
+    /// `BTreeMap<RejectReason, usize>` 能不能被 serde_json 接受是运行时行为
+    /// （fieldless enum 当 map key 时 serde 走 `serialize_unit_variant`，serde_json
+    /// 的 `MapKeySerializer` 把它转成字符串 key），不是编译期就能保证的事，光靠
+    /// 前一个测试里对内存中 map 的断言测不出序列化失败。
+    #[test]
+    fn rejections_by_reason_serializes_to_json_object_keyed_by_variant_name() {
+        let result = RunResult {
+            name: "t".to_string(),
+            equity_curve: vec![(d(1), 100.0)],
+            fills: vec![],
+            rejections: vec![Rejection {
+                order: qb_core::Order {
+                    symbol: Symbol::from("AAA"),
+                    side: qb_core::Side::Buy,
+                    shares: 50.0,
+                    signal_date: d(1),
+                },
+                reason: "买入数量不足一手".to_string(),
+                reason_kind: RejectReason::BelowOneLot,
+                date: d(1),
+            }],
+            corporate_events: vec![],
+            risk_events: vec![],
+            holdings_curve: vec![],
+            initial_cash: 100.0,
+            ..Default::default()
+        };
+        let m = compute_metrics(&result);
+        let json = serde_json::to_string(&m.rejections_by_reason).expect(
+            "BTreeMap<RejectReason, usize> 必须能序列化成 JSON——这是本字段能进 report.json 的前提",
+        );
+        assert!(
+            json.contains("\"BelowOneLot\":1"),
+            "变体名应作为 JSON key，计数应准确：{json}"
+        );
+        assert!(
+            json.contains("\"Halt\":0"),
+            "未触发的分类也应该以 0 出现在 JSON 里（全枚举分类）：{json}"
+        );
+
+        // 完整 Metrics 序列化也要能带上这个字段（不只是子结构能序列化）。
+        let full_json = serde_json::to_string(&m).unwrap();
+        assert!(full_json.contains("rejections_by_reason"));
+    }
+
+    /// M16 技术打磨专项：老版本 report.json（没有 rejections_by_reason 字段）必须
+    /// 依然能反序列化——`#[serde(default)]` 防止新增必填字段炸掉既有报告文件
+    /// （`crates/qb-cli/src/trades.rs` 会读旧 report.json，这不是防御性摆设）。
+    #[test]
+    fn metrics_without_rejections_by_reason_field_deserializes_with_empty_default() {
+        let result = RunResult {
+            name: "t".to_string(),
+            equity_curve: vec![(d(1), 100.0)],
+            initial_cash: 100.0,
+            ..Default::default()
+        };
+        let m = compute_metrics(&result);
+        let mut json = serde_json::to_value(&m).unwrap();
+        json.as_object_mut()
+            .unwrap()
+            .remove("rejections_by_reason");
+        let round_tripped: Metrics = serde_json::from_value(json)
+            .expect("缺 rejections_by_reason 字段的老 report.json 也应该能反序列化");
+        assert!(round_tripped.rejections_by_reason.is_empty());
     }
 
     fn minimal_result(name: &str, risk_events: Vec<qb_core::RiskEvent>) -> RunResult {

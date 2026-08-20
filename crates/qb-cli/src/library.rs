@@ -518,6 +518,7 @@ mod tests {
                 avg_holdings: 0.0,
                 turnover: None,
                 halt_rejections: 0,
+                rejections_by_reason: std::collections::BTreeMap::new(),
                 sortino: None,
                 alpha: None,
                 beta: None,

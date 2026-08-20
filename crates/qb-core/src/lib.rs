@@ -106,7 +106,18 @@ pub struct Fill {
 /// 自己直接构造的 2 条），刻意不留一个"Other"兜底变体——留了兜底，未来新增拒单分支的人
 /// 就有了"不用改这里也能编译过"的借口，穷举匹配（`match` 不带 `_`）本身就是防止遗漏的
 /// 编译期检查。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `PartialOrd`/`Ord` 是 M16 技术打磨专项新增：`qb_report::Metrics::rejections_by_reason`
+/// 要用本枚举当 `BTreeMap` key（SPEC §0.2 禁止 `HashMap`，key 必须能排序）；内存里
+/// `BTreeMap` 的遍历序沿用变体声明顺序，纯粹为了让 `BTreeMap` 编译通过，没有
+/// "哪种拒单更优先"的业务含义。`Serialize`/`Deserialize` 同批新增：只给这个新
+/// `BTreeMap` 字段的 JSON 输出用，序列化成以变体名为 key 的对象，如
+/// `{"BelowOneLot":0,"Halt":0,...}`——注意 JSON 里的 key 顺序是 `serde_json` 按变体名
+/// 字符串重新排的字母序，不是这里的声明顺序（`serde_json::Value::Object` 底层也是
+/// `BTreeMap`，见 `qb-cli/src/library.rs` 关于这一点的注释）；两种顺序各自确定性，
+/// 不要混淆。`Rejection.reason_kind` 字段本身仍然 `#[serde(skip)]`，不受影响，
+/// `report.json` 里 `Rejection` 的既有形状零变化。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RejectReason {
     /// 当日无 bar（停牌/未上市/已退市），无法撮合。
     Halt,

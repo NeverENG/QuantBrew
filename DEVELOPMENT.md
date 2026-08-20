@@ -616,3 +616,15 @@ D18 排队的系统性改进（见 D18 记录，`docs/PROCESSING.md`）与另外
 **无法拆开**，因此不能作为"过拟合被 embargo 治好了"的证据——只能诚实地说：
 `embargo_days` 按设计生效了（窗口切分测试单独验证过边界数字），OOS 表现按预期
 方向变化了，除此之外不下因果结论。
+
+### 6.13 M20 拒单分类统计（2026-08-20）
+
+动机：资金敏感性扫描（5w~100w 五档，结论见当日会话记录）中"不足一手拒单"只能
+靠字符串匹配拒单文本统计——违反零胶水禁令第 1 条。本次把语义补进类型层：
+`Metrics.rejections_by_reason: BTreeMap<RejectReason, usize>`，全枚举 7 键恒完整
+（零计数也落键，不稀疏），穷举 match 无通配（未来新增变体编译期强制处理）。
+`halt_rejections` 保留且改为从同一 map 的 Halt 键派生（结构性一致，非巧合一致）；
+`#[serde(default)]` 兼容旧 report.json。验收（协调者独立复跑）：build/test/clippy
+退出码均 0，momentum_10 两次运行 report.json 逐字节相同；实测 strategy_metrics
+显示 BelowOneLot=66、InsufficientCash=6——100w 档也存在整手拒单，
+资金敏感性问题自此有一等公民的观测口径。
