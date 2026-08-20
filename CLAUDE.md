@@ -43,7 +43,8 @@ QuantBrew 是一个用 Rust 写的 A 股量化回测内核（确定性、可复�
 ## 怎么跑
 
 ```bash
-# 建/测/查
+# 建/测/查（CI 四关：fmt/build/test/clippy——fmt 是 CI 第一关，本地漏跑必挂 CI）
+cargo fmt --all -- --check
 cargo build --workspace
 cargo test --workspace
 # 本机 cargo 是 homebrew 装的，跟 rustup 的 cargo-clippy 版本对不上，

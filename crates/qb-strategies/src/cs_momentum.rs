@@ -164,9 +164,9 @@ impl Strategy for CsMomentum {
             .map(|(s, _)| s.clone())
             .collect();
         let is_affordable = |symbol: &Symbol| -> bool {
-            ctx.bars
-                .get(symbol)
-                .is_some_and(|bar| affordable_at_least_one_lot(budget, bar.close, ctx.min_tradable_shares))
+            ctx.bars.get(symbol).is_some_and(|bar| {
+                affordable_at_least_one_lot(budget, bar.close, ctx.min_tradable_shares)
+            })
         };
 
         let ranked: Vec<Symbol> = scored.iter().map(|(s, _)| s.clone()).collect();

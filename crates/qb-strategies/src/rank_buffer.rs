@@ -161,7 +161,12 @@ mod tests {
 
     /// 测试专用的 `SelectionParams` 简写构造，参数顺序跟改造前的位置参数顺序一致，
     /// 让这次重构对既有测试的 diff 只在"打包成一个值"这一层，不改测试本身的数字。
-    fn sp(top_k: usize, rank_buffer: usize, min_hold_days: usize, day_index: usize) -> SelectionParams {
+    fn sp(
+        top_k: usize,
+        rank_buffer: usize,
+        min_hold_days: usize,
+        day_index: usize,
+    ) -> SelectionParams {
         SelectionParams {
             top_k,
             rank_buffer,
@@ -316,10 +321,7 @@ mod tests {
             !w1.contains(&a),
             "A 从未真正持有且当下买不起，不该继续锁死名额: {w1:?}"
         );
-        assert!(
-            w1.contains(&b),
-            "B 排名第二但可负担，应该顺位递补: {w1:?}"
-        );
+        assert!(w1.contains(&b), "B 排名第二但可负担，应该顺位递补: {w1:?}");
     }
 
     #[test]

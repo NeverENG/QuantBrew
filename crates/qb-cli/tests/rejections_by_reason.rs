@@ -19,10 +19,7 @@ use qb_strategies::BuyAndHold;
 
 #[test]
 fn below_one_lot_rejections_are_classified_correctly_in_metrics() {
-    let dir = std::env::temp_dir().join(format!(
-        "qb-cli-below-one-lot-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("qb-cli-below-one-lot-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let csv_path = dir.join("HIGH_daily.csv");
 

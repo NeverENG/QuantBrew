@@ -1170,7 +1170,10 @@ mod tests {
             "halt_rejections 必须与 rejections_by_reason 里 Halt 类的值一致"
         );
         assert_eq!(m.rejections_by_reason[&RejectReason::PriceLimit], 1);
-        assert_eq!(m.rejections_by_reason[&RejectReason::InsufficientSellable], 1);
+        assert_eq!(
+            m.rejections_by_reason[&RejectReason::InsufficientSellable],
+            1
+        );
         // 其余没在这个场景里出现过的分类，也必须是"存在但为 0"，而不是缺席这个 key
         // （全枚举分类：见 rejections_by_reason 字段文档注释）。
         assert_eq!(m.rejections_by_reason[&RejectReason::NoPosition], 0);
@@ -1243,9 +1246,7 @@ mod tests {
         };
         let m = compute_metrics(&result);
         let mut json = serde_json::to_value(&m).unwrap();
-        json.as_object_mut()
-            .unwrap()
-            .remove("rejections_by_reason");
+        json.as_object_mut().unwrap().remove("rejections_by_reason");
         let round_tripped: Metrics = serde_json::from_value(json)
             .expect("缺 rejections_by_reason 字段的老 report.json 也应该能反序列化");
         assert!(round_tripped.rejections_by_reason.is_empty());
