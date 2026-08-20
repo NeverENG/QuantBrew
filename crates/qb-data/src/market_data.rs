@@ -123,7 +123,11 @@ impl MarketData {
                 .range(start..=end_inclusive)
                 .map(|(d, b)| (*d, *b))
                 .collect();
-            series.insert(symbol.clone(), sliced);
+            // 性能修复（SPEC-M26-增量.md §7）：窗口内无任何 bar 的品种不保留空条目——
+            // 5000 标的稀疏宇宙场景下，`bars_on` 每日遍历全部 symbol 的开销否则不可接受。
+            if !sliced.is_empty() {
+                series.insert(symbol.clone(), sliced);
+            }
         }
 
         let mut corporate_events: BTreeMap<NaiveDate, Vec<CorporateEvent>> = BTreeMap::new();
@@ -198,6 +202,56 @@ mod tests {
         assert!(sliced.bar_on(&Symbol::from("A"), d(2020, 1, 4)).is_none());
         // 切片第一天没有"区间外"的昨收可用——这是设计如此，不是 bug。
         assert_eq!(sliced.prev_close(&Symbol::from("A"), d(2020, 1, 2)), None);
+    }
+
+    #[test]
+    fn slice_by_date_range_drops_symbols_with_no_bars_in_window_but_keeps_visible_behavior() {
+        // 行为等价断言：窗口内确有 bar 的品种，通过 bars_on/bar_on 观察到的行为
+        // 与修复前完全一致（这两个方法从不依赖"空条目是否被保留"）；
+        // 唯一变化是 symbols() 不再暴露窗口内无 bar 的品种（纯内部表示优化）。
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            Symbol::from("A"),
+            vec![bar(d(2020, 1, 1), 1.0), bar(d(2020, 1, 2), 2.0)],
+        );
+        raw.insert(Symbol::from("B"), vec![bar(d(2020, 1, 5), 5.0)]); // 窗口外
+        raw.insert(
+            Symbol::from("C"),
+            vec![bar(d(2020, 1, 1), 10.0), bar(d(2020, 1, 3), 30.0)],
+        );
+        let md = MarketData::from_series(raw);
+        let sliced = md.slice_by_date_range(d(2020, 1, 2), d(2020, 1, 3));
+
+        let symbols: Vec<&Symbol> = sliced.symbols().collect();
+        assert_eq!(symbols, vec![&Symbol::from("A"), &Symbol::from("C")]);
+
+        assert_eq!(sliced.bars_on(d(2020, 1, 2)).len(), 1);
+        assert!(sliced.bar_on(&Symbol::from("A"), d(2020, 1, 2)).is_some());
+        assert!(sliced.bar_on(&Symbol::from("B"), d(2020, 1, 2)).is_none());
+        assert_eq!(sliced.bars_on(d(2020, 1, 3)).len(), 1);
+        assert!(sliced.bar_on(&Symbol::from("C"), d(2020, 1, 3)).is_some());
+    }
+
+    #[test]
+    fn slice_by_date_range_sparse_universe_only_keeps_symbols_with_bars_in_window() {
+        // 稀疏宇宙断言（SPEC-M26-增量.md §7）：1000 个品种里只有 10 个在窗口内有 bar，
+        // 切片结果的 series 只应包含这 10 个 key（不是 1000 个，哪怕大多数是空条目）。
+        let mut raw = BTreeMap::new();
+        for i in 0..1000u32 {
+            let symbol = Symbol::from(format!("SYM{i:04}").as_str());
+            let bars = if i % 100 == 0 {
+                // 窗口 [2020-01-10, 2020-01-20] 内有 bar
+                vec![bar(d(2020, 1, 15), i as f64)]
+            } else {
+                // 窗口外
+                vec![bar(d(2020, 1, 1), i as f64)]
+            };
+            raw.insert(symbol, bars);
+        }
+        let md = MarketData::from_series(raw);
+        let sliced = md.slice_by_date_range(d(2020, 1, 10), d(2020, 1, 20));
+
+        assert_eq!(sliced.symbols().count(), 10);
     }
 
     #[test]

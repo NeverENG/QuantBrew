@@ -41,4 +41,11 @@ pub enum DataError {
     /// SPEC-M2 §2 锚点质检（D1 内核化）：`max_daily_move` / `last_close_range` 违反。
     #[error("{symbol} 锚点质检失败: {message}")]
     Sanity { symbol: Symbol, message: String },
+
+    /// SPEC-M26-增量.md §4/§8 阶段1：universe 模式下清单目录/清单 CSV 本身有问题
+    /// （目录里找不到任何 `YYYY-MM-DD.csv` 快照、或清单 CSV 缺少 `code` 列等）——跟
+    /// `Parse`/`Quality` 是同一档次的"数据契约不满足"错误，但主体是清单文件而不是
+    /// 某个品种的行情文件，单独开一个变体避免把 `symbol` 字段塞一个假值进去。
+    #[error("{path}: 宇宙清单装配失败: {message}")]
+    Manifest { path: PathBuf, message: String },
 }

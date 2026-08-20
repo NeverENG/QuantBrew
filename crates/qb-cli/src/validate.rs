@@ -39,12 +39,35 @@ pub const VALID_METRICS: [&str; 3] = ["sharpe", "calmar", "total_return"];
 /// `strategy`（仅 `run` 需要）和 `walkforward`（仅 `walkforward` 需要）分别在各自的
 /// 校验函数里再检查，不在这里检查（因为两条命令里恰好只有一个是必需的）。
 fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
-    if cfg.data.files.is_empty() {
-        return Err(ConfigError {
-            field: "data.files".to_string(),
-            value: "{}".to_string(),
-            expected: "至少一个 symbol -> csv 路径".to_string(),
-        });
+    match cfg.data.mode {
+        crate::config::DataMode::Files => {
+            if cfg.data.files.is_empty() {
+                return Err(ConfigError {
+                    field: "data.files".to_string(),
+                    value: "{}".to_string(),
+                    expected: "至少一个 symbol -> csv 路径".to_string(),
+                });
+            }
+        }
+        // SPEC-M26-增量.md §4：universe 模式不写 [data.files]（标的池由清单+日线目录
+        // 动态装配），但 data_dir/universe_manifest_dir 两项必须显式给出——这两项没有
+        // 合理的缺省值可以退化（缺一个都无法定位磁盘上的数据）。
+        crate::config::DataMode::Universe => {
+            if cfg.data.data_dir.is_none() {
+                return Err(ConfigError {
+                    field: "data.data_dir".to_string(),
+                    value: "<missing>".to_string(),
+                    expected: "mode = \"universe\" 时必须给出日线目录".to_string(),
+                });
+            }
+            if cfg.data.universe_manifest_dir.is_none() {
+                return Err(ConfigError {
+                    field: "data.universe_manifest_dir".to_string(),
+                    value: "<missing>".to_string(),
+                    expected: "mode = \"universe\" 时必须给出清单快照目录".to_string(),
+                });
+            }
+        }
     }
 
     if cfg.engine.initial_cash <= INITIAL_CASH_MIN_EXCLUSIVE {
@@ -322,6 +345,22 @@ pub fn validate_config(cfg: &Config) -> Result<(), ConfigError> {
 pub fn validate_paper_config(cfg: &Config) -> Result<(), ConfigError> {
     validate_common(cfg)?;
 
+    // SPEC-M26-增量.md §4 报告裁量：paper 现阶段不支持 universe 模式，结构化拒绝而
+    // 不是让它带着错误的指纹语义跑起来——`paper::fingerprint::compute_fingerprint`
+    // 的"标的池"集合来自调用方传入的 `cfg.data.files.keys()`，universe 模式下这个
+    // 集合是空的，指纹会完全检测不到"清单/日线目录变了"，比没有指纹更误导（用户会
+    // 以为台账被保护起来了，实际上任何数据变化都不会触发 --rebase 提示）。等
+    // universe 模式的指纹语义（纳入清单快照标识）定下来再放开，不在本阶段范围。
+    if cfg.data.mode == crate::config::DataMode::Universe {
+        return Err(ConfigError {
+            field: "data.mode".to_string(),
+            value: "universe".to_string(),
+            expected: "paper 现阶段仅支持 \"files\"（universe 模式下数据指纹的标的池语义尚未定义，\
+                会让 --rebase 校验失去意义，见 SPEC-M26-增量.md §4）"
+                .to_string(),
+        });
+    }
+
     cfg.strategy.as_ref().ok_or_else(|| ConfigError {
         field: "strategy".to_string(),
         value: "<missing>".to_string(),
@@ -357,6 +396,19 @@ pub fn validate_paper_config(cfg: &Config) -> Result<(), ConfigError> {
 /// `MarketData`，属于加载数据之后的检查，在 `walkforward.rs` 里单独做。
 pub fn validate_walkforward_config(cfg: &Config) -> Result<(), ConfigError> {
     validate_common(cfg)?;
+
+    // SPEC-M26-增量.md §8 阶段1范围之外：walkforward 尚未打通 universe 装配（`walkforward.rs`
+    // 自己独立调用 `qb_data::load_market_data(&cfg.data.files, ...)`，universe 模式下
+    // `cfg.data.files` 是空的，不拦住的话会一路跑到"行情数据为空"这类不知所云的报错）。
+    // 结构化拒绝，等 universe 装配打通 walkforward 再放开。
+    if cfg.data.mode == crate::config::DataMode::Universe {
+        return Err(ConfigError {
+            field: "data.mode".to_string(),
+            value: "universe".to_string(),
+            expected: "walkforward 现阶段仅支持 \"files\"（universe 装配尚未接入 walkforward，见 SPEC-M26-增量.md §8）"
+                .to_string(),
+        });
+    }
 
     let wf = cfg.walkforward.as_ref().ok_or_else(|| ConfigError {
         field: "walkforward".to_string(),
@@ -604,7 +656,10 @@ mod tests {
         files.insert("AAA".to_string(), PathBuf::from("data/AAA_daily.csv"));
         Config {
             data: DataConfig {
+                mode: crate::config::DataMode::Files,
                 files,
+                data_dir: None,
+                universe_manifest_dir: None,
                 sanity: None,
             },
             engine: EngineConfig {
@@ -671,6 +726,75 @@ mod tests {
         cfg.data.files.clear();
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "data.files");
+    }
+
+    // --- SPEC-M26-增量.md §4：`data.mode = "universe"` ---
+
+    #[test]
+    fn universe_mode_with_empty_files_and_dirs_present_is_accepted() {
+        let mut cfg = base_config();
+        cfg.data.mode = crate::config::DataMode::Universe;
+        cfg.data.files.clear();
+        cfg.data.data_dir = Some(PathBuf::from("data/ashare"));
+        cfg.data.universe_manifest_dir = Some(PathBuf::from("data/universe"));
+        assert!(
+            validate_config(&cfg).is_ok(),
+            "universe 模式不应该因为 data.files 是空的而被拒绝"
+        );
+    }
+
+    #[test]
+    fn universe_mode_missing_data_dir_is_rejected() {
+        let mut cfg = base_config();
+        cfg.data.mode = crate::config::DataMode::Universe;
+        cfg.data.files.clear();
+        cfg.data.universe_manifest_dir = Some(PathBuf::from("data/universe"));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "data.data_dir");
+    }
+
+    #[test]
+    fn universe_mode_missing_manifest_dir_is_rejected() {
+        let mut cfg = base_config();
+        cfg.data.mode = crate::config::DataMode::Universe;
+        cfg.data.files.clear();
+        cfg.data.data_dir = Some(PathBuf::from("data/ashare"));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "data.universe_manifest_dir");
+    }
+
+    #[test]
+    fn universe_mode_is_rejected_for_paper() {
+        let mut cfg = base_config();
+        cfg.data.mode = crate::config::DataMode::Universe;
+        cfg.data.files.clear();
+        cfg.data.data_dir = Some(PathBuf::from("data/ashare"));
+        cfg.data.universe_manifest_dir = Some(PathBuf::from("data/universe"));
+        cfg.paper = Some(PaperConfig {
+            inception_date: NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(),
+            ledger_dir: PathBuf::from("paper_ledger"),
+        });
+        let err = validate_paper_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "data.mode");
+    }
+
+    #[test]
+    fn universe_mode_is_rejected_for_walkforward() {
+        let mut cfg = base_config();
+        cfg.data.mode = crate::config::DataMode::Universe;
+        cfg.data.files.clear();
+        cfg.data.data_dir = Some(PathBuf::from("data/ashare"));
+        cfg.data.universe_manifest_dir = Some(PathBuf::from("data/universe"));
+        cfg.walkforward = Some(crate::config::WalkForwardConfig {
+            train_days: MIN_TRAIN_DAYS,
+            test_days: MIN_TEST_DAYS,
+            metric: "sharpe".to_string(),
+            grid: vec![cfg.benchmark.clone()],
+            warmup_days: 0,
+            embargo_days: 0,
+        });
+        let err = validate_walkforward_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "data.mode");
     }
 
     // --- SPEC-M6-增量.md §2：`[paper]` / `validate_paper_config` ---

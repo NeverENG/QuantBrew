@@ -79,10 +79,56 @@ pub struct PaperConfig {
     pub ledger_dir: PathBuf,
 }
 
+/// `[data].mode`（SPEC-M26-增量.md §4/§7/§8 阶段1）：`Files`（缺省，现状零回归）=
+/// `[data.files]` 手写 symbol->CSV 映射；`Universe` = 按 QuantScout 清单目录 +
+/// 本地日线目录动态装配标的池（5000+ 标的规模，不再手写 files 映射）。
+///
+/// `DATA_MODE_NAMES` 是 `quantbrew schema` 输出里 `data.mode.enum` 的权威来源
+/// （绑定测试见 `schema.rs`），新增变体时两处一起改。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataMode {
+    #[default]
+    Files,
+    Universe,
+}
+
+// `#[allow(dead_code)]`：这个常量唯一的消费点是 `schema.rs` 的
+// `schema_bounds_match_validation_consts` 绑定测试（`#[cfg(test)]`）——运行期的合法性
+// 由 `serde` 对 `DataMode` 枚举的反序列化本身保证（非法字符串在 TOML 解析阶段就会
+// 报错，不需要再有一处运行时 `if !DATA_MODE_NAMES.contains(..)` 检查，那样反而是
+// 重复校验）。`qb-cli` 是二进制 crate，`dead_code` lint 不认为 `pub` 常量天然有外部
+// 消费者，`cfg(test)` 之外的编译单元（`cargo build`/`clippy` 不带 `--all-targets` 时的
+// bin target）看不到测试模块，会误报"从未使用"。
+#[allow(dead_code)]
+pub const DATA_MODE_NAMES: [&str; 2] = ["files", "universe"];
+
+/// universe 模式下对照A（基准）默认标的（SPEC-M26-增量.md §5 协调者裁决：全市场规模
+/// 下 `EqualWeightHold(N=全市场)` 失真——5000 标的×100万本金，每标的分不到 200 元，
+/// 对照A会退化成事实上的持币——改用宽基指数 ETF 510300 买入持有）。这是 SPEC 原文
+/// 指名的默认标的，不是可配置项：universe 模式下 `[benchmark]` 恒定对这一个标的
+/// （从 `data.data_dir` 按 `{symbol}_daily.csv` 约定单独加载一份"只含这一个标的"的
+/// `MarketData`，不复用策略侧的全宇宙 `MarketData`——否则 `buy_and_hold` 会对
+/// ctx.bars 里出现的*每个*标的都发一次买入信号，SPEC §6 澄清的既有语义，在全宇宙
+/// 场景下等价于"买光整个市场"）。装配逻辑见 `main.rs::run_cmd`。
+pub const UNIVERSE_DEFAULT_BENCHMARK_SYMBOL: &str = "510300";
+
 #[derive(Debug, Deserialize)]
 pub struct DataConfig {
-    /// symbol -> csv 路径。
+    #[serde(default)]
+    pub mode: DataMode,
+    /// symbol -> csv 路径。`mode = "files"`（缺省）时必填；`mode = "universe"` 时
+    /// 忽略（留空，`validate_common` 不会因为它是空的而报错）。
+    #[serde(default)]
     pub files: BTreeMap<String, PathBuf>,
+    /// `mode = "universe"` 必填：日线目录（`{symbol}_daily.csv` 命名约定，跟
+    /// `[data.files]` 里单个标的的文件命名是同一套约定）。`mode = "files"` 时忽略。
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
+    /// `mode = "universe"` 必填：清单快照目录（沿用 QuantScout `YYYY-MM-DD.csv`
+    /// 归档命名约定）。`mode = "files"` 时忽略。
+    #[serde(default)]
+    pub universe_manifest_dir: Option<PathBuf>,
     /// SPEC-M2 §2 锚点质检，`[data.sanity]`，可选（不写则跳过锚点质检）。
     #[serde(default)]
     pub sanity: Option<qb_data::SanityConfig>,

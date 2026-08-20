@@ -16,12 +16,34 @@ use serde::{Deserialize, Serialize};
 use crate::config::StrategyConfig;
 
 /// 数据集摘要：进 index.jsonl，不进报告体。
+///
+/// `universe` 是 SPEC-M26-增量.md §4 新增的可选字段（`#[serde(default)]`，additive）：
+/// `files` 模式下恒为 `None`（`files` 字段照旧填 symbol->path 映射，逐字节零回归，
+/// 旧的 index.jsonl 记录本来就没有这个 key，反序列化时按 `default` 补 `None`，读旧库
+/// 不受影响）；`universe` 模式下 `files` 留空（5000+ 标的不适合逐个塞进 JSON），改填
+/// 这个字段的摘要统计——`render_library_table` 靠这个字段的 `Some`/`None`（不是猜
+/// `files`/`symbols` 是不是空）来决定"逐列展示"还是"摘要展示"。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DataSummary {
     pub files: BTreeMap<String, PathBuf>,
     pub rows: usize,
     pub first_date: Option<NaiveDate>,
     pub last_date: Option<NaiveDate>,
+    #[serde(default)]
+    pub universe: Option<UniverseSummary>,
+}
+
+/// `mode = "universe"` 时的数据摘要（SPEC-M26-增量.md §4）：清单快照来源 + 三个
+/// 交集统计数字，跟 `qb_data::UniverseAssembly` 的字段一一对应（这里单独定义而不是
+/// 直接复用那个类型，是因为 `qb_data` 不该反向依赖 `qb-cli` 的序列化需求——`qb-cli`
+/// 这层只负责把已经算好的统计数字誊抄进可序列化的展示结构）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UniverseSummary {
+    pub manifest_path: PathBuf,
+    pub manifest_date: NaiveDate,
+    pub manifest_symbol_count: usize,
+    pub matched_symbol_count: usize,
+    pub missing_symbol_count: usize,
 }
 
 /// `index.jsonl` 里的一行记录（SPEC-M3-增量.md §3.5-A 给出的字段集合）。
@@ -172,9 +194,13 @@ fn render_library_table(records: &[IndexRecord]) -> String {
                 (Some(f), Some(l)) => format!("{f}~{l}"),
                 _ => "N/A".to_string(),
             };
-            // symbols 为空是异常情况（配置里 data.files 总要有至少一个），兜底成 "N/A"
-            // 而不是空字符串，避免表格里出现看起来像缺失单元格的空白。
-            let symbols = if r.symbols.is_empty() {
+            // SPEC-M26-增量.md §4："universe 模式 5000+ 标的不逐列展示"——判断依据是
+            // `r.data.universe` 是否 `Some`（结构化字段，不是靠 `r.symbols` 是不是空、
+            // 或者数量是否超过某个阈值这类内容嗅探）。`files` 模式沿用原逻辑：symbols
+            // 为空是异常情况（配置里 data.files 总要有至少一个），兜底成 "N/A"。
+            let symbols = if let Some(u) = &r.data.universe {
+                format!("{} 只（清单目录）", u.matched_symbol_count)
+            } else if r.symbols.is_empty() {
                 "N/A".to_string()
             } else {
                 r.symbols.join(",")
@@ -502,6 +528,7 @@ mod tests {
                 rows: 2823,
                 first_date: NaiveDate::from_ymd_opt(2015, 1, 5),
                 last_date: NaiveDate::from_ymd_opt(2026, 8, 14),
+                universe: None,
             },
             metrics: qb_report::Metrics {
                 total_return,
@@ -569,6 +596,29 @@ mod tests {
         )];
         let table = render_library_table(&records);
         assert!(table.contains("510300,600519"), "多标的应逗号连接: {table}");
+    }
+
+    /// SPEC-M26-增量.md §4："universe 模式 5000+ 标的不逐列展示"——`comparison_table`
+    /// 靠 `data.universe` 是不是 `Some` 来决定展示形态，不是靠 `symbols` 是否为空。
+    #[test]
+    fn universe_mode_record_shows_summarized_count_not_symbol_list() {
+        let mut record = sample_record(&[], "20260821T000000000Z", 0.05);
+        record.data.universe = Some(UniverseSummary {
+            manifest_path: PathBuf::from("data/universe/2026-08-20.csv"),
+            manifest_date: NaiveDate::from_ymd_opt(2026, 8, 20).unwrap(),
+            manifest_symbol_count: 5243,
+            matched_symbol_count: 15,
+            missing_symbol_count: 5228,
+        });
+        let table = render_library_table(&[record]);
+        let row = table
+            .lines()
+            .find(|l| l.contains("只（清单目录）"))
+            .expect("应该有一行展示 universe 摘要计数");
+        assert!(
+            row.contains("15 只（清单目录）"),
+            "universe 模式应该展示摘要计数，不是逐列标的或 N/A 兜底: {row}"
+        );
     }
 
     #[test]

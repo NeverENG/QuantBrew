@@ -1,0 +1,55 @@
+# universe 装配模式端到端冒烟（SPEC-M26-增量.md §4/§7/§8 阶段1）：截面动量 CsMomentum
+# 在"清单目录 ∩ 日线目录"交集标的池上跑，对照A改用宽基指数 ETF（510300）买入持有
+# （§5 协调者裁决）。运行：
+#   cargo run -p qb-cli -- run configs/momentum_universe_smoke.toml --out r.json
+#
+# 数据现实（阶段1如实披露，不是"解决"）：清单目录是 QuantScout 每日归档的沪深全市场
+# 挂牌快照（5000+ 标的），本仓库 data/ashare 目前只有 17 个标的的真实历史行情——
+# 装配语义是"清单 ∩ 有日线文件"取交集，缺失数结构化打印（"清单 N / 实际参与 M /
+# 缺失 N-M"），不静默丢弃、不报错。选中的是清单目录里*文件名最新*的一份快照，套用到
+# 数据集的整个历史区间（阶段1简化，非逐日时点重构——入场前视偏差跟 SPEC §2 已披露的
+# 同一类偏差，未额外引入新偏差；逐日重构是 SPEC §8 阶段3 的范围）。
+#
+# 对照A为什么不能直接复用策略侧的全宇宙市场数据：`buy_and_hold`/`equal_weight_hold`
+# 对 ctx.bars 里出现的*每个*标的都会发一次买入信号（SPEC §6 澄清的既有语义），在
+# 5000+ 标的的全宇宙场景下等价于"买光整个市场"，不是"买这一个基准"——所以 `run_cmd`
+# 会为对照A单独装配一份只含 510300 的市场数据（见 main.rs 的 `benchmark_market_data`）。
+
+[data]
+mode = "universe"
+# 日线目录：`{code}_daily.csv` 命名约定，跟 [data.files] 单标的场景是同一套约定。
+data_dir = "data/ashare"
+# 清单快照目录：QuantScout 真实归档路径（只读引用，跨仓库依赖——本仓库不拷贝这份
+# 数据，运行时直接读取该目录下最新的 `YYYY-MM-DD.csv`）。相对路径，假定 QuantScout
+# 与 QuantBrew 是同级兄弟目录（跟本仓库其余配置一样，相对于当前工作目录，即仓库
+# 根目录——如果 QuantScout 不在同级目录，改成你机器上的实际路径）。
+universe_manifest_dir = "../QuantScout/data/universe"
+
+[data.sanity]
+# 全市场标的价格跨度极大（几元到几百元），跟 momentum_10.toml 同样的裁量：不配
+# last_close_range（单一区间不适用于全池），只留 max_daily_move 兜底质检。
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[strategy]
+kind = "cs_momentum"
+lookback = 120
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+
+[benchmark]
+# SPEC-M26-增量.md §5：universe 模式默认对照A——宽基指数 ETF（510300）买入持有，
+# 不是 files 模式下的 EqualWeightHold(N=全市场标的数)（全市场规模下每标的分不到
+# 200 元本金，会退化成事实上的持币，见该 SPEC 条款）。
+kind = "buy_and_hold"
+weight = 0.95

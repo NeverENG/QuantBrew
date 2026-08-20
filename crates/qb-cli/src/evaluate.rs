@@ -240,7 +240,10 @@ fn evaluation_battery_config(code: &str) -> Config {
 
     Config {
         data: DataConfig {
+            mode: crate::config::DataMode::Files,
             files,
+            data_dir: None,
+            universe_manifest_dir: None,
             sanity: None,
         },
         engine: EngineConfig {
@@ -428,6 +431,7 @@ fn evaluate_one(
                     rows: dates.len(),
                     first_date: dates.first().copied(),
                     last_date: dates.last().copied(),
+                    universe: None,
                 };
                 let report_json = match serde_json::to_string_pretty(&battery.report) {
                     Ok(j) => j,

@@ -16,13 +16,26 @@ pub const SCHEMA_JSON: &str = r##"{
   "properties": {
     "data": {
       "type": "object",
-      "required": ["files"],
+      "description": "SPEC-M26-增量.md §4：mode 决定这一段其余字段怎么解释。mode 缺省/=\"files\" 时是现状（手写 symbol->CSV 映射，逐字节零回归）；mode=\"universe\" 时改为按清单目录+日线目录动态装配标的池（5000+ 标的规模，不再手写 files）。",
       "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["files", "universe"],
+          "default": "files",
+          "description": "files（缺省）| universe（SPEC-M26-增量.md §4）"
+        },
         "files": {
           "type": "object",
-          "minProperties": 1,
           "additionalProperties": { "type": "string" },
-          "description": "symbol -> CSV 路径，至少一个品种"
+          "description": "symbol -> CSV 路径。mode=\"files\" 时必填且至少一个品种；mode=\"universe\" 时忽略（留空）。"
+        },
+        "data_dir": {
+          "type": "string",
+          "description": "mode=\"universe\" 必填：日线目录（`{symbol}_daily.csv` 命名约定）。mode=\"files\" 时忽略。"
+        },
+        "universe_manifest_dir": {
+          "type": "string",
+          "description": "mode=\"universe\" 必填：清单快照目录（QuantScout `YYYY-MM-DD.csv` 归档约定）。mode=\"files\" 时忽略。"
         },
         "sanity": {
           "type": "object",
@@ -37,7 +50,24 @@ pub const SCHEMA_JSON: &str = r##"{
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "mode": { "const": "universe" } },
+            "required": ["mode"]
+          },
+          "then": {
+            "required": ["data_dir", "universe_manifest_dir"]
+          },
+          "else": {
+            "required": ["files"],
+            "properties": {
+              "files": { "minProperties": 1 }
+            }
+          }
+        }
+      ]
     },
     "engine": {
       "type": "object",
@@ -302,11 +332,35 @@ mod tests {
     fn schema_bounds_match_validation_consts() {
         let schema = parsed();
 
+        // SPEC-M26-增量.md §4：`data.mode` 枚举跟 `qb_cli::config::DATA_MODE_NAMES`
+        // 绑在一起（新增 mode 变体两处一起改）。
+        let mode_enum = schema["properties"]["data"]["properties"]["mode"]["enum"]
+            .as_array()
+            .unwrap();
+        let mode_strs: Vec<&str> = mode_enum.iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(mode_strs, crate::config::DATA_MODE_NAMES.to_vec());
+
+        // files 的 minProperties=1 现在挂在"非 universe 分支"的条件校验里（`allOf`/
+        // `else`），不是无条件的顶层约束——universe 模式下 files 允许留空。
         assert_eq!(
-            schema["properties"]["data"]["properties"]["files"]["minProperties"]
+            schema["properties"]["data"]["allOf"][0]["else"]["properties"]["files"]
+                ["minProperties"]
                 .as_u64()
                 .unwrap(),
             1
+        );
+        // universe 模式下 data_dir/universe_manifest_dir 必填（跟
+        // `validate::validate_common` 的分支校验绑在一起，不是各自演化）。
+        let universe_required = schema["properties"]["data"]["allOf"][0]["then"]["required"]
+            .as_array()
+            .unwrap();
+        let universe_required_strs: Vec<&str> = universe_required
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            universe_required_strs,
+            vec!["data_dir", "universe_manifest_dir"]
         );
 
         assert_eq!(

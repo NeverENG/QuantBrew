@@ -510,25 +510,90 @@ fn run_cmd(
     validate::validate_config(&cfg)
         .with_context(|| format!("配置校验失败: {}", config_path.display()))?;
 
-    let files: BTreeMap<Symbol, PathBuf> = cfg
-        .data
-        .files
-        .iter()
-        .map(|(sym, path)| (Symbol::from(sym.clone()), path.clone()))
-        .collect();
+    // SPEC-M26-增量.md §4/§8 阶段1：`data.mode` 决定市场数据怎么装配。`Files`
+    // （缺省）走现状逻辑，逐字节零回归；`Universe` 按清单目录 + 日线目录动态装配，
+    // 并额外为"对照A（基准）"单独装配一份只含 `UNIVERSE_DEFAULT_BENCHMARK_SYMBOL`
+    // 这一个标的的市场数据（见下方 `benchmark_market_data` 的构造注释——不能让
+    // 基准策略在全宇宙市场数据上跑）。
+    let (market_data, universe_summary): (qb_data::MarketData, Option<library::UniverseSummary>) =
+        match cfg.data.mode {
+            config::DataMode::Files => {
+                let files: BTreeMap<Symbol, PathBuf> = cfg
+                    .data
+                    .files
+                    .iter()
+                    .map(|(sym, path)| (Symbol::from(sym.clone()), path.clone()))
+                    .collect();
 
-    let market_data =
-        qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref())
-            .with_context(|| {
-                let paths: Vec<String> = files.values().map(|p| p.display().to_string()).collect();
-                format!(
-                    "加载行情数据失败（配置 {} 中声明的数据文件: {}）。\
-            下一步：确认这些路径存在、且是相对于当前工作目录（不是配置文件所在目录）——\
-            可以先用 `quantbrew check <路径>` 单独质检某一个文件，缩小问题范围",
-                    config_path.display(),
-                    paths.join(", ")
+                let md =
+                    qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref())
+                        .with_context(|| {
+                            let paths: Vec<String> =
+                                files.values().map(|p| p.display().to_string()).collect();
+                            format!(
+                                "加载行情数据失败（配置 {} 中声明的数据文件: {}）。\
+                    下一步：确认这些路径存在、且是相对于当前工作目录（不是配置文件所在目录）——\
+                    可以先用 `quantbrew check <路径>` 单独质检某一个文件，缩小问题范围",
+                                config_path.display(),
+                                paths.join(", ")
+                            )
+                        })?;
+                (md, None)
+            }
+            config::DataMode::Universe => {
+                // `validate_config` 已经确认这两项在 universe 模式下必填。
+                let data_dir = cfg
+                    .data
+                    .data_dir
+                    .as_ref()
+                    .expect("validate_config 已确认 universe 模式下 data_dir 存在");
+                let manifest_dir =
+                    cfg.data.universe_manifest_dir.as_ref().expect(
+                        "validate_config 已确认 universe 模式下 universe_manifest_dir 存在",
+                    );
+
+                let assembly = qb_data::load_universe_market_data(
+                    manifest_dir,
+                    data_dir,
+                    CheckMode::Strict,
+                    cfg.data.sanity.as_ref(),
                 )
-            })?;
+                .with_context(|| {
+                    format!(
+                        "universe 装配失败（清单目录 {}，日线目录 {}）",
+                        manifest_dir.display(),
+                        data_dir.display()
+                    )
+                })?;
+
+                // SPEC-M26-增量.md §2/§4 披露要求：装配用的是哪一天的清单快照、
+                // 缺失了多少标的，必须显式打印，不能悄悄选定（阶段1简化：只取*文件名
+                // 最新*的一份快照当"全期成员"，对更早的历史区间存在入场前视偏差——
+                // 时点重构是 SPEC §8 阶段3 的范围，这里如实披露而不是佯装已解决）。
+                println!(
+                    "宇宙装配：清单快照 {}（{}） | 清单标的 {} | 有日线文件 {} | 实际参与 {} | 缺失 {}",
+                    assembly.manifest_path.display(),
+                    assembly.manifest_date,
+                    assembly.manifest_symbol_count,
+                    assembly.matched_symbol_count,
+                    assembly.matched_symbol_count,
+                    assembly.missing_symbol_count,
+                );
+                println!(
+                    "注意：本次快照被套用到数据集的整个历史区间（阶段1简化，非逐日时点重构），\
+                    对更早的历史存在入场前视偏差，不代表幸存者偏差已解决（详见 SPEC-M26-增量.md §2）。"
+                );
+
+                let summary = library::UniverseSummary {
+                    manifest_path: assembly.manifest_path.clone(),
+                    manifest_date: assembly.manifest_date,
+                    manifest_symbol_count: assembly.manifest_symbol_count,
+                    matched_symbol_count: assembly.matched_symbol_count,
+                    missing_symbol_count: assembly.missing_symbol_count,
+                };
+                (assembly.market_data, Some(summary))
+            }
+        };
 
     if market_data.dates().is_empty() {
         anyhow::bail!(
@@ -536,6 +601,47 @@ fn run_cmd(
             config_path.display()
         );
     }
+
+    // SPEC-M26-增量.md §5：universe 模式下对照A（基准）改用宽基指数 ETF
+    // （`config::UNIVERSE_DEFAULT_BENCHMARK_SYMBOL`）买入持有，且**不**在全宇宙市场
+    // 数据上跑——`BuyAndHold`/`EqualWeightHold` 这类策略对 `ctx.bars` 里出现的*每个*
+    // 标的都会发信号（SPEC §6 澄清的既有语义），复用全宇宙市场数据会让基准变成"买光
+    // 整个市场"而不是"买这一个基准"。所以基准要单独装配一份只含这一个标的的市场
+    // 数据。`files` 模式沿用现状：基准与策略共用同一份市场数据（`None` 分支）。
+    let universe_benchmark_data: Option<qb_data::MarketData> = match cfg.data.mode {
+        config::DataMode::Files => None,
+        config::DataMode::Universe => {
+            let data_dir = cfg
+                .data
+                .data_dir
+                .as_ref()
+                .expect("validate_config 已确认 universe 模式下 data_dir 存在");
+            let mut files = BTreeMap::new();
+            files.insert(
+                Symbol::from(config::UNIVERSE_DEFAULT_BENCHMARK_SYMBOL),
+                data_dir.join(format!(
+                    "{}_daily.csv",
+                    config::UNIVERSE_DEFAULT_BENCHMARK_SYMBOL
+                )),
+            );
+            println!(
+                "对照A基准：{} 买入持有（universe 模式默认，SPEC-M26-增量.md §5；不是 files 模式的 EqualWeightHold(N)，\
+                单独装配、不在全宇宙市场数据上跑）。",
+                config::UNIVERSE_DEFAULT_BENCHMARK_SYMBOL
+            );
+            let md = qb_data::load_market_data(&files, CheckMode::Strict, cfg.data.sanity.as_ref())
+                .with_context(|| {
+                    format!(
+                        "universe 模式对照A基准数据加载失败（标的 {}，日线目录 {}）",
+                        config::UNIVERSE_DEFAULT_BENCHMARK_SYMBOL,
+                        data_dir.display()
+                    )
+                })?;
+            Some(md)
+        }
+    };
+    let benchmark_market_data: &qb_data::MarketData =
+        universe_benchmark_data.as_ref().unwrap_or(&market_data);
 
     // 已经在 validate_config 里确认过 cfg.strategy.is_some()，这里 expect 不是新增的
     // 失败面，只是把"肯定存在"这件事在类型上表达出来。
@@ -553,7 +659,7 @@ fn run_cmd(
     )?;
     let benchmark_result = backtest::run_backtest(
         &cfg,
-        &market_data,
+        benchmark_market_data,
         &cfg.benchmark,
         "benchmark",
         None,
@@ -607,11 +713,23 @@ fn run_cmd(
 
     if let Some(lib_dir) = library {
         let dates = market_data.dates();
-        let data_summary = DataSummary {
-            files: cfg.data.files.clone(),
-            rows: dates.len(),
-            first_date: dates.first().copied(),
-            last_date: dates.last().copied(),
+        // SPEC-M26-增量.md §4：universe 模式下 `files` 留空（不逐个标的塞进
+        // index.jsonl），改填 `universe` 摘要；`files` 模式沿用现状（`universe: None`）。
+        let data_summary = match &universe_summary {
+            None => DataSummary {
+                files: cfg.data.files.clone(),
+                rows: dates.len(),
+                first_date: dates.first().copied(),
+                last_date: dates.last().copied(),
+                universe: None,
+            },
+            Some(u) => DataSummary {
+                files: BTreeMap::new(),
+                rows: dates.len(),
+                first_date: dates.first().copied(),
+                last_date: dates.last().copied(),
+                universe: Some(u.clone()),
+            },
         };
         library::write_to_library(
             lib_dir,
