@@ -20,14 +20,30 @@
   固定百分比止损在公司行为发生当日跳过评估（实现取此法）或调整锚点。
   除权日回归测试必须覆盖。
 
-## 3. 架构位置
+## 3. 架构位置：SignalOverlay 责任链转正（协调者修订 2026-08-20，用户方向）
 
-`qb-engine` 新增 `ExitOverlay`（exit.rs 或并入 risk.rs），与 RiskOverlay 同构：
-- 状态：entry_price / highest_price / entry_day / cooldown 四个 BTreeMap<Symbol,_>。
-- 接线：Engine::run 中 RiskOverlay::apply **之后**、signals_to_orders **之前**
-  （组合级熔断优先于个股止损）。
-- **不修改 qb-strategies 任何代码**（含 RankBufferSelector）——止损对策略/选择器
-  完全透明。
+M9 的 RiskOverlay 是第一个信号叠加层，ExitOverlay 是第二个——按"第二个实现
+出现时抽象转正"的纪律，本里程碑同时把隐式调用顺序形式化为显式责任链：
+
+- `qb-engine` 新增 trait：
+  ```rust
+  trait SignalOverlay {
+      fn apply(&mut self, signals: Vec<Signal>, ctx: /*引擎内部上下文*/) -> Vec<Signal>;
+  }
+  ```
+  （签名以实现时的最小真实需求为准——RiskOverlay 现有 apply 需要什么就是什么，
+  不预留用不上的参数；确定性纪律照旧。）
+- `Engine` 持有 `Vec<Box<dyn SignalOverlay>>`，按序执行；链序在装配时固定为
+  `[RiskOverlay, ExitOverlay]`（组合级熔断优先于个股止损），链序是显式数据
+  而非调用顺序约定。
+- **RiskOverlay 重构为该 trait 的实现，行为逐字节零回归**（既有 M9 全部测试
+  不改不红，momentum_10 双跑 diff 为空）。
+- ExitOverlay 作为第二个链环实现同一 trait：
+  - 状态：entry_price / highest_price / entry_day / cooldown 四个 BTreeMap<Symbol,_>。
+  - **不修改 qb-strategies 任何代码**（含 RankBufferSelector）——止损对策略/
+    选择器完全透明。
+- 禁止过度设计：不做链的运行时动态编排/插拔配置（当前只有固定两环，配置化
+  链序是没有需求的灵活性）；第三个 Overlay 出现时再评估。
 
 ## 4. 每日重发【停牌/跌停不重试问题的解法】
 
