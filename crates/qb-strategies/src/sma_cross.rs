@@ -118,6 +118,7 @@ mod tests {
                 bars: &bars,
                 portfolio: &portfolio,
                 equity: 1000.0,
+                min_tradable_shares: 0.0,
             };
             let sigs = strat.on_session_close(&ctx);
             total_signals += sigs.len();
@@ -158,6 +159,7 @@ mod tests {
             bars: &bars1,
             portfolio: &portfolio,
             equity: 1000.0,
+            min_tradable_shares: 0.0,
         };
         let sigs1 = strat.on_session_close(&ctx1);
         assert!(sigs1.is_empty(), "slow 窗口未填满，不应发信号");
@@ -169,6 +171,7 @@ mod tests {
             bars: &bars2,
             portfolio: &portfolio,
             equity: 1000.0,
+            min_tradable_shares: 0.0,
         };
         let sigs2 = strat.on_session_close(&ctx2);
         assert_eq!(sigs2.len(), 1, "复权价应触发一次上穿信号");

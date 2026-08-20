@@ -86,6 +86,7 @@ mod tests {
             bars: &bars,
             portfolio: &portfolio,
             equity: 1_000_000.0,
+            min_tradable_shares: 0.0,
         };
         let sigs = strat.on_session_close(&ctx);
         assert_eq!(sigs.len(), 3);
@@ -110,6 +111,7 @@ mod tests {
             bars: &bars,
             portfolio: &portfolio,
             equity: 1000.0,
+            min_tradable_shares: 0.0,
         };
         assert_eq!(strat.on_session_close(&ctx1).len(), 1);
 
@@ -118,6 +120,7 @@ mod tests {
             bars: &bars,
             portfolio: &portfolio,
             equity: 1000.0,
+            min_tradable_shares: 0.0,
         };
         assert!(strat.on_session_close(&ctx2).is_empty());
     }

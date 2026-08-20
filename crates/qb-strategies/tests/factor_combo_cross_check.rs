@@ -56,6 +56,7 @@ fn assert_signals_match_every_day(
             bars: &bars,
             portfolio: &portfolio,
             equity: 1_000_000.0,
+            min_tradable_shares: 0.0,
         };
         let mut sig_cs = cs.on_session_close(&ctx);
         let mut sig_fc = fc.on_session_close(&ctx);

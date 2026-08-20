@@ -21,6 +21,11 @@ impl Default for AShareRules {
 }
 
 impl TradingRules for AShareRules {
+    /// SPEC-M21-增量.md §2.1：一手 = `lot_size` 股，覆写默认的 0.0。
+    fn min_tradable_shares(&self) -> f64 {
+        self.lot_size
+    }
+
     fn validate(
         &self,
         order: &Order,

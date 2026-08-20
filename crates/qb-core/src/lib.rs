@@ -299,6 +299,9 @@ pub struct Ctx<'a> {
     pub bars: &'a BTreeMap<Symbol, Bar>,
     pub portfolio: &'a Portfolio,
     pub equity: f64,
+    /// 新建一手所需的最少股数（SPEC-M21-增量.md §2.2），由引擎在构造 `Ctx` 时填入
+    /// `rules.min_tradable_shares()`。只读——策略拿它算可负担性，不该也不能改它。
+    pub min_tradable_shares: f64,
 }
 
 impl<'a> Ctx<'a> {
@@ -358,6 +361,16 @@ pub trait TradingRules {
         prev_close: f64,
         today_bar: &Bar,
     ) -> Validated;
+
+    /// 新建一手所需的最少股数（SPEC-M21-增量.md §2.1）。默认 0.0 = 无手数粒度约束
+    /// （现行为，未覆写实现零回归）。`AShareRules` 覆写返回 `lot_size`（100.0）——
+    /// 策略层（`RankBufferSelector` 的调用方）用这个值 + `Ctx::equity` + 当日价格算出
+    /// "新建仓位是否至少能买够一手"，据此决定候选是否可负担，而不是"选中即视为已持仓"。
+    /// 参照 `Strategy::attribution()` 先例（SPEC-M9-增量.md §2）：给已有 trait 追加
+    /// 可选能力，不修改既有方法签名。
+    fn min_tradable_shares(&self) -> f64 {
+        0.0
+    }
 }
 
 /// 浮点份额/金额比较的容差。账务全流程用 f64（PRD §11 悬而未决项 2 留给未来定点数评审），

@@ -216,6 +216,7 @@ impl<'a> Engine<'a> {
                 bars: &today_bars,
                 portfolio: &portfolio,
                 equity,
+                min_tradable_shares: self.rules.min_tradable_shares(),
             };
             let signals = strategy.on_session_close(&ctx);
             if !is_warmup {

@@ -132,6 +132,7 @@ mod tests {
                 bars: &bars,
                 portfolio: &portfolio,
                 equity: 1_000_000.0,
+                min_tradable_shares: 0.0,
             };
             out.push(strat.on_session_close(&ctx));
         }

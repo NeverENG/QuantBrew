@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use qb_core::{ConfigError, Ctx, Signal, Strategy, Symbol};
 
-use crate::rank_buffer::RankBufferSelector;
+use crate::rank_buffer::{RankBufferSelector, SelectionParams, affordable_at_least_one_lot};
 use crate::validate::validate_cs_momentum;
 
 /// 每个标的的复权收盘价滚动历史（容量固定为 `lookback+1`，环形缓冲）。
@@ -147,13 +147,39 @@ impl Strategy for CsMomentum {
         //    `min_hold_days=0` 时，`RankBufferSelector` 的输出恒等于"今天真实的
         //    top_k 排名集合"，跟原来直接 `.take(top_k)` 逐字节一致（见该模块的零回归
         //    测试）。
+        //
+        //    SPEC-M21-增量.md §2.3：新增可负担性约束。`per_winner_weight` 提前到这里
+        //    算（原来在广播那一步才算），因为可负担性判定需要它换算预算。`held` 是
+        //    真实持仓集合（真实份额 > EPS），不是"被 select() 选中过"——这正是本次
+        //    修复的根因：以前 `RankBufferSelector` 只认 entries 簿记，不管有没有真的
+        //    成交。`is_affordable` 用当日 close（跟引擎 `signals_to_orders` 把权重换算
+        //    成股数用的同一个价格字段）+ `ctx.equity` 算出的预算，判断新建一手是否够。
+        let per_winner_weight = self.weight / self.top_k as f64;
+        let budget = ctx.equity * per_winner_weight;
+        let held: BTreeSet<Symbol> = ctx
+            .portfolio
+            .positions
+            .iter()
+            .filter(|(_, pos)| pos.shares > qb_core::EPS)
+            .map(|(s, _)| s.clone())
+            .collect();
+        let is_affordable = |symbol: &Symbol| -> bool {
+            ctx.bars
+                .get(symbol)
+                .is_some_and(|bar| affordable_at_least_one_lot(budget, bar.close, ctx.min_tradable_shares))
+        };
+
         let ranked: Vec<Symbol> = scored.iter().map(|(s, _)| s.clone()).collect();
         let winners = self.selector.select(
             &ranked,
-            self.top_k,
-            self.rank_buffer,
-            self.min_hold_days,
-            current_day,
+            SelectionParams {
+                top_k: self.top_k,
+                rank_buffer: self.rank_buffer,
+                min_hold_days: self.min_hold_days,
+                day_index: current_day,
+            },
+            &held,
+            is_affordable,
         );
 
         // 4. 全池广播：池内每个"曾经出现过 bar"的标的都发一条信号——top_k 内的拿
@@ -163,7 +189,6 @@ impl Strategy for CsMomentum {
         //    某标的今天恰好停牌也照样发 target_weight=0 的信号——引擎在没有当日 bar 时
         //    会跳过该信号对应的下单（见 qb-engine::signals_to_orders），效果等价于
         //    "停牌期间无法清仓"，与 SPEC §3.2 的"不可卖出"语义天然一致，不需要额外代码。
-        let per_winner_weight = self.weight / self.top_k as f64;
         self.history
             .keys()
             .map(|symbol| {
@@ -214,6 +239,7 @@ mod tests {
             bars,
             portfolio,
             equity: 1_000_000.0,
+            min_tradable_shares: 0.0,
         }
     }
 

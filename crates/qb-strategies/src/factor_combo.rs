@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use qb_core::{
     ConfigError, Ctx, FactorContribution, RebalanceAttribution, Signal, Strategy, Symbol,
 };
 
 use crate::factors::{FactorKind, FactorState};
-use crate::rank_buffer::RankBufferSelector;
+use crate::rank_buffer::{RankBufferSelector, SelectionParams, affordable_at_least_one_lot};
 use crate::validate::{FactorSpec as ValidateFactorSpec, validate_factor_combo};
 
 /// 配置里的一份因子条目（对外公开的构造参数形状，qb-cli 从 `[[strategy.factors]]`
@@ -202,13 +202,37 @@ impl Strategy for FactorCombo {
         // 4.5. SPEC-M9-增量.md §1：排名缓冲带 + 最短持有期，逻辑跟 CsMomentum 完全共享
         //    （`rank_buffer::RankBufferSelector`），`rank_buffer=0`/`min_hold_days=0` 时
         //    恒等于"今天真实的 top_k 排名集合"（零回归，见该模块的测试）。
+        //
+        //    SPEC-M21-增量.md §2.3：可负担性约束，接线方式跟 CsMomentum 完全一致——
+        //    `held` 是真实持仓（真实份额 > EPS），`is_affordable` 用 per-winner 预算 +
+        //    当日 close 判断新建一手是否够，两处调用同一份 `affordable_at_least_one_lot`
+        //    公式，避免重复实现。
+        let per_winner_weight = self.weight / self.top_k as f64;
+        let budget = ctx.equity * per_winner_weight;
+        let held: BTreeSet<Symbol> = ctx
+            .portfolio
+            .positions
+            .iter()
+            .filter(|(_, pos)| pos.shares > qb_core::EPS)
+            .map(|(s, _)| s.clone())
+            .collect();
+        let is_affordable = |symbol: &Symbol| -> bool {
+            ctx.bars
+                .get(symbol)
+                .is_some_and(|bar| affordable_at_least_one_lot(budget, bar.close, ctx.min_tradable_shares))
+        };
+
         let ranked: Vec<Symbol> = scored.iter().map(|(s, _)| s.clone()).collect();
         let winners = self.selector.select(
             &ranked,
-            self.top_k,
-            self.rank_buffer,
-            self.min_hold_days,
-            current_day,
+            SelectionParams {
+                top_k: self.top_k,
+                rank_buffer: self.rank_buffer,
+                min_hold_days: self.min_hold_days,
+                day_index: current_day,
+            },
+            &held,
+            is_affordable,
         );
 
         // 4.6. SPEC-M9-增量.md §2：只给真正入选（在 winners 里）的标的记因子归因——
@@ -233,8 +257,8 @@ impl Strategy for FactorCombo {
         }
 
         // 5. 全池广播：池 = states[0] 的 key 集合（曾经出现过 bar 的标的），语义与
-        //    CsMomentum 的"全池广播"完全一致（见该文件注释）。
-        let per_winner_weight = self.weight / self.top_k as f64;
+        //    CsMomentum 的"全池广播"完全一致（见该文件注释）。`per_winner_weight` 已在
+        //    上面 4.5 步算过（可负担性判定需要用它换算预算），这里直接复用。
         self.states[0]
             .keys()
             .map(|symbol| {
@@ -292,6 +316,7 @@ mod tests {
             bars,
             portfolio,
             equity: 1_000_000.0,
+            min_tradable_shares: 0.0,
         }
     }
 
