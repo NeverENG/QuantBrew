@@ -311,8 +311,12 @@ fn slice_for_candidate(
     }
 }
 
-pub fn walkforward_cmd(config_path: &Path, out: Option<&Path>) -> anyhow::Result<()> {
-    let cfg = config::load_config(config_path)
+pub fn walkforward_cmd(
+    config_path: &Path,
+    out: Option<&Path>,
+    set: &[String],
+) -> anyhow::Result<()> {
+    let cfg = config::load_config_with_overrides(config_path, set)
         .with_context(|| format!("加载配置 {} 失败", config_path.display()))?;
 
     validate::validate_walkforward_config(&cfg)

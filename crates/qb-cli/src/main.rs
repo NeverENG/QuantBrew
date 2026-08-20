@@ -4,12 +4,14 @@
 mod add_symbol;
 mod backtest;
 mod color;
+mod compare;
 mod config;
 mod evaluate;
 mod library;
 mod notify;
 mod paper;
 mod schema;
+mod set_override;
 mod significance;
 mod trades;
 mod validate;
@@ -65,9 +67,14 @@ enum Command {
     #[command(after_help = "示例：
   quantbrew run configs/momentum_10.toml --out report.json
   quantbrew run configs/momentum_10.toml --out report.json --library ./my_library
+  quantbrew run configs/momentum_10.toml --set engine.initial_cash=50000 --out r.json
 
 配置从哪抄：configs/ 目录下的既有文件都可以直接复制改造；配置字段/合法范围见
-`quantbrew schema`（机读 JSON Schema）与仓库根 README.md（人读的字段速查表）。")]
+`quantbrew schema`（机读 JSON Schema）与仓库根 README.md（人读的字段速查表）。
+`--set 点路径=值`（SPEC-M22-增量.md §1，可重复）：不用复制配置文件改一两个字段就跑，
+如 `--set engine.initial_cash=50000`；点路径按 TOML 结构寻址，数组用下标（如
+`walkforward.grid.0.lookback`，仅 `walkforward` 命令用得到）；值的类型由该字段在
+TOML 里已有的类型决定。")]
     Run {
         /// 配置文件路径（TOML，字段见 `quantbrew schema` 或 README.md）。
         config: PathBuf,
@@ -77,6 +84,11 @@ enum Command {
         /// 把这次运行追加进策略库（SPEC-M3-增量.md §3.5-A）；不传则行为与之前完全一致。
         #[arg(long)]
         library: Option<PathBuf>,
+        /// 覆盖配置里的某个点路径（如 `engine.initial_cash=50000`），可重复
+        /// （SPEC-M22-增量.md §1）。发生在 TOML 加载后、校验前；覆盖后的最终配置
+        /// 参与后续的参数指纹/策略库记录。
+        #[arg(long = "set", value_name = "点路径=值")]
+        set: Vec<String>,
     },
     /// 单独质检一份行情 CSV（含同目录下的公司行为事件文件，若存在）。
     #[command(after_help = "示例：
@@ -115,16 +127,21 @@ enum Command {
     /// walk-forward 样本外验证：滚动训练窗选参、测试窗验证，报告过拟合缺口与参数稳定性。
     #[command(after_help = "示例：
   quantbrew walkforward configs/momentum_10_walkforward.toml --out wf.json
+  quantbrew walkforward configs/momentum_10_walkforward.toml --set engine.initial_cash=100000
 
 配置需要 [walkforward] 块（train_days/test_days/warmup_days/metric/grid），不是
 [strategy] 块——候选参数全部来自 grid 数组，见 configs/momentum_10_walkforward.toml
-或 configs/TEMPLATE-注释版.toml 里的完整示例。")]
+或 configs/TEMPLATE-注释版.toml 里的完整示例。`--set 点路径=值`（可重复）同 `run`，
+见 `quantbrew run --help`。")]
     Walkforward {
         /// 配置文件路径（需要 `[walkforward]` 块，见上面的示例）。
         config: PathBuf,
         /// 把完整 walk-forward 报告 JSON 写到这个路径。
         #[arg(long)]
         out: Option<PathBuf>,
+        /// 覆盖配置里的某个点路径，可重复（同 `run --set`，SPEC-M22-增量.md §1）。
+        #[arg(long = "set", value_name = "点路径=值")]
+        set: Vec<String>,
     },
     /// A股模拟盘（Paper Trading，每日重放模式，SPEC-M6-增量.md）：init/step/status。
     #[command(after_help = "示例（完整流程）：
@@ -232,6 +249,27 @@ N/A（不是伪造成 0）；--paper 数据源会额外加载一次行情取最�
         #[arg(long)]
         json: bool,
     },
+    /// 两份报告并排对比 + Δ 列（SPEC-M22-增量.md §2）：自动识别 run report.json
+    /// 还是 walkforward 输出。
+    #[command(after_help = "示例：
+  quantbrew compare a.json b.json                  # 两份 run 的 report.json
+  quantbrew compare wf_a.json wf_b.json            # 两份 walkforward 输出
+  quantbrew compare a.json b.json --out diff.json  # 额外落一份结构化对比 JSON
+
+按结构特征自动识别输入类型（不靠文件名）：同时含 `strategy_metrics`/
+`benchmark_metrics` 视为 `run` 报告，同时含 `oos_metrics`/`windows` 视为
+`walkforward` 输出。两份输入类型必须一致，否则报错。老版本报告缺 `rejections_by_reason`
+等新字段时对应格子显示 `—`，不报错。只读消费两份 JSON，不修改它们；不传 `--out`
+则只打印终端表格，不落盘。")]
+    Compare {
+        /// 第一份报告 JSON 路径。
+        a: PathBuf,
+        /// 第二份报告 JSON 路径（跟 a 必须是同一种报告：都是 run 或都是 walkforward）。
+        b: PathBuf,
+        /// 把结构化对比结果写到这个路径（供 agent 消费），不传则只打印终端表格。
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -265,6 +303,11 @@ enum PaperAction {
     Init {
         /// 配置文件路径（需要 `[paper]` 块）。
         config: PathBuf,
+        /// 不支持——`paper` 是持续记账台账，临时覆盖配置会让台账与配置文件脱节形成
+        /// 静默漂移（SPEC-M22-增量.md §1）。接受这个参数只是为了在误用时给出清楚的
+        /// 结构化错误，而不是 clap 自己那句不带理由的"unexpected argument"。
+        #[arg(long = "set", hide = true, value_name = "点路径=值")]
+        set: Vec<String>,
     },
     /// 执行一次"收盘重跑 + 对账 + 追加台账"（SPEC-M6-增量.md §0 步骤 2~4）。
     Step {
@@ -278,12 +321,39 @@ enum PaperAction {
         /// `ledger.jsonl.bak`）。不是数据变化导致的对账失败，不要用这个参数掩盖问题。
         #[arg(long)]
         rebase: bool,
+        /// 不支持，同 `paper init --set`，见其文档。
+        #[arg(long = "set", hide = true, value_name = "点路径=值")]
+        set: Vec<String>,
     },
     /// 打印当前持仓/权益/待执行订单/历史摘要（纯读台账，不重跑引擎）。
     Status {
         /// 配置文件路径（需要 `[paper]` 块）。
         config: PathBuf,
+        /// 不支持，同 `paper init --set`，见其文档。
+        #[arg(long = "set", hide = true, value_name = "点路径=值")]
+        set: Vec<String>,
     },
+}
+
+/// `quantbrew paper` 的三个子动作明确不支持 `--set`（SPEC-M22-增量.md §1）：台账是
+/// 持续记账，临时覆盖配置会让台账与配置文件脱节，形成静默漂移，属违反对账纪律的
+/// 使用方式。三个子命令仍然在 clap 层接受这个参数（`hide = true`，不出现在
+/// `--help` 里），只是为了能在这里给出结构化、说明理由的拒绝——而不是让 clap 自己
+/// 报一句不带上下文的"unexpected argument '--set'"。
+fn reject_set_on_paper(set: &[String]) -> anyhow::Result<()> {
+    if set.is_empty() {
+        return Ok(());
+    }
+    Err(qb_core::ConfigError {
+        field: "--set".to_string(),
+        value: set.join(", "),
+        expected: "`quantbrew paper` 不支持 --set：台账是持续记账，临时覆盖配置会让\
+            台账与配置文件脱节、形成静默漂移，属违反对账纪律的使用方式；如果确实需要\
+            不同的参数，改配置文件本身，让台账如实反映所用的配置。--set 仅 `run`/\
+            `walkforward` 支持"
+            .to_string(),
+    }
+    .into())
 }
 
 fn main() -> ExitCode {
@@ -293,21 +363,27 @@ fn main() -> ExitCode {
             config,
             out,
             library,
-        } => run_cmd(&config, out.as_deref(), library.as_deref()),
+            set,
+        } => run_cmd(&config, out.as_deref(), library.as_deref(), &set),
         Command::Check { csv_path, lenient } => check_cmd(&csv_path, lenient),
         Command::Schema => schema_cmd(),
         Command::Library { dir } => library::library_cmd(&dir),
-        Command::Walkforward { config, out } => {
-            walkforward::walkforward_cmd(&config, out.as_deref())
+        Command::Walkforward { config, out, set } => {
+            walkforward::walkforward_cmd(&config, out.as_deref(), &set)
         }
         Command::Paper { action } => match action {
-            PaperAction::Init { config } => paper::init_cmd(&config),
+            PaperAction::Init { config, set } => {
+                reject_set_on_paper(&set).and_then(|()| paper::init_cmd(&config))
+            }
             PaperAction::Step {
                 config,
                 as_of,
                 rebase,
-            } => paper::step_cmd(&config, as_of, rebase),
-            PaperAction::Status { config } => paper::status_cmd(&config),
+                set,
+            } => reject_set_on_paper(&set).and_then(|()| paper::step_cmd(&config, as_of, rebase)),
+            PaperAction::Status { config, set } => {
+                reject_set_on_paper(&set).and_then(|()| paper::status_cmd(&config))
+            }
         },
         Command::AddSymbol {
             codes,
@@ -346,6 +422,7 @@ fn main() -> ExitCode {
             last,
             json,
         ),
+        Command::Compare { a, b, out } => compare::compare_cmd(&a, &b, out.as_deref()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -422,8 +499,9 @@ fn run_cmd(
     config_path: &std::path::Path,
     out: Option<&std::path::Path>,
     library: Option<&std::path::Path>,
+    set: &[String],
 ) -> anyhow::Result<()> {
-    let cfg = config::load_config(config_path)
+    let cfg = config::load_config_with_overrides(config_path, set)
         .with_context(|| format!("加载配置 {} 失败", config_path.display()))?;
 
     // 加载期校验（SPEC-M3-增量.md §3.5-B）：在碰任何数据/引擎之前，先确认整份配置本身

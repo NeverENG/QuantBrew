@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use anyhow::Context;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
@@ -212,19 +213,70 @@ pub struct WalkForwardConfig {
 /// （`toml` crate 自己的报错已经很清楚地指出行号/列号/期望类型，这里只是在那基础上
 /// 补一句"接下来去哪查字段定义"）。
 pub fn load_config(path: &std::path::Path) -> anyhow::Result<Config> {
-    let text = std::fs::read_to_string(path).map_err(|e| {
+    let text = read_config_text(path)?;
+    parse_config_text(&text, path)
+}
+
+fn read_config_text(path: &std::path::Path) -> anyhow::Result<String> {
+    std::fs::read_to_string(path).map_err(|e| {
         anyhow::anyhow!(
             "读取配置文件 {} 失败: {e}。下一步：确认路径拼写正确、且是相对于当前工作目录（不是仓库根目录）——\
             如果是从别的目录运行 `quantbrew`，试试改用绝对路径或加 `./` 前缀",
             path.display()
         )
-    })?;
-    let cfg: Config = toml::from_str(&text).map_err(|e| {
+    })
+}
+
+fn parse_config_text(text: &str, path: &std::path::Path) -> anyhow::Result<Config> {
+    toml::from_str(text).map_err(|e| {
         anyhow::anyhow!(
             "解析配置文件 {} 失败: {e}\n下一步：TOML 语法或字段类型不对（比如数字字段被写成了带引号的字符串）；\
             完整字段说明见 `quantbrew schema` 或 configs/TEMPLATE-注释版.toml",
             path.display()
         )
+    })
+}
+
+/// SPEC-M22-增量.md §1：`--set 点路径=值` 配置覆盖（仅 `run`/`walkforward` 使用；
+/// `paper` 明确不接这个参数，见 `main.rs` 的分发逻辑与该 SPEC 文档 §1 末尾理由）。
+///
+/// 覆盖的落点是"TOML 文本 -> 通用 `toml::Value` 树"这一步之后、"`toml::Value` 树 ->
+/// 类型化 `Config`"这一步之前：先把整份配置解析成不区分字段含义的通用树，按点路径
+/// 定位、覆盖叶子标量值（`set_override::apply_one`），再把覆盖后的树重新序列化回
+/// TOML 文本，喂给跟 [`load_config`] 完全相同的 [`parse_config_text`]。
+///
+/// 这个"绕经文本"的往返（而不是直接在 `toml::Value` 上调用 `Config::deserialize`）
+/// 是刻意的：保证"`--set` 出的配置"与"手工把文件里那一行改成同样内容"两条路径
+/// 最终喂给 `toml` crate 反序列化器的是同一个函数调用，不是两条各自独立、可能悄悄
+/// 分叉的解析逻辑（等价性验收，SPEC-M22-增量.md §4 第 2 条）。
+///
+/// 参数指纹（`library::write_to_library`）/校验（`validate::validate_config` 等）都
+/// 消费这里返回的 `Config`，覆盖已经生效在其中——不需要额外传递"这次被覆盖过"的
+/// 标记，指纹天然基于覆盖后的最终配置（CLAUDE.md 禁令 2：不额外加布尔参数表达这类
+/// 状态）。
+pub fn load_config_with_overrides(
+    path: &std::path::Path,
+    overrides: &[String],
+) -> anyhow::Result<Config> {
+    let text = read_config_text(path)?;
+    if overrides.is_empty() {
+        // 零回归：不传 `--set` 时，走跟 `load_config` 一模一样的路径（甚至没有多一次
+        // TOML 往返），行为与这个功能不存在时完全一致。
+        return parse_config_text(&text, path);
+    }
+
+    let mut value: toml::Value = text.parse().map_err(|e| {
+        anyhow::anyhow!(
+            "解析配置文件 {} 失败: {e}\n下一步：TOML 语法不对；完整字段说明见 `quantbrew schema` \
+            或 configs/TEMPLATE-注释版.toml",
+            path.display()
+        )
     })?;
-    Ok(cfg)
+
+    for raw in overrides {
+        crate::set_override::apply_one(&mut value, raw)?;
+    }
+
+    let overridden_text = toml::to_string(&value).context("重新序列化 --set 覆盖后的配置失败")?;
+    parse_config_text(&overridden_text, path)
 }
