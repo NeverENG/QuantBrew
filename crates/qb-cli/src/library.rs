@@ -525,6 +525,7 @@ mod tests {
                 alpha: None,
                 beta: None,
                 monthly_returns: vec![],
+                total_cash_interest: 0.0,
             },
             report_path: PathBuf::from("/tmp/report.json"),
         }

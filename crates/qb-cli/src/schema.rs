@@ -45,7 +45,13 @@ pub const SCHEMA_JSON: &str = r##"{
       "properties": {
         "initial_cash": { "type": "number", "exclusiveMinimum": 0 },
         "rules": { "type": "string", "enum": ["ashare", "crypto"] },
-        "slippage_bps": { "type": "number", "minimum": 0, "default": 0 }
+        "slippage_bps": { "type": "number", "minimum": 0, "default": 0 },
+        "cash_yield_annual_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20,
+          "description": "M25 闲置现金收益建模，可选：现金按日利率计息，daily = cash × (annual_pct/100) / 252（252 交易日年化约定）。只对正现金计息。缺省 = 不计息（与不配置这一项完全等价，零回归）。合法范围 [0,20]（防止手滑把百分比意图打成十进制小数，如误填 150）。"
+        }
       }
     },
     "cost": {
@@ -344,6 +350,19 @@ mod tests {
                 .as_f64()
                 .unwrap(),
             crate::validate::MIN_NONNEGATIVE
+        );
+        // --- M25：engine.cash_yield_annual_pct 绑定 ---
+        assert_eq!(
+            schema["properties"]["engine"]["properties"]["cash_yield_annual_pct"]["minimum"]
+                .as_f64()
+                .unwrap(),
+            crate::validate::CASH_YIELD_ANNUAL_PCT_MIN_INCLUSIVE
+        );
+        assert_eq!(
+            schema["properties"]["engine"]["properties"]["cash_yield_annual_pct"]["maximum"]
+                .as_f64()
+                .unwrap(),
+            crate::validate::CASH_YIELD_ANNUAL_PCT_MAX_INCLUSIVE
         );
 
         let strategy_props = &schema["definitions"]["strategyConfig"]["properties"];

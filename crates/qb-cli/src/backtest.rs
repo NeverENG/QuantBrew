@@ -93,6 +93,10 @@ pub fn run_backtest(
         impact_k: cfg.cost.impact_k,
         cap_bps: cfg.cost.impact_cap_bps,
     });
+    // M25：`cash_yield_annual_pct` 不配（缺省 `None`）时按 0.0 装配——`Engine` 内部
+    // `cash_yield_annual_pct<=0.0` 恒不产生利息，这里始终调用（不用 `if let Some`
+    // 门控），跟上面 `with_impact_config` 同样的"无状态标量、数值退化即无操作"设计。
+    engine = engine.with_cash_yield_annual_pct(cfg.engine.cash_yield_annual_pct.unwrap_or(0.0));
     // SPEC-M5-增量.md §3 + coordinator 裁决（M5 收尾）：`[risk]` 默认只作用于
     // `[strategy]`——基准的存在意义是"什么都不做的参照系"，被熔断后永久空仓的基准
     // （`equal_weight_hold`/`buy_and_hold` 这类一次性策略清仓后不会重新入场）会失去
@@ -127,6 +131,7 @@ pub fn run_backtest(
         pending_orders: out.pending_orders,
         attribution: out.attribution,
         rebalance_weight_checks: out.rebalance_weight_checks,
+        total_cash_interest: out.total_cash_interest,
     })
 }
 

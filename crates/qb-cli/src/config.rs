@@ -95,6 +95,14 @@ pub struct EngineConfig {
     pub rules: String,
     #[serde(default)]
     pub slippage_bps: f64,
+    /// 闲置现金收益建模（M25，用户裁决"可以优化"）：现金按日利率计息，
+    /// `daily = cash × (annual_pct/100) / 252`（年化转日化用 252 交易日约定，跟
+    /// `qb_report` 计算年化收益/Sharpe 用的是同一惯例）。只对正现金计息。缺省
+    /// `None` = 不计息，等价于显式配 `0.0`——现状零回归。合法范围 `[0, 20]`（含），
+    /// 校验见 `crate::validate`：防止手滑把百分比意图（如"1.5%"）打成十进制小数
+    /// （如误填 `150`）。
+    #[serde(default)]
+    pub cash_yield_annual_pct: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]

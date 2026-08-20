@@ -21,6 +21,12 @@ pub const INITIAL_CASH_MIN_EXCLUSIVE: f64 = 0.0;
 /// 复用同一个常量值（裁量决定，见回报里的裁量决定清单）。
 pub const MIN_NONNEGATIVE: f64 = 0.0;
 
+/// `engine.cash_yield_annual_pct` 的合法范围（M25，含两端）：0 是"不计息"（跟不配置
+/// 这个字段等价），20 是上界——防止手滑把百分比意图（如"年化 1.5%"）打成十进制小数
+/// （如误填 150），现实里现金活期/货基收益率远到不了 20% 年化。
+pub const CASH_YIELD_ANNUAL_PCT_MIN_INCLUSIVE: f64 = 0.0;
+pub const CASH_YIELD_ANNUAL_PCT_MAX_INCLUSIVE: f64 = 20.0;
+
 /// `[walkforward].train_days` 下界（SPEC-M4-增量.md §3）。
 pub const MIN_TRAIN_DAYS: usize = 126;
 /// `[walkforward].test_days` 下界，同时也是"末尾窗口至少保留多少天才不丢弃"的门槛
@@ -75,6 +81,19 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
             field: "cost.impact_cap_bps".to_string(),
             value: "<missing>".to_string(),
             expected: "cost.impact_k > 0 时必须显式设置 impact_cap_bps（防止无上限的冲击滑点在小票+大单场景下产生离谱数字）".to_string(),
+        });
+    }
+
+    if let Some(pct) = cfg.engine.cash_yield_annual_pct
+        && !(CASH_YIELD_ANNUAL_PCT_MIN_INCLUSIVE..=CASH_YIELD_ANNUAL_PCT_MAX_INCLUSIVE)
+            .contains(&pct)
+    {
+        return Err(ConfigError {
+            field: "engine.cash_yield_annual_pct".to_string(),
+            value: pct.to_string(),
+            expected: format!(
+                "[{CASH_YIELD_ANNUAL_PCT_MIN_INCLUSIVE}, {CASH_YIELD_ANNUAL_PCT_MAX_INCLUSIVE}]"
+            ),
         });
     }
 
@@ -592,6 +611,7 @@ mod tests {
                 initial_cash: 100_000.0,
                 rules: "ashare".to_string(),
                 slippage_bps: 2.0,
+                cash_yield_annual_pct: None,
             },
             cost: CostConfig {
                 commission_bps: 2.5,
@@ -766,6 +786,40 @@ mod tests {
         cfg.engine.slippage_bps = -1.0;
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "engine.slippage_bps");
+    }
+
+    // --- M25：engine.cash_yield_annual_pct 校验 ---
+
+    #[test]
+    fn cash_yield_annual_pct_absent_is_zero_regression() {
+        let cfg = base_config();
+        assert!(cfg.engine.cash_yield_annual_pct.is_none());
+        assert!(validate_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn negative_cash_yield_annual_pct_is_rejected() {
+        let mut cfg = base_config();
+        cfg.engine.cash_yield_annual_pct = Some(-0.1);
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "engine.cash_yield_annual_pct");
+    }
+
+    #[test]
+    fn cash_yield_annual_pct_above_max_is_rejected() {
+        let mut cfg = base_config();
+        cfg.engine.cash_yield_annual_pct = Some(20.1);
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "engine.cash_yield_annual_pct");
+    }
+
+    #[test]
+    fn cash_yield_annual_pct_boundary_values_are_accepted() {
+        let mut cfg = base_config();
+        cfg.engine.cash_yield_annual_pct = Some(CASH_YIELD_ANNUAL_PCT_MIN_INCLUSIVE);
+        assert!(validate_config(&cfg).is_ok(), "下界 0 本身应该合法");
+        cfg.engine.cash_yield_annual_pct = Some(CASH_YIELD_ANNUAL_PCT_MAX_INCLUSIVE);
+        assert!(validate_config(&cfg).is_ok(), "上界 20 本身应该合法");
     }
 
     #[test]

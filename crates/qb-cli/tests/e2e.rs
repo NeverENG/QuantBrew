@@ -53,6 +53,7 @@ fn run_pipeline() -> String {
         pending_orders: strat_out.pending_orders,
         attribution: strat_out.attribution,
         rebalance_weight_checks: strat_out.rebalance_weight_checks,
+        total_cash_interest: strat_out.total_cash_interest,
     };
 
     let mut benchmark = BuyAndHold::new(1.0).unwrap();
@@ -75,6 +76,7 @@ fn run_pipeline() -> String {
         pending_orders: bench_out.pending_orders,
         attribution: bench_out.attribution,
         rebalance_weight_checks: bench_out.rebalance_weight_checks,
+        total_cash_interest: bench_out.total_cash_interest,
     };
 
     let report = build_report(&strat_result, &bench_result);

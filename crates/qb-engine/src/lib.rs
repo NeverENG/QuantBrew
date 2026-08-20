@@ -28,6 +28,11 @@ use qb_core::{
 };
 use qb_data::MarketData;
 
+/// M25：年化转日化的交易日约定，跟 `qb_report` 里 Sharpe/年化收益等指标用的
+/// 252 是同一个惯例常数（各自独立定义，两个 crate 之间没有依赖关系去共享同一个
+/// 常量，但数值上刻意保持一致）。
+const TRADING_DAYS_PER_YEAR: f64 = 252.0;
+
 /// `Engine::run` 内部记账用：某一天的信号广播出的目标权重（`target_weight>0` 的那些
 /// 条目），等到下一次循环迭代（T+1 开盘撮合完那批订单之后）才能算出对应的
 /// `actual_weight_sum`，凑成一条 [`RebalanceWeightCheck`]（SPEC-M23-增量.md §4/§6）。
@@ -80,6 +85,10 @@ pub struct EngineOutput {
     /// 产出对应的记录，理由同 `pending_orders` 的文档：那批目标从未真正走到"实际成交
     /// 后"这一步，没有 `actual_weight_sum` 可算。
     pub rebalance_weight_checks: Vec<RebalanceWeightCheck>,
+    /// M25（闲置现金收益建模）：全程累计的现金利息（元，绝对金额）。`cash_yield_annual_pct`
+    /// 不配置（或配 0）时恒为 `0.0`——见 `Engine::with_cash_yield_annual_pct` 的文档，
+    /// 这不是两条代码路径，是同一公式在利率为 0 时数学上恒零。
+    pub total_cash_interest: f64,
 }
 
 pub struct Engine<'a> {
@@ -92,7 +101,12 @@ pub struct Engine<'a> {
     /// 被调用、内部状态照常更新），但当天产生的信号在**引擎层**被丢弃——不转换成订单、
     /// 不生成成交——而不是要求每个策略自己实现"忽略预热期"；这样任何策略都天然享受
     /// 预热，不需要策略层特判。权益/持仓曲线也只从 `d` 当天开始记录（`d` 当天必然是
-    /// `initial_cash` + 空持仓，因为预热期从未真正交易过）。
+    /// `initial_cash` + 空持仓，因为预热期从未真正交易过——这条不变量在
+    /// `cash_yield_annual_pct<=0.0`（不启用 M25 计息，现状）时精确成立；启用计息后，
+    /// `d` 不是预热日，计息在当天权益快照之前生效，所以第一条记录会是
+    /// `initial_cash × (1+daily_rate)`，含 `d` 这一天的利息，不再是恰好等于
+    /// `initial_cash`——见 `with_cash_yield_annual_pct` 文档与
+    /// `cash_interest_does_not_accrue_during_warmup` 测试）。
     trade_start_date: Option<NaiveDate>,
     /// SPEC-M5-增量.md §3（风控叠加层）。`None` = 无叠加层，现行为，全部既有测试
     /// 零回归——见 `with_risk_config`。只存配置（`RiskConfig` 是 `Copy`），真正带
@@ -108,6 +122,11 @@ pub struct Engine<'a> {
     /// 文档，这不是"有/无冲击滑点"两条分支，是同一公式在 `impact_k=0` 时数学上
     /// 恒零，`execute_order` 永远走同一行代码。
     impact: ImpactConfig,
+    /// M25（闲置现金收益建模，用户裁决"可以优化"）：现金年化计息率（百分比，如 1.5
+    /// 表示 1.5%）。跟 `impact`/`ImpactConfig` 同一种设计——无状态标量、`0.0` 时数学上
+    /// 恒不产生利息，不是"有/无计息"两条分支，`run()` 里永远走同一行代码
+    /// （`with_cash_yield_annual_pct` 的文档有完整语义说明）。
+    cash_yield_annual_pct: f64,
 }
 
 impl<'a> Engine<'a> {
@@ -126,6 +145,7 @@ impl<'a> Engine<'a> {
             risk: None,
             exit: None,
             impact: ImpactConfig::default(),
+            cash_yield_annual_pct: 0.0,
         }
     }
 
@@ -163,6 +183,23 @@ impl<'a> Engine<'a> {
         self
     }
 
+    /// 装配闲置现金年化计息率（M25）。建造者式方法，跟 `with_impact_config` 同样的
+    /// "无条件调用、数值上自然退化为无操作"设计：不调用这个方法的既有调用点
+    /// `self.cash_yield_annual_pct` 恒为 `0.0`，`run()` 里算出的每日利息恒为 `0.0`，
+    /// 行为逐字节不变。
+    ///
+    /// 语义（对齐 `qb-cli::config::EngineConfig::cash_yield_annual_pct` 的配置层文档）：
+    /// `pct` 是年化百分比（如 `1.5` 表示年化 1.5%），每个交易日日终按
+    /// `daily = cash × (pct/100) / 252`（252 交易日年化约定）计息，只对正现金计息，
+    /// 利息累加进 `Portfolio.cash`。计息发生在撮合（步骤 1）与公司行动（步骤 0）
+    /// 之后、当日权益计算（步骤 3）之前，保证当日 `equity_curve`/`cash_curve` 都已
+    /// 包含这笔利息；预热期（`is_warmup`）内不计息——预热期的账户状态契约是"恒为
+    /// `initial_cash`+空持仓"（见 `trade_start_date` 字段文档），计息会打破这条契约。
+    pub fn with_cash_yield_annual_pct(mut self, pct: f64) -> Self {
+        self.cash_yield_annual_pct = pct;
+        self
+    }
+
     /// 按日推进的同步循环（SPEC §4，SPEC-M2-增量.md v2 §3 新增第 0 步，
     /// SPEC-M4-增量.md §5 新增预热期语义）：
     /// 0. 开盘撮合之前处理当日公司行为事件（按开盘前持仓：现金分红入账 + 送转调整股数）；
@@ -195,6 +232,7 @@ impl<'a> Engine<'a> {
         let mut holdings_curve = Vec::new();
         let mut rebalance_weight_checks = Vec::new();
         let mut pending_weight_target: Option<PendingRebalanceTarget> = None;
+        let mut total_cash_interest = 0.0;
 
         for &date in self.data.dates() {
             let is_warmup = self.trade_start_date.is_some_and(|tsd| date < tsd);
@@ -258,6 +296,21 @@ impl<'a> Engine<'a> {
             // --- 2. 日终：所有持仓 sellable = shares（隔夜解锁） ---
             for pos in portfolio.positions.values_mut() {
                 pos.sellable = pos.shares;
+            }
+
+            // --- 2.5 现金计息（M25，闲置现金收益建模）：必须在撮合（步骤 1）之后、
+            //     权益计算（步骤 3）之前，保证当日 equity/cash_curve 已经含这笔利息
+            //     （`with_cash_yield_annual_pct` 文档的契约）。预热期不计息——预热期
+            //     账户状态恒为 `initial_cash`+空持仓这条契约（见 `trade_start_date`
+            //     字段文档）不能被计息打破。只对正现金计息（负现金理论上不该发生，
+            //     账务守恒 property 测试断言逐日 cash>=0，这里仍防御性地不产生负利息）。
+            //     `cash_yield_annual_pct<=0.0` 时恒不计息，是同一公式的数学退化，不是
+            //     单独的分支判断被跳过。
+            if !is_warmup && self.cash_yield_annual_pct > 0.0 && portfolio.cash > 0.0 {
+                let daily_rate = self.cash_yield_annual_pct / 100.0 / TRADING_DAYS_PER_YEAR;
+                let interest = portfolio.cash * daily_rate;
+                portfolio.cash += interest;
+                total_cash_interest += interest;
             }
 
             // --- 3. 收盘：构造 Ctx，问策略要信号——策略/算子无论是否在预热期都正常调用
@@ -367,7 +420,10 @@ impl<'a> Engine<'a> {
             // --- 4. 快照：预热期内不记录，曲线从 trade_start_date 当天开始
             //     （SPEC-M4 §5 第 1 条："权益曲线自 trade_start_date 起以初始资金开始
             //     记录"——第一条记录必然是 initial_cash + 空持仓，因为预热期从未真正
-            //     交易过，这里不需要特殊赋值，自然成立）。
+            //     交易过，这里不需要特殊赋值，自然成立；这条不变量在不启用 M25 计息
+            //     `cash_yield_annual_pct<=0.0` 时精确成立——启用计息后 trade_start_date
+            //     当天已经不是预热日，上面步骤 2.5 的计息在这条快照之前生效，第一条
+            //     记录会含当天一天的利息，见 `trade_start_date` 字段文档的补充说明）。
             if !is_warmup {
                 equity_curve.push((date, equity));
                 cash_curve.push((date, portfolio.cash));
@@ -391,6 +447,7 @@ impl<'a> Engine<'a> {
             pending_orders: pending,
             attribution: strategy.attribution(),
             rebalance_weight_checks,
+            total_cash_interest,
         }
     }
 

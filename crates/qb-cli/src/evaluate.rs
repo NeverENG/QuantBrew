@@ -247,6 +247,7 @@ fn evaluation_battery_config(code: &str) -> Config {
             initial_cash: 1_000_000.0,
             rules: "ashare".to_string(),
             slippage_bps: 2.0,
+            cash_yield_annual_pct: None,
         },
         cost: CostConfig {
             commission_bps: 2.5,

@@ -55,6 +55,10 @@ pub struct RunResult {
     /// `qb_engine::EngineOutput::rebalance_weight_checks`。对全部策略统一生效，不区分
     /// sizing_kind——只要该次回测发生过至少一次带正权重信号的再平衡，就会非空。
     pub rebalance_weight_checks: Vec<RebalanceWeightCheck>,
+    /// M25（闲置现金收益建模）：全程累计的现金利息（元，绝对金额）。来自
+    /// `qb_engine::EngineOutput::total_cash_interest`。不配置
+    /// `engine.cash_yield_annual_pct`（或配 0）时恒为 `0.0`，零回归。
+    pub total_cash_interest: f64,
 }
 
 /// 绩效指标。Sharpe/Calmar 在分母为 0 时用 `None`（JSON 显式 `null`），不产生 Inf/NaN
@@ -128,6 +132,23 @@ pub struct Metrics {
     /// 月度收益表（SPEC-M5.5-打磨.md §3）：只进 JSON，终端不打印（避免表格过宽）。
     /// 每个月的收益率 = 月末权益/月初权益(=上月末权益，第一个月是 initial_cash) − 1。
     pub monthly_returns: Vec<MonthlyReturn>,
+    /// M25（闲置现金收益建模，用户裁决"可以优化"）：累计现金利息（元，绝对金额，跟
+    /// `total_fees` 同一种"费用类汇总"口径，只是符号相反——利息是收入不是支出）。
+    /// 直接取自 `RunResult::total_cash_interest`（引擎侧唯一计算来源，这里不重算）。
+    /// `skip_serializing_if`/`default`：不配置 `engine.cash_yield_annual_pct`（或配 0）
+    /// 时恒为 `0.0`，序列化时整个 key 都不出现在 report.json 里——保证"不启用这项
+    /// 功能时 report.json 逐字节不变"（零回归红线），跟 M5 `risk_events`/M24
+    /// `exit_events` 的先例同一个理由（见 `Report` 结构体那几个字段的文档注释）。
+    /// `default` 补 `Deserialize` 侧缺省值，读老版本 report.json（没有这个字段）时
+    /// 不会因为多出的必填字段报错。
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub total_cash_interest: f64,
+}
+
+/// `Metrics::total_cash_interest` 的 `skip_serializing_if` 谓词：浮点数没有内建的
+/// `is_zero`（不像 `Vec::is_empty` 是标准库现成方法），这里补一个同名风格的小函数。
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// 单个月份的收益率（`Metrics::monthly_returns` 的元素）。
@@ -250,6 +271,7 @@ pub fn compute_metrics(result: &RunResult) -> Metrics {
         alpha: None,
         beta: None,
         monthly_returns,
+        total_cash_interest: result.total_cash_interest,
     }
 }
 

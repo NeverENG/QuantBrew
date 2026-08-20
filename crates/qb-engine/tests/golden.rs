@@ -1382,3 +1382,158 @@ fn golden_impact_slippage_is_capped_when_configured() {
         fill.price
     );
 }
+
+// ============================================================================
+// M25（闲置现金收益建模）黄金测试
+// ============================================================================
+
+/// 固定现金、全程不交易，20 个交易日的复利手算（SPEC 无独立文档，任务书里的验收
+/// 条款#6"数值测试：固定现金无交易场景手算 N 日复利与引擎输出比对到 1e-9"）。
+///
+/// 参数：initial_cash = 10,000.00，cash_yield_annual_pct = 1.5（年化 1.5%），
+/// daily_rate = 1.5/100/252 = 0.00005952380952380952...（252 交易日年化约定，
+/// `Engine::with_cash_yield_annual_pct` 文档里的公式）。策略全程不发出任何信号
+/// （空 schedule 的 `ScriptedStrategy`），所以现金恒等于全部权益，每个交易日日终都
+/// 按 `cash *= 1 + daily_rate` 复利一次——20 天后收盘的闭式解是
+/// `cash_20 = cash_0 × (1+daily_rate)^20`，这里独立按这个闭式公式重新算一遍
+/// （不是照抄 `qb_engine::Engine::run` 步骤 2.5 的迭代实现），跟引擎输出比对到 1e-9。
+#[test]
+fn golden_cash_interest_compounds_daily_on_idle_cash_with_no_trading() {
+    let symbol = Symbol::from("IDLE");
+    let n_days: u32 = 20;
+    let bars: Vec<Bar> = (1..=n_days)
+        .map(|day| bar(d(day), 10.00, 10.00, 10.00, 10.00))
+        .collect();
+    let mut raw = BTreeMap::new();
+    raw.insert(symbol, bars);
+    let market_data = qb_data::MarketData::from_series(raw);
+
+    // 空 schedule：策略全程不发出任何信号，引擎永远不会生成任何订单/成交——
+    // "固定现金无交易"场景最直接的构造方式，现金曲线只受计息影响。
+    let mut strategy = ScriptedStrategy::new("golden-cash-interest", vec![]);
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    let initial_cash = 10_000.00;
+    let annual_pct = 1.5;
+    let engine = Engine::new(&market_data, rules, cost, 0.0).with_cash_yield_annual_pct(annual_pct);
+    let out = engine.run(&mut strategy, initial_cash);
+
+    let daily_rate = annual_pct / 100.0 / 252.0;
+    let expected_cash = initial_cash * (1.0 + daily_rate).powi(n_days as i32);
+    let expected_interest = expected_cash - initial_cash;
+
+    assert!(
+        out.fills.is_empty(),
+        "本场景不应产生任何成交: {:?}",
+        out.fills
+    );
+    assert_eq!(out.equity_curve.len(), n_days as usize);
+    assert!(
+        (out.final_portfolio.cash - expected_cash).abs() < 1e-9,
+        "复利手算期末现金应为 {expected_cash}，got {}",
+        out.final_portfolio.cash
+    );
+    assert!(
+        (out.equity_curve.last().unwrap().1 - expected_cash).abs() < 1e-9,
+        "期末权益应等于期末现金（无持仓）：{expected_cash}，got {}",
+        out.equity_curve.last().unwrap().1
+    );
+    assert!(
+        (out.total_cash_interest - expected_interest).abs() < 1e-9,
+        "累计利息应为 {expected_interest}，got {}",
+        out.total_cash_interest
+    );
+    // 权益曲线应逐日严格递增（利息恒为正、无任何其它现金流入/流出）。
+    for w in out.equity_curve.windows(2) {
+        assert!(
+            w[1].1 > w[0].1,
+            "闲置现金计息应让权益逐日严格递增: {:?} -> {:?}",
+            w[0],
+            w[1]
+        );
+    }
+}
+
+/// 不配置 `cash_yield_annual_pct`（即不调用 `with_cash_yield_annual_pct`）时，累计利息
+/// 恒为 0——这是"数值上恒为无操作"这一设计的直接验证（跟 `ImpactConfig::default()`
+/// 恒不产生冲击滑点是同一种保证）。
+#[test]
+fn cash_interest_is_zero_when_not_configured() {
+    let symbol = Symbol::from("NOYIELD");
+    let bars = vec![
+        bar(d(1), 10.00, 10.00, 10.00, 10.00),
+        bar(d(2), 10.00, 10.00, 10.00, 10.00),
+    ];
+    let mut raw = BTreeMap::new();
+    raw.insert(symbol, bars);
+    let market_data = qb_data::MarketData::from_series(raw);
+
+    let mut strategy = ScriptedStrategy::new("golden-no-yield", vec![]);
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    let initial_cash = 10_000.00;
+    let engine = Engine::new(&market_data, rules, cost, 0.0);
+    let out = engine.run(&mut strategy, initial_cash);
+
+    assert_eq!(out.total_cash_interest, 0.0);
+    for (_, equity) in &out.equity_curve {
+        assert_eq!(*equity, initial_cash, "不计息时权益应全程恒为 initial_cash");
+    }
+}
+
+/// 预热期内不计息（`Engine::with_cash_yield_annual_pct` 文档：预热期账户状态恒为
+/// "initial_cash + 空持仓"的既有契约不能被计息悄悄打破）。4 根 bar，
+/// `trade_start_date = d(3)`：d1/d2 是预热期，d3/d4 是"真正交易"的两天。
+///
+/// 如果预热期真的偷偷计了息，d3 当天的现金会是
+/// `initial_cash × (1+daily_rate)^3`（3 天累计）；本测试断言 d3 当天现金恰好是
+/// `initial_cash × (1+daily_rate)^1`（只有 d3 这一天的利息），证明 d1/d2 两天
+/// 全程没有产生任何利息——不是"利息被计算了但没记录进曲线"，是"预热期根本没有
+/// 计息这个动作发生过"。
+#[test]
+fn cash_interest_does_not_accrue_during_warmup() {
+    let symbol = Symbol::from("WARMUP");
+    let bars = vec![
+        bar(d(1), 10.00, 10.00, 10.00, 10.00),
+        bar(d(2), 10.00, 10.00, 10.00, 10.00),
+        bar(d(3), 10.00, 10.00, 10.00, 10.00),
+        bar(d(4), 10.00, 10.00, 10.00, 10.00),
+    ];
+    let mut raw = BTreeMap::new();
+    raw.insert(symbol, bars);
+    let market_data = qb_data::MarketData::from_series(raw);
+
+    let mut strategy = ScriptedStrategy::new("golden-warmup-no-interest", vec![]);
+    let rules = Box::new(AShareRules::default());
+    let cost = Box::new(AShareCost::default());
+    let initial_cash = 10_000.00;
+    let annual_pct = 1.5;
+    let engine = Engine::new(&market_data, rules, cost, 0.0)
+        .with_cash_yield_annual_pct(annual_pct)
+        .with_trade_start_date(d(3));
+    let out = engine.run(&mut strategy, initial_cash);
+
+    let daily_rate = annual_pct / 100.0 / 252.0;
+    let expected_d3 = initial_cash * (1.0 + daily_rate).powi(1);
+    let expected_d4 = initial_cash * (1.0 + daily_rate).powi(2);
+
+    assert_eq!(
+        out.equity_curve.len(),
+        2,
+        "预热期(d1,d2)不记录曲线，只有 d3/d4 两条: {:?}",
+        out.equity_curve
+    );
+    assert_eq!(out.equity_curve[0].0, d(3));
+    assert!(
+        (out.equity_curve[0].1 - expected_d3).abs() < 1e-9,
+        "d3 当天现金应只含 d3 这一天的利息（{expected_d3}），如果预热期偷偷计了息 \
+         这里会是 initial_cash×(1+r)^3，got {}",
+        out.equity_curve[0].1
+    );
+    assert_eq!(out.equity_curve[1].0, d(4));
+    assert!(
+        (out.equity_curve[1].1 - expected_d4).abs() < 1e-9,
+        "d4 当天现金应是 d3/d4 两天复利（{expected_d4}），got {}",
+        out.equity_curve[1].1
+    );
+}
