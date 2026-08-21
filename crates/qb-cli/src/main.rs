@@ -607,9 +607,32 @@ fn run_cmd(
     // 数据上跑——`BuyAndHold`/`EqualWeightHold` 这类策略对 `ctx.bars` 里出现的*每个*
     // 标的都会发信号（SPEC §6 澄清的既有语义），复用全宇宙市场数据会让基准变成"买光
     // 整个市场"而不是"买这一个基准"。所以基准要单独装配一份只含这一个标的的市场
-    // 数据。`files` 模式沿用现状：基准与策略共用同一份市场数据（`None` 分支）。
+    // 数据。`files` 模式原先沿用现状：基准与策略共用同一份市场数据（`None` 分支）；
+    // #26 amihud 复测任务书第一步扩展：files 模式下 `[benchmark].symbol` 设置时，同样单独
+    // 装配一份只含这一个标的的市场数据（`validate::validate_benchmark_symbol` 已经
+    // 确认过这个标的在 `data.files` 里、且 `benchmark.kind == "buy_and_hold"`）。
+    // 未设置 `symbol` 时 = 现状零回归（`None` 分支，跟 universe 模式引入之前完全一样）。
     let universe_benchmark_data: Option<qb_data::MarketData> = match cfg.data.mode {
-        config::DataMode::Files => None,
+        config::DataMode::Files => match &cfg.benchmark.symbol {
+            None => None,
+            Some(sym) => {
+                let files: BTreeMap<Symbol, PathBuf> = cfg
+                    .data
+                    .files
+                    .iter()
+                    .map(|(s, p)| (Symbol::from(s.clone()), p.clone()))
+                    .collect();
+                println!(
+                    "对照A基准：{sym} 买入持有（files 模式单标的基准，#26 amihud 复测任务书第一步；\
+                    单独装配、不复用策略侧的多标的市场数据）。"
+                );
+                Some(backtest::load_single_symbol_market_data(
+                    &files,
+                    sym,
+                    cfg.data.sanity.as_ref(),
+                )?)
+            }
+        },
         config::DataMode::Universe => {
             let data_dir = cfg
                 .data

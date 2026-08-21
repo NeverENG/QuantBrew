@@ -218,6 +218,22 @@ pub struct StrategyConfig {
     /// 估计窗口（日收益率样本数）。
     #[serde(default)]
     pub sizing_lookback: Option<usize>,
+    /// 仅 `[benchmark]` 且 `data.mode = "files"` 时有意义（#26 amihud 复测任务书
+    /// 第一步）：设置后，基准单独装配一份"只含这一个标的"的 `MarketData` 跑
+    /// `buy_and_hold`，不再复用策略侧的（可能是多标的的）market data——跟 universe
+    /// 模式下 `UNIVERSE_DEFAULT_BENCHMARK_SYMBOL` 的单标的基准装配是同一个思路（见
+    /// `main.rs`/`walkforward.rs` 的 `benchmark_market_data` 构造，复用
+    /// `backtest::load_single_symbol_market_data`）。原因：`BuyAndHold`/
+    /// `EqualWeightHold` 这类策略对 `ctx.bars` 里出现的*每个*标的都会发信号
+    /// （SPEC §6 澄清的既有语义），基准如果复用策略侧的多标的 market data 就会变成
+    /// "买光整个池子"而不是"买这一个指定标的"。未设置（`None`，缺省）时 = 现状零
+    /// 回归：基准仍与策略共用同一份 market data。设置时 `kind` 必须是
+    /// `"buy_and_hold"`（校验见 `validate::validate_common`）；`data.mode =
+    /// "universe"` 下不支持这个字段（那边已经有自己的单标的基准装配，见
+    /// `UNIVERSE_DEFAULT_BENCHMARK_SYMBOL`），且这个标的必须是 `[data.files]` 里已
+    /// 声明过的品种之一。
+    #[serde(default)]
+    pub symbol: Option<String>,
 }
 
 /// `[[strategy.factors]]` 的一项（SPEC-M5-增量.md §2）：`name` ∈ 因子注册表

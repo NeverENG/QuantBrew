@@ -132,9 +132,81 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
         validate_significance_config(sig)?;
     }
 
+    validate_benchmark_symbol(cfg)?;
+
     let symbol_count = cfg.data.files.len();
     build_strategy(&cfg.benchmark, "benchmark", symbol_count)?;
 
+    Ok(())
+}
+
+/// `[benchmark].symbol`（#26 amihud 复测任务书第一步）：files 模式下单标的基准装配
+/// （main.rs/walkforward.rs 用它单独装配一份"只含这一个标的"的 `MarketData` 跑
+/// `buy_and_hold`，见 `config::StrategyConfig::symbol` 的文档）。
+///
+/// 这里检查全部三条冲突规则，**故意不下沉到 `build_strategy`**（那个函数在真实回测
+/// 时也被 `run_backtest` 复用来构造每个窗口/候选的 `Strategy` 实例，传的 `role`
+/// 参数在那种场景下是任意调试标签、不是"这是不是 `[benchmark]`"的策略层判断依据——
+/// 见 `build_strategy` 文档里记录的真实教训：如果在那里按 `role != "benchmark"`
+/// 拒绝，会在 walk-forward 每个窗口真实跑基准时把自己合法的 `[benchmark]` 也拒了）：
+/// 1. `kind` 必须是 `"buy_and_hold"`（不是这个 kind 时单独装配的单标的 `MarketData`
+///    对 `equal_weight_hold` 等策略而言"能构造但无意义"，跟 universe 模式下同一类
+///    理由一致）。
+/// 2. `data.mode = "files"` 时，给出的标的必须是 `[data.files]` 里已经声明过的
+///    品种之一（否则会一路跑到"文件不存在"这种不知所云的报错）。
+/// 3. `data.mode = "universe"` 时不支持这个字段（那边已经有自己固定的单标的基准
+///    装配，见 `config::UNIVERSE_DEFAULT_BENCHMARK_SYMBOL`）。
+fn validate_benchmark_symbol(cfg: &Config) -> Result<(), ConfigError> {
+    let Some(sym) = &cfg.benchmark.symbol else {
+        return Ok(());
+    };
+    if cfg.benchmark.kind != "buy_and_hold" {
+        return Err(ConfigError {
+            field: "benchmark.symbol".to_string(),
+            value: sym.clone(),
+            expected: "仅 benchmark.kind = \"buy_and_hold\" 时才能设置 symbol".to_string(),
+        });
+    }
+    match cfg.data.mode {
+        crate::config::DataMode::Files => {
+            if !cfg.data.files.contains_key(sym) {
+                return Err(ConfigError {
+                    field: "benchmark.symbol".to_string(),
+                    value: sym.clone(),
+                    expected: format!(
+                        "必须是 data.files 里已声明的标的之一（当前声明的标的: {:?}）",
+                        cfg.data.files.keys().collect::<Vec<_>>()
+                    ),
+                });
+            }
+        }
+        crate::config::DataMode::Universe => {
+            return Err(ConfigError {
+                field: "benchmark.symbol".to_string(),
+                value: sym.clone(),
+                expected: "universe 模式下不支持这个字段（该模式下对照A基准固定用 \
+                    UNIVERSE_DEFAULT_BENCHMARK_SYMBOL 单独装配，见 config.rs）"
+                    .to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// `[strategy]`/`walkforward.grid[i]` 也复用 `StrategyConfig` 类型，但 `symbol` 字段
+/// 只对 `[benchmark]` 有消费点——结构化拒绝，不是静默忽略（CLAUDE.md 一贯纪律：不留
+/// "设了但没用"的暗坑）。跟 `validate_benchmark_symbol` 分开一个函数、由调用方各自
+/// 传入自己的字段名前缀（`"strategy"` / `"walkforward.grid[i]"`），因为这条规则本身
+/// 跟 `[benchmark]` 无关，不需要访问完整 `Config`。
+fn reject_symbol_field(cfg: &StrategyConfig, field_prefix: &str) -> Result<(), ConfigError> {
+    if let Some(sym) = &cfg.symbol {
+        return Err(ConfigError {
+            field: format!("{field_prefix}.symbol"),
+            value: sym.clone(),
+            expected: "symbol 仅 [benchmark] 支持（单标的基准装配）；这个配置块不支持这个字段"
+                .to_string(),
+        });
+    }
     Ok(())
 }
 
@@ -347,6 +419,7 @@ pub fn validate_config(cfg: &Config) -> Result<(), ConfigError> {
     // 这里只丢弃构造出来的 Strategy 实例，只关心校验是否通过。symbol_count
     // （EqualWeightHold 的 N）取 data.files 的标的数——"运行期常量"，协调者澄清见
     // qb-strategies::EqualWeightHold 的文档注释。
+    reject_symbol_field(strat_cfg, "strategy")?;
     let symbol_count = cfg.data.files.len();
     build_strategy(strat_cfg, "strategy", symbol_count)?;
 
@@ -379,17 +452,14 @@ pub fn validate_paper_config(cfg: &Config) -> Result<(), ConfigError> {
         });
     }
 
-    cfg.strategy.as_ref().ok_or_else(|| ConfigError {
+    let strat_cfg = cfg.strategy.as_ref().ok_or_else(|| ConfigError {
         field: "strategy".to_string(),
         value: "<missing>".to_string(),
         expected: "paper 命令需要 [strategy] 块（模拟盘跑的就是这份策略）".to_string(),
     })?;
+    reject_symbol_field(strat_cfg, "strategy")?;
     let symbol_count = cfg.data.files.len();
-    build_strategy(
-        cfg.strategy.as_ref().expect("刚确认过存在"),
-        "strategy",
-        symbol_count,
-    )?;
+    build_strategy(strat_cfg, "strategy", symbol_count)?;
 
     let paper = cfg.paper.as_ref().ok_or_else(|| ConfigError {
         field: "paper".to_string(),
@@ -465,6 +535,7 @@ pub fn validate_walkforward_config(cfg: &Config) -> Result<(), ConfigError> {
 
     let symbol_count = cfg.data.files.len();
     for (i, grid_cfg) in wf.grid.iter().enumerate() {
+        reject_symbol_field(grid_cfg, &format!("walkforward.grid[{i}]"))?;
         build_strategy(grid_cfg, &format!("walkforward.grid[{i}]"), symbol_count)?;
     }
 
@@ -548,6 +619,18 @@ fn check_nonnegative(field: &str, value: f64) -> Result<(), ConfigError> {
 /// qb-strategies 报的裸字段名（如 `weight`）改写成 `strategy.weight`/`benchmark.weight`，
 /// 让错误信息能定位到具体是哪个配置块。`symbol_count` 是 `data.files` 的标的数，只有
 /// `equal_weight_hold` 用得到（它的 N 是运行期常量，不是当日 bar 数）。
+///
+/// **`role` 不是"这份 `StrategyConfig` 扮演什么角色"的策略层判断依据**：加载期校验
+/// （`validate_common`/`validate_config`/`validate_walkforward_config`）传的是干净的
+/// `"strategy"`/`"benchmark"`/`"walkforward.grid[i]"`，但 `crate::backtest::run_backtest`
+/// 在真实回测时把这个函数也当成"构造这次要跑的 Strategy 实例"的唯一入口复用，传的
+/// `label` 是任意调试标签（如 `"wf-bench-w0"`、`"wf-train-w0-g3"`），跟"这是不是
+/// `[benchmark]`"完全无关（见 `run_backtest` 文档）。`symbol`（#26 amihud 复测任务书
+/// 第一步）"只有 `[benchmark]` 能设"这条策略层规则，如果写成"role != benchmark 就
+/// 拒绝"，会在 walk-forward 每个窗口真实跑基准时把自己合法的 `[benchmark]` 也拒了
+/// （`label="wf-bench-w{i}"` != `"benchmark"`）——这是真实踩过的坑，所以这条规则改在
+/// `validate_benchmark_symbol`/`validate_config`/`validate_walkforward_config` 里对
+/// 完整 `Config` 一次性检查，不下沉到这个运行时也复用的函数里。
 pub fn build_strategy(
     cfg: &StrategyConfig,
     role: &str,
@@ -708,6 +791,7 @@ mod tests {
                 min_hold_days: None,
                 sizing_kind: None,
                 sizing_lookback: None,
+                symbol: None,
             }),
             benchmark: StrategyConfig {
                 kind: "buy_and_hold".to_string(),
@@ -724,6 +808,7 @@ mod tests {
                 min_hold_days: None,
                 sizing_kind: None,
                 sizing_lookback: None,
+                symbol: None,
             },
             walkforward: None,
             risk: None,
@@ -844,6 +929,80 @@ mod tests {
         });
         let err = validate_paper_config(&cfg).unwrap_err();
         assert_eq!(err.field, "strategy");
+    }
+
+    // --- #26 amihud 复测任务书第一步：`[benchmark].symbol` 单标的基准装配 ---
+
+    #[test]
+    fn benchmark_symbol_matching_a_declared_file_and_buy_and_hold_kind_passes() {
+        let mut cfg = base_config();
+        cfg.benchmark.symbol = Some("AAA".to_string());
+        assert!(
+            validate_config(&cfg).is_ok(),
+            "symbol 指向 data.files 里已声明的标的、kind=buy_and_hold，应该通过"
+        );
+    }
+
+    #[test]
+    fn benchmark_symbol_not_in_data_files_is_rejected() {
+        let mut cfg = base_config();
+        cfg.benchmark.symbol = Some("ZZZ".to_string()); // base_config() 只声明了 "AAA"。
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "benchmark.symbol");
+    }
+
+    #[test]
+    fn benchmark_symbol_with_non_buy_and_hold_kind_is_rejected() {
+        let mut cfg = base_config();
+        cfg.benchmark.kind = "equal_weight_hold".to_string();
+        cfg.benchmark.symbol = Some("AAA".to_string());
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "benchmark.symbol");
+    }
+
+    #[test]
+    fn benchmark_symbol_in_universe_mode_is_rejected() {
+        let mut cfg = base_config();
+        cfg.data.mode = crate::config::DataMode::Universe;
+        cfg.data.files.clear();
+        cfg.data.data_dir = Some(PathBuf::from("data/ashare"));
+        cfg.data.universe_manifest_dir = Some(PathBuf::from("data/universe"));
+        cfg.benchmark.symbol = Some("510300".to_string());
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(
+            err.field, "benchmark.symbol",
+            "universe 模式下这个字段不支持（那边有自己固定的单标的基准装配），\
+            应该在这里就被拦住，不是在别的检查点"
+        );
+    }
+
+    #[test]
+    fn strategy_symbol_field_is_rejected_not_silently_ignored() {
+        // symbol 只对 [benchmark] 有意义——[strategy] 设了这个字段不应该被静默忽略，
+        // 应该结构化拒绝（build_strategy 里的 role 检查）。
+        let mut cfg = base_config();
+        cfg.strategy.as_mut().unwrap().symbol = Some("AAA".to_string());
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "strategy.symbol");
+    }
+
+    #[test]
+    fn walkforward_grid_symbol_field_is_rejected_not_silently_ignored() {
+        // 同上，walkforward.grid[i] 也复用 StrategyConfig，但 symbol 在那里同样没有
+        // 消费点，应该结构化拒绝。
+        let mut cfg = base_config();
+        let mut grid_cfg = cfg.benchmark.clone();
+        grid_cfg.symbol = Some("AAA".to_string());
+        cfg.walkforward = Some(crate::config::WalkForwardConfig {
+            train_days: MIN_TRAIN_DAYS,
+            test_days: MIN_TEST_DAYS,
+            metric: "sharpe".to_string(),
+            grid: vec![grid_cfg],
+            warmup_days: 5,
+            embargo_days: 0,
+        });
+        let err = validate_walkforward_config(&cfg).unwrap_err();
+        assert_eq!(err.field, "walkforward.grid[0].symbol");
     }
 
     // --- SPEC-M7-增量.md §3：`[significance]` / `validate_significance_config` ---
@@ -1091,6 +1250,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         }
     }
 
@@ -1148,6 +1308,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         }
     }
 
@@ -1283,6 +1444,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         }
     }
 
@@ -1392,6 +1554,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         };
         cfg.walkforward = Some(walkforward_config(0, vec![bah.clone()]));
         let err = validate_walkforward_config(&cfg).unwrap_err();
@@ -1424,6 +1587,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         }
     }
 

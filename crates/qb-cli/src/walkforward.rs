@@ -339,7 +339,29 @@ pub fn walkforward_cmd(
         )
     })?;
 
-    let report = compute_walkforward_report(&cfg, &market_data)?;
+    // #26 amihud 复测任务书第一步：`[benchmark].symbol` 设置时（`validate_walkforward_config`
+    // 已经复用 `validate::validate_benchmark_symbol` 确认过它在 `data.files` 里、且
+    // `benchmark.kind == "buy_and_hold"`），对照A/基准全部走这一份"只含这一个标的"的
+    // 市场数据，不是跟网格候选共用的全量 `market_data`——跟 `main.rs::run_cmd` 的
+    // `universe_benchmark_data` 同一个思路（`crate::backtest::load_single_symbol_market_data`）。
+    // 未设置时 = 现状零回归：`None` 分支，基准继续跟策略共用同一份 `market_data`。
+    let owned_benchmark_market_data: Option<qb_data::MarketData> = match &cfg.benchmark.symbol {
+        None => None,
+        Some(sym) => {
+            println!(
+                "对照A/基准：{sym} 买入持有（files 模式单标的基准，#26 amihud 复测任务书第一步）。"
+            );
+            Some(crate::backtest::load_single_symbol_market_data(
+                &files,
+                sym,
+                cfg.data.sanity.as_ref(),
+            )?)
+        }
+    };
+    let benchmark_market_data: &qb_data::MarketData =
+        owned_benchmark_market_data.as_ref().unwrap_or(&market_data);
+
+    let report = compute_walkforward_report(&cfg, &market_data, benchmark_market_data)?;
 
     println!("{}", render_report(&report));
 
@@ -361,9 +383,15 @@ pub fn walkforward_cmd(
 /// 一份"怎么跑 walk-forward"的逻辑，后续任何一处修一个 bug 都可能悄悄分叉，见项目
 /// 一贯的"零胶水/不造第二套装配"纪律。要求调用方自己先校验过 `cfg.walkforward.is_some()`
 /// （`validate_walkforward_config` 或 `evaluate` 自己拼出的配置本来就带着这个字段）。
+///
+/// `benchmark_market_data`（#26 amihud 复测任务书第一步）：对照A/基准专用的市场数据，
+/// 跟策略侧的 `market_data` 是两个独立参数——`[benchmark].symbol` 未设置时调用方会
+/// 传同一个 `market_data`（`walkforward_cmd`/`evaluate` 均如此，零回归）；设置时调用方
+/// 传一份"只含这一个标的"的市场数据（`crate::backtest::load_single_symbol_market_data`）。
 pub(crate) fn compute_walkforward_report(
     cfg: &config::Config,
     market_data: &qb_data::MarketData,
+    benchmark_market_data: &qb_data::MarketData,
 ) -> anyhow::Result<WalkForwardReport> {
     let wf_cfg = cfg.walkforward.as_ref().expect(
         "调用方需要先确认 [walkforward] 存在（validate_walkforward_config 或自己拼的配置）",
@@ -480,8 +508,12 @@ pub(crate) fn compute_walkforward_report(
         );
 
         // 3. 基准策略在同一测试段独立回测（对照 A 的原始材料），同样门控。
+        // #26 amihud 复测任务书第一步：从 `benchmark_market_data` 切片，不是
+        // `market_data`——`[benchmark].symbol` 设置时两者是不同的 MarketData（见
+        // `compute_walkforward_report` 的参数文档）；未设置时两者是调用方传入的
+        // 同一份引用，零回归。
         let (bench_md, bench_tsd) = slice_for_candidate(
-            market_data,
+            benchmark_market_data,
             &cfg.benchmark,
             test_ext_start,
             test_end,

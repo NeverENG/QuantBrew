@@ -236,6 +236,7 @@ fn evaluation_battery_config(code: &str) -> Config {
         min_hold_days: None,
         sizing_kind: None,
         sizing_lookback: None,
+        symbol: None,
     };
 
     Config {
@@ -275,6 +276,7 @@ fn evaluation_battery_config(code: &str) -> Config {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         },
         walkforward: Some(WalkForwardConfig {
             train_days: TRAIN_DAYS,
@@ -319,7 +321,11 @@ fn run_evaluation_battery(
         anyhow::anyhow!("评估电池配置校验失败（这不应该发生，是内部构造的配置）: {e}")
     })?;
 
-    let report = crate::walkforward::compute_walkforward_report(cfg, market_data)?;
+    // 评估电池内部构造的 `[benchmark]`（buy_and_hold, weight=1.0）从不设置 `symbol`
+    // （见 `evaluation_battery_config`），所以基准跟策略共用同一份 `market_data`——跟
+    // `compute_walkforward_report` 引入 `benchmark_market_data` 参数之前完全一致，
+    // 零回归（#26 amihud 复测任务书第一步）。
+    let report = crate::walkforward::compute_walkforward_report(cfg, market_data, market_data)?;
 
     let oos_excess_annualized =
         report.oos_metrics.annualized_return - report.benchmark_oos_metrics.annualized_return;

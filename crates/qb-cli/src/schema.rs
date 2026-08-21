@@ -206,6 +206,10 @@ pub const SCHEMA_JSON: &str = r##"{
           "type": "integer",
           "minimum": 2,
           "description": "仅 sizing_kind=\"inverse_volatility\" 需要（SPEC-M23-增量.md §5）：波动率估计窗口（日收益率样本数，下界 2——样本标准差 ddof=1 至少需要 2 个样本）。历史不足这个窗口的入选标的退化为参与等权分摊，不报错。"
+        },
+        "symbol": {
+          "type": "string",
+          "description": "仅 [benchmark] 且 data.mode=\"files\" 时可设（#26 amihud 复测任务书第一步）：单独装配一份只含这一个标的的市场数据跑 buy_and_hold 基准，不复用策略侧（可能多标的）的市场数据。必须是 [data.files] 里已声明的标的之一；设置时 kind 必须是 \"buy_and_hold\"；universe 模式下不支持（该模式固定用 UNIVERSE_DEFAULT_BENCHMARK_SYMBOL）；[strategy]/walkforward.grid 也不支持这个字段（只对 benchmark 有意义）。未设置=现状零回归。"
         }
       }
     },

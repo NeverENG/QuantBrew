@@ -4,13 +4,50 @@
 //! 本身零改动，这里只是"组装 rules/cost/strategy，喂给 Engine::run，包一层 RunResult"
 //! 的既有装配逻辑，直接复用。
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use anyhow::Context;
 use chrono::NaiveDate;
+use qb_core::Symbol;
 use qb_engine::{AShareCost, AShareRules, CryptoRules, Engine, ExitTrigger, ImpactConfig};
 use qb_report::RunResult;
 
 use crate::config::{Config, StrategyConfig};
 use crate::validate;
+
+/// 装配"只含一个标的"的 `MarketData`（`files` 模式下 `[benchmark].symbol` 设置时用，
+/// #26 amihud 复测任务书第一步）。跟 universe 模式下 `main.rs::run_cmd` 为对照A基准
+/// 单独装配 `UNIVERSE_DEFAULT_BENCHMARK_SYMBOL` 单标的市场数据是同一个思路：
+/// `BuyAndHold` 对 `ctx.bars` 里出现的*每个*标的都会发信号（SPEC §6 澄清的既有
+/// 语义），复用策略侧的多标的 market data 会让基准变成"买光整个池子"，所以要单独
+/// 加载一份只含这一个标的的数据。
+///
+/// `files`（`data.files`，已经按 `validate::validate_benchmark_symbol` 确认过
+/// `symbol` 在里面）只取这一个标的对应的路径，重新调用跟策略侧同一个
+/// `qb_data::load_market_data` 入口——不是另起一套加载逻辑，只是喂给它一个单条目
+/// 的 map。
+pub(crate) fn load_single_symbol_market_data(
+    files: &BTreeMap<Symbol, PathBuf>,
+    symbol: &str,
+    sanity: Option<&qb_data::SanityConfig>,
+) -> anyhow::Result<qb_data::MarketData> {
+    let sym = Symbol::from(symbol);
+    let path = files.get(&sym).ok_or_else(|| {
+        anyhow::anyhow!(
+            "benchmark.symbol=\"{symbol}\" 不在 data.files 里（validate::validate_benchmark_symbol \
+            应该已经拦住这种情况；如果直接看到这条报错，说明校验被绕过了，比如调用方没有先跑校验）"
+        )
+    })?;
+    let mut single = BTreeMap::new();
+    single.insert(sym, path.clone());
+    qb_data::load_market_data(&single, qb_data::CheckMode::Strict, sanity).with_context(|| {
+        format!(
+            "加载 benchmark.symbol=\"{symbol}\" 单标的基准市场数据失败（路径 {}）",
+            path.display()
+        )
+    })
+}
 
 /// 回测角色：决定 `[risk]` 要不要对这次回测生效（coordinator 裁决，M5 收尾：`[risk]`
 /// 默认只作用于 `[strategy]`，除非 `risk.apply_to_benchmark == true`）。

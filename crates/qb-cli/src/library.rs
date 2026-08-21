@@ -514,6 +514,7 @@ mod tests {
                 min_hold_days: None,
                 sizing_kind: None,
                 sizing_lookback: None,
+                symbol: None,
             }),
             data: DataSummary {
                 files: symbols
@@ -638,6 +639,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         };
         let summary = summarize_params(&p);
         assert!(
@@ -672,6 +674,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: Some("inverse_volatility".to_string()),
             sizing_lookback: Some(60),
+            symbol: None,
         };
         let summary = summarize_params(&p);
         assert!(
@@ -698,6 +701,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         };
         assert_eq!(summarize_params(&p), "weight=1");
     }
@@ -720,6 +724,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         };
         assert_eq!(
             summarize_params(&p),
@@ -745,6 +750,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         }
     }
 
@@ -846,6 +852,7 @@ mod tests {
             min_hold_days: None,
             sizing_kind: None,
             sizing_lookback: None,
+            symbol: None,
         };
         let ewh = StrategyConfig {
             kind: "equal_weight_hold".to_string(),
