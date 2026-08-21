@@ -172,7 +172,7 @@ pub struct CostConfig {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct StrategyConfig {
     /// "sma_cross" | "buy_and_hold" | "cs_momentum" | "equal_weight_hold" |
-    /// "factor_combo" | "mean_reversion"。
+    /// "factor_combo" | "mean_reversion" | "fixed_weight"。
     pub kind: String,
     #[serde(default)]
     pub fast: Option<usize>,
@@ -234,6 +234,14 @@ pub struct StrategyConfig {
     /// 声明过的品种之一。
     #[serde(default)]
     pub symbol: Option<String>,
+    /// 仅 `fixed_weight` 需要（SPEC-M29-增量.md §1）：`symbol -> 目标权重` 表
+    /// （`targets = { "518880" = 0.25, ... }`）。权重和必须 ∈ (0, 1.0]（余量为现金），
+    /// 每个标的必须已在 `[data.files]` 声明过——两者都在加载期校验
+    /// （`qb_strategies::validate_fixed_weight` 管权重和/个体权重/rebalance_days，
+    /// "targets ⊆ data.files" 这条跨字段规则在 `qb-cli::validate::build_strategy`
+    /// 里检查，因为只有那里才能同时看到 `StrategyConfig` 和完整的 `data.files`）。
+    #[serde(default)]
+    pub targets: Option<BTreeMap<String, f64>>,
 }
 
 /// `[[strategy.factors]]` 的一项（SPEC-M5-增量.md §2）：`name` ∈ 因子注册表

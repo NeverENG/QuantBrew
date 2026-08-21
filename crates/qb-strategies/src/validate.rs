@@ -4,7 +4,9 @@
 //! **唯一权威来源**——qb-cli 有一个测试专门解析 schema JSON 并断言其中的数字等于这里
 //! 的常量，两者不一致比没有 schema 更糟（Agent 会被教错），所以必须绑在一起验证。
 
-use qb_core::ConfigError;
+use std::collections::BTreeMap;
+
+use qb_core::{ConfigError, Symbol};
 
 use crate::factors::FactorKind;
 
@@ -182,6 +184,66 @@ pub fn validate_equal_weight_hold(weight: f64, n: usize) -> Result<(), ConfigErr
             field: "n".to_string(),
             value: n.to_string(),
             expected: format!(">= {MIN_POOL_SIZE}（配置里 data.files 的标的数）"),
+        });
+    }
+    Ok(())
+}
+
+/// `FixedWeight.rebalance_days` 的最小值（SPEC-M29-增量.md §1）。
+pub const MIN_FIXED_WEIGHT_REBALANCE_DAYS: usize = 1;
+
+/// 校验 `FixedWeight` 的 `targets` 权重表 + `rebalance_days`（SPEC-M29-增量.md §1）：
+/// - `targets` 非空；
+/// - 每个标的的权重必须 > 0（0 或负权重的条目没有意义——占着一个标的位置却不建仓，
+///   直接从表里删掉这一项即可，不应该允许一个"写了但不生效"的暗坑）；
+/// - 权重和 ∈ (0, 1.0]（复用 [`validate_weight`] 的上下界常量：> 0 排除"全 0 权重表"
+///   这种退化配置，<= 1.0 是本内核不支持杠杆的既有红线；差额是隐含的现金留存，不
+///   需要显式声明）；
+/// - `rebalance_days >= `[`MIN_FIXED_WEIGHT_REBALANCE_DAYS`]。
+///
+/// **不**在这里检查"targets 里的标的是否都在 `data.files` 里"——那条规则需要访问
+/// 完整配置（`Config.data.files`），qb-strategies 不感知配置文件形状，这条检查放在
+/// `qb-cli::validate::build_strategy`（那里本来就要把 `data.files` 传进来供
+/// `equal_weight_hold`/`mean_reversion` 的 N 使用，`fixed_weight` 复用同一份数据，
+/// 不是新开一条通道）。
+pub fn validate_fixed_weight(
+    targets: &BTreeMap<Symbol, f64>,
+    rebalance_days: usize,
+) -> Result<(), ConfigError> {
+    if targets.is_empty() {
+        return Err(ConfigError {
+            field: "targets".to_string(),
+            value: "{}".to_string(),
+            expected: "至少一个 symbol -> 权重 条目".to_string(),
+        });
+    }
+    for (symbol, weight) in targets {
+        // NaN 显式当作独立分支先拒绝（跟 `validate_mean_reversion` 同一个理由/同一个
+        // clippy 坑：`!(a > b)` 对 NaN 恒真但会触发 `neg_cmp_op_on_partial_ord`，
+        // 显式判掉 NaN 之后剩下的分支才能放心用直观的 `<=`）。
+        if weight.is_nan() || *weight <= WEIGHT_MIN_EXCLUSIVE {
+            return Err(ConfigError {
+                field: format!("targets[{symbol}]"),
+                value: weight.to_string(),
+                expected: format!("> {WEIGHT_MIN_EXCLUSIVE}"),
+            });
+        }
+    }
+    let sum: f64 = targets.values().sum();
+    if !(sum > WEIGHT_MIN_EXCLUSIVE && sum <= WEIGHT_MAX_INCLUSIVE) {
+        return Err(ConfigError {
+            field: "targets".to_string(),
+            value: format!("权重和={sum}"),
+            expected: format!(
+                "权重和 ∈ ({WEIGHT_MIN_EXCLUSIVE}, {WEIGHT_MAX_INCLUSIVE}]（差额为隐含现金留存）"
+            ),
+        });
+    }
+    if rebalance_days < MIN_FIXED_WEIGHT_REBALANCE_DAYS {
+        return Err(ConfigError {
+            field: "rebalance_days".to_string(),
+            value: rebalance_days.to_string(),
+            expected: format!(">= {MIN_FIXED_WEIGHT_REBALANCE_DAYS}"),
         });
     }
     Ok(())
@@ -503,6 +565,59 @@ mod tests {
     #[test]
     fn valid_mean_reversion_params_pass() {
         assert!(validate_mean_reversion(20, -2.0, 0.0, 0.95, 10).is_ok());
+    }
+
+    // --- SPEC-M29-增量.md §1：FixedWeight 校验 ---
+
+    fn targets(pairs: &[(&str, f64)]) -> BTreeMap<Symbol, f64> {
+        pairs.iter().map(|(s, w)| (Symbol::from(*s), *w)).collect()
+    }
+
+    #[test]
+    fn fixed_weight_empty_targets_is_rejected() {
+        let err = validate_fixed_weight(&BTreeMap::new(), 60).unwrap_err();
+        assert_eq!(err.field, "targets");
+    }
+
+    #[test]
+    fn fixed_weight_zero_weight_entry_is_rejected() {
+        let t = targets(&[("AAA", 0.6), ("BBB", 0.0)]);
+        let err = validate_fixed_weight(&t, 60).unwrap_err();
+        assert_eq!(err.field, "targets[BBB]");
+    }
+
+    #[test]
+    fn fixed_weight_negative_weight_entry_is_rejected() {
+        let t = targets(&[("AAA", 0.6), ("BBB", -0.1)]);
+        let err = validate_fixed_weight(&t, 60).unwrap_err();
+        assert_eq!(err.field, "targets[BBB]");
+    }
+
+    #[test]
+    fn fixed_weight_sum_above_one_is_rejected() {
+        let t = targets(&[("AAA", 0.6), ("BBB", 0.6)]);
+        let err = validate_fixed_weight(&t, 60).unwrap_err();
+        assert_eq!(err.field, "targets");
+        assert!(err.expected.contains("1"));
+    }
+
+    #[test]
+    fn fixed_weight_sum_exactly_one_is_accepted() {
+        let t = targets(&[("AAA", 0.6), ("BBB", 0.4)]);
+        assert!(validate_fixed_weight(&t, 60).is_ok());
+    }
+
+    #[test]
+    fn fixed_weight_sum_below_one_leaves_cash_remainder_and_is_accepted() {
+        let t = targets(&[("AAA", 0.25), ("BBB", 0.25), ("CCC", 0.25), ("DDD", 0.25)]);
+        assert!(validate_fixed_weight(&t, 60).is_ok());
+    }
+
+    #[test]
+    fn fixed_weight_rebalance_days_below_min_is_rejected() {
+        let t = targets(&[("AAA", 1.0)]);
+        let err = validate_fixed_weight(&t, 0).unwrap_err();
+        assert_eq!(err.field, "rebalance_days");
     }
 
     #[test]

@@ -6,9 +6,13 @@
 //! fast/slow/weight 的权威来源在 qb-strategies（见该 crate 的 `validate` 模块），这里只是
 //! 调用 `build_strategy` 顺带触发那边的校验，不重复定义边界值。
 
-use qb_core::{ConfigError, Strategy};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use qb_core::{ConfigError, Strategy, Symbol};
 use qb_strategies::{
-    BuyAndHold, CsMomentum, EqualWeightHold, FactorCombo, FactorSpec, MeanReversion, SmaCross,
+    BuyAndHold, CsMomentum, EqualWeightHold, FactorCombo, FactorSpec, FixedWeight, MeanReversion,
+    SmaCross,
 };
 
 use crate::config::{Config, StrategyConfig};
@@ -134,8 +138,7 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
 
     validate_benchmark_symbol(cfg)?;
 
-    let symbol_count = cfg.data.files.len();
-    build_strategy(&cfg.benchmark, "benchmark", symbol_count)?;
+    build_strategy(&cfg.benchmark, "benchmark", &cfg.data.files)?;
 
     Ok(())
 }
@@ -415,13 +418,13 @@ pub fn validate_config(cfg: &Config) -> Result<(), ConfigError> {
         expected: "run 命令需要 [strategy] 块".to_string(),
     })?;
     // 复用 build_strategy 校验——它内部会调 SmaCross::new / BuyAndHold::new /
-    // CsMomentum::new / EqualWeightHold::new，也就是 qb-strategies 那组权威校验规则；
-    // 这里只丢弃构造出来的 Strategy 实例，只关心校验是否通过。symbol_count
-    // （EqualWeightHold 的 N）取 data.files 的标的数——"运行期常量"，协调者澄清见
-    // qb-strategies::EqualWeightHold 的文档注释。
+    // CsMomentum::new / EqualWeightHold::new / FixedWeight::new，也就是 qb-strategies
+    // 那组权威校验规则；这里只丢弃构造出来的 Strategy 实例，只关心校验是否通过。
+    // `cfg.data.files` 供 `EqualWeightHold`/`MeanReversion` 的 N（"运行期常量"，协调者
+    // 澄清见 qb-strategies::EqualWeightHold 的文档注释）与 `FixedWeight` 的
+    // "targets ⊆ data.files" 检查（SPEC-M29-增量.md §1）共用。
     reject_symbol_field(strat_cfg, "strategy")?;
-    let symbol_count = cfg.data.files.len();
-    build_strategy(strat_cfg, "strategy", symbol_count)?;
+    build_strategy(strat_cfg, "strategy", &cfg.data.files)?;
 
     Ok(())
 }
@@ -458,8 +461,7 @@ pub fn validate_paper_config(cfg: &Config) -> Result<(), ConfigError> {
         expected: "paper 命令需要 [strategy] 块（模拟盘跑的就是这份策略）".to_string(),
     })?;
     reject_symbol_field(strat_cfg, "strategy")?;
-    let symbol_count = cfg.data.files.len();
-    build_strategy(strat_cfg, "strategy", symbol_count)?;
+    build_strategy(strat_cfg, "strategy", &cfg.data.files)?;
 
     let paper = cfg.paper.as_ref().ok_or_else(|| ConfigError {
         field: "paper".to_string(),
@@ -533,10 +535,9 @@ pub fn validate_walkforward_config(cfg: &Config) -> Result<(), ConfigError> {
         });
     }
 
-    let symbol_count = cfg.data.files.len();
     for (i, grid_cfg) in wf.grid.iter().enumerate() {
         reject_symbol_field(grid_cfg, &format!("walkforward.grid[{i}]"))?;
-        build_strategy(grid_cfg, &format!("walkforward.grid[{i}]"), symbol_count)?;
+        build_strategy(grid_cfg, &format!("walkforward.grid[{i}]"), &cfg.data.files)?;
     }
 
     // SPEC-M4-增量.md §5：warmup_days >= 网格中最大 lookback + 5。校验放在 grid 本身
@@ -585,6 +586,10 @@ pub(crate) fn required_history(cfg: &StrategyConfig) -> usize {
         // 跟 sma_cross/cs_momentum/factor_combo 都直接用 lookback 本身不同（+1 是这份
         // 契约的既定要求，不是从 `MeanReversion` 内部实现细节反推的）。
         "mean_reversion" => cfg.lookback.map(|lb| lb + 1).unwrap_or(0),
+        // "buy_and_hold"/"equal_weight_hold"/"fixed_weight"：都是首次调用即可决策，
+        // 不需要历史窗口（SPEC-M29-增量.md §1 对 fixed_weight 的显式声明：
+        // required_history = 0，预热豁免——跟 buy_and_hold/equal_weight_hold 同一类
+        // "无窗口"策略，落在下面这个默认分支里，不需要单独列一行）。
         _ => 0,
     }
 }
@@ -617,8 +622,12 @@ fn check_nonnegative(field: &str, value: f64) -> Result<(), ConfigError> {
 
 /// 按 `[strategy]`/`[benchmark]` 配置块构造对应的 `Strategy` 实例。`role` 用来把
 /// qb-strategies 报的裸字段名（如 `weight`）改写成 `strategy.weight`/`benchmark.weight`，
-/// 让错误信息能定位到具体是哪个配置块。`symbol_count` 是 `data.files` 的标的数，只有
-/// `equal_weight_hold` 用得到（它的 N 是运行期常量，不是当日 bar 数）。
+/// 让错误信息能定位到具体是哪个配置块。`data_files` 是 `[data.files]` 本身（不再是单纯
+/// 的标的数）：`equal_weight_hold`/`mean_reversion` 只用它的标的数（N，"运行期常量"，
+/// 不是当日 bar 数），`fixed_weight`（SPEC-M29-增量.md §1）还要用它检查
+/// "`targets` 里的标的必须都在 `data.files` 里"——这条跨字段规则只有在这里（build_strategy
+/// 内部）才能同时看到 `StrategyConfig`（`targets`）和完整的 `data.files`，qb-strategies
+/// 那边（`validate_fixed_weight`）不感知配置文件形状，管不了这条规则。
 ///
 /// **`role` 不是"这份 `StrategyConfig` 扮演什么角色"的策略层判断依据**：加载期校验
 /// （`validate_common`/`validate_config`/`validate_walkforward_config`）传的是干净的
@@ -634,8 +643,9 @@ fn check_nonnegative(field: &str, value: f64) -> Result<(), ConfigError> {
 pub fn build_strategy(
     cfg: &StrategyConfig,
     role: &str,
-    symbol_count: usize,
+    data_files: &BTreeMap<String, PathBuf>,
 ) -> Result<Box<dyn Strategy>, ConfigError> {
+    let symbol_count = data_files.len();
     let missing = |field: &str, expected: &str| ConfigError {
         field: format!("{role}.{field}"),
         value: "<missing>".to_string(),
@@ -736,10 +746,41 @@ pub fn build_strategy(
             let strat = MeanReversion::new(lookback, entry_z, exit_z, weight, symbol_count).map_err(|e| e.prefixed(role))?;
             Ok(Box::new(strat))
         }
+        "fixed_weight" => {
+            let targets_cfg = cfg
+                .targets
+                .as_ref()
+                .filter(|m| !m.is_empty())
+                .ok_or_else(|| missing("targets", "fixed_weight 需要至少一个 [strategy.targets] 条目"))?;
+            let rebalance_days = cfg
+                .rebalance_days
+                .ok_or_else(|| missing("rebalance_days", "fixed_weight 需要 rebalance_days 字段"))?;
+            // SPEC-M29-增量.md §1："targets 里的标的必须都在 data.files"——这条跨字段
+            // 规则只在这里检查（见 build_strategy 文档），qb_strategies::validate_fixed_weight
+            // 不感知配置文件形状，管不了这条。
+            for sym in targets_cfg.keys() {
+                if !data_files.contains_key(sym) {
+                    return Err(ConfigError {
+                        field: format!("{role}.targets"),
+                        value: sym.clone(),
+                        expected: format!(
+                            "必须是 data.files 里已声明的标的之一（当前声明的标的: {:?}）",
+                            data_files.keys().collect::<Vec<_>>()
+                        ),
+                    });
+                }
+            }
+            let targets: BTreeMap<Symbol, f64> = targets_cfg
+                .iter()
+                .map(|(sym, w)| (Symbol::from(sym.clone()), *w))
+                .collect();
+            let strat = FixedWeight::new(targets, rebalance_days).map_err(|e| e.prefixed(role))?;
+            Ok(Box::new(strat))
+        }
         other => Err(ConfigError {
             field: format!("{role}.kind"),
             value: other.to_string(),
-            expected: "sma_cross | buy_and_hold | cs_momentum | equal_weight_hold | factor_combo | mean_reversion".to_string(),
+            expected: "sma_cross | buy_and_hold | cs_momentum | equal_weight_hold | factor_combo | mean_reversion | fixed_weight".to_string(),
         }),
     }
 }
@@ -792,6 +833,7 @@ mod tests {
                 sizing_kind: None,
                 sizing_lookback: None,
                 symbol: None,
+                targets: None,
             }),
             benchmark: StrategyConfig {
                 kind: "buy_and_hold".to_string(),
@@ -809,6 +851,7 @@ mod tests {
                 sizing_kind: None,
                 sizing_lookback: None,
                 symbol: None,
+                targets: None,
             },
             walkforward: None,
             risk: None,
@@ -1251,6 +1294,7 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         }
     }
 
@@ -1309,6 +1353,7 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         }
     }
 
@@ -1445,6 +1490,7 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         }
     }
 
@@ -1555,6 +1601,7 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         };
         cfg.walkforward = Some(walkforward_config(0, vec![bah.clone()]));
         let err = validate_walkforward_config(&cfg).unwrap_err();
@@ -1588,6 +1635,7 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         }
     }
 

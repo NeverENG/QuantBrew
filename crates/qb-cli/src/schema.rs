@@ -137,7 +137,7 @@ pub const SCHEMA_JSON: &str = r##"{
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold", "factor_combo", "mean_reversion"]
+          "enum": ["sma_cross", "buy_and_hold", "cs_momentum", "equal_weight_hold", "factor_combo", "mean_reversion", "fixed_weight"]
         },
         "fast": {
           "type": "integer",
@@ -210,6 +210,12 @@ pub const SCHEMA_JSON: &str = r##"{
         "symbol": {
           "type": "string",
           "description": "仅 [benchmark] 且 data.mode=\"files\" 时可设（#26 amihud 复测任务书第一步）：单独装配一份只含这一个标的的市场数据跑 buy_and_hold 基准，不复用策略侧（可能多标的）的市场数据。必须是 [data.files] 里已声明的标的之一；设置时 kind 必须是 \"buy_and_hold\"；universe 模式下不支持（该模式固定用 UNIVERSE_DEFAULT_BENCHMARK_SYMBOL）；[strategy]/walkforward.grid 也不支持这个字段（只对 benchmark 有意义）。未设置=现状零回归。"
+        },
+        "targets": {
+          "type": "object",
+          "additionalProperties": { "type": "number", "exclusiveMinimum": 0 },
+          "minProperties": 1,
+          "description": "仅 fixed_weight 需要（SPEC-M29-增量.md §1）：symbol -> 目标权重表，例如 { \"518880\" = 0.25, \"511010\" = 0.25 }。每个标的必须是 data.files 里已声明的标的之一（加载配置时校验，因为这条跨字段规则需要同时看到 data.files）。权重和 ∈ (0, 1.0]（差额为隐含现金留存，不需要显式声明）；每个标的的权重必须 > 0。首个可交易日建仓至目标权重，此后每 rebalance_days 个交易日重新广播同一份目标权重（漂移自然回正）。标的当日无 bar（停牌/未上市）时该标的当轮跳过，不影响其他标的。"
         }
       }
     },
@@ -510,8 +516,18 @@ mod tests {
                 "cs_momentum",
                 "equal_weight_hold",
                 "factor_combo",
-                "mean_reversion"
+                "mean_reversion",
+                "fixed_weight"
             ]
+        );
+
+        // SPEC-M29-增量.md §1：targets 的单个权重下界跟 qb_strategies 的
+        // WEIGHT_MIN_EXCLUSIVE 绑在一起（跟其它 exclusiveMinimum 绑定测试同一个模式）。
+        assert_eq!(
+            strategy_props["targets"]["additionalProperties"]["exclusiveMinimum"]
+                .as_f64()
+                .unwrap(),
+            qb_strategies::WEIGHT_MIN_EXCLUSIVE
         );
 
         let wf_props = &schema["definitions"]["walkForwardConfig"]["properties"];

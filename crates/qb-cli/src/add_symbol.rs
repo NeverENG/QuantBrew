@@ -40,6 +40,12 @@ pub(crate) struct NormalizedCode {
 /// →sz），也接受显式 sh/sz 前缀。" 前缀推断规则跟 `scripts/daily_update.py` 里手写的
 /// `SYMBOL_MAP`（该脚本目前的 10 个标的：6 开头全是 sh，0/3 开头全是 sz）一致，
 /// 不是凭空发明的规则。
+///
+/// SPEC-M29-增量.md §2 扩展了场内基金代码前缀：`5` 开头（上交所基金，510/511/518 等
+/// ETF 段）→ sh；`15`/`16` 开头（深交所基金段）→ sz。判断顺序：先看两位前缀是不是
+/// 15/16（深交所基金），命中就是 sz；否则退回到看首位数字（6→sh，0/3→sz，5→sh），
+/// 都不中则拒绝——8/4/9 等（北交所等未支持市场）依然不认，跟原有"只支持 6/0/3"的
+/// 拒绝语义一致，只是新增了两条已知规则。
 pub(crate) fn normalize_code(raw: &str) -> Result<NormalizedCode, String> {
     let lower = raw.trim().to_lowercase();
 
@@ -64,14 +70,23 @@ pub(crate) fn normalize_code(raw: &str) -> Result<NormalizedCode, String> {
             "非法代码格式：{raw}（应为 6 位数字，可选 sh/sz 前缀，例如 600941 或 sh600941）"
         ));
     }
-    let prefix = match lower.chars().next().expect("已确认长度为 6") {
-        '6' => "sh",
-        '0' | '3' => "sz",
-        other => {
-            return Err(format!(
-                "无法从代码 {raw} 推断市场前缀（首位数字 '{other}' 不属于已知规则：6 开头→sh，\
-                0/3 开头→sz）。下一步：显式加前缀重试，例如 sh{raw} 或 sz{raw}"
-            ));
+    let prefix = if lower.starts_with("15") || lower.starts_with("16") {
+        // 深交所场内基金段（SPEC-M29-增量.md §2：159985 豆粕、161226 等）。
+        "sz"
+    } else {
+        match lower.chars().next().expect("已确认长度为 6") {
+            '6' => "sh",
+            '0' | '3' => "sz",
+            // 上交所场内基金段（SPEC-M29-增量.md §2：510/511/518 等 ETF，如
+            // 510300/511010/518880）。
+            '5' => "sh",
+            other => {
+                return Err(format!(
+                    "无法从代码 {raw} 推断市场前缀（首位数字 '{other}' 不属于已知规则：6 开头→sh，\
+                    0/3 开头→sz，5 开头→sh（沪基金），15/16 开头→sz（深基金））。下一步：显式加\
+                    前缀重试，例如 sh{raw} 或 sz{raw}"
+                ));
+            }
         }
     };
     Ok(NormalizedCode {
@@ -462,6 +477,36 @@ mod tests {
     fn normalize_code_infers_sz_for_0_and_3_prefix() {
         assert_eq!(normalize_code("000001").unwrap().sym, "sz000001");
         assert_eq!(normalize_code("300750").unwrap().sym, "sz300750");
+    }
+
+    /// SPEC-M29-增量.md §2：`5` 开头（上交所场内基金：510/511/518 等 ETF 段）→ sh。
+    #[test]
+    fn normalize_code_infers_sh_for_5_prefix_fund() {
+        let n = normalize_code("510300").unwrap();
+        assert_eq!(n.code, "510300");
+        assert_eq!(n.sym, "sh510300");
+        assert_eq!(normalize_code("511010").unwrap().sym, "sh511010");
+        assert_eq!(normalize_code("518880").unwrap().sym, "sh518880");
+    }
+
+    /// SPEC-M29-增量.md §2：`15`/`16` 开头（深交所场内基金段）→ sz。
+    #[test]
+    fn normalize_code_infers_sz_for_15_and_16_prefix_fund() {
+        assert_eq!(normalize_code("159985").unwrap().sym, "sz159985");
+        assert_eq!(normalize_code("161226").unwrap().sym, "sz161226");
+    }
+
+    /// SPEC-M29-增量.md §2："测试覆盖新前缀与仍拒绝的前缀（8/4/9 北交所等）"——新增
+    /// 5/15/16 两条规则不应该放宽对其它未支持前缀的拒绝。
+    #[test]
+    fn normalize_code_still_rejects_unsupported_prefixes_8_4_9() {
+        for code in ["800000", "400000", "900000"] {
+            let err = normalize_code(code).unwrap_err();
+            assert!(
+                err.contains("无法从代码"),
+                "code={code} 应该被拒绝，实际: {err}"
+            );
+        }
     }
 
     #[test]

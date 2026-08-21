@@ -1,0 +1,67 @@
+# 全天候候选三号（SPEC-M29-增量.md §3）walk-forward 样本外验证：FixedWeight
+# 三腿（股/债/金，各 25%，见 all_weather_etf.toml 顶部的诚实边界说明——商品腿因数据
+# 源缺口暂缺）在 rebalance_days ∈ {20, 60, 120} 三档上做参数稳定性检查，基准 = 纯持有
+# 510300（单标的买入持有，SPEC-M26b 单标的基准装配能力）。
+#
+# 回答的问题：re balance 频率本身是不是"运气好挑出来的一档"，还是三档表现相近（说明
+# 固定权重再平衡策略对这个参数不敏感，这本身也是"稳定性"卖点的一部分）。
+#
+# 运行：
+#   cargo run -p qb-cli -- walkforward configs/all_weather_etf_walkforward.toml --out all_weather_etf_wf.json
+#
+# 完整字段清单+每个字段的取值范围/含义，见 configs/TEMPLATE-注释版.toml。
+
+[data]
+files = { "510300" = "data/ashare/510300_daily.csv", "511010" = "data/ashare/511010_daily.csv", "518880" = "data/ashare/518880_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.21
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 0.0
+
+[benchmark]
+kind = "buy_and_hold"
+weight = 1.0
+symbol = "510300"
+
+[walkforward]
+# 训练窗 504 个交易日（约 2 年）、测试窗 126 个交易日（约半年）——跟
+# momentum_10_walkforward.toml 同一惯例，方便横向对比。
+train_days = 504
+test_days = 126
+# FixedWeight 的 required_history=0（SPEC-M29-增量.md §1，无窗口，预热豁免），网格
+# 里没有任何 lookback 概念——warmup_days 下界公式仍然无条件 +5（见
+# qb-cli::validate::required_history 文档），下界 = 0+5 = 5，直接取这个建议值。
+warmup_days = 5
+embargo_days = 0
+# calmar = 年化收益/最大回撤：比 sharpe/total_return 更贴合"全天候的卖点是回撤和
+# 稳定性，不是收益率"这条评价维度——训练窗内按回撤调整后的收益选参，不是单纯选
+# 收益最高的一档。
+metric = "calmar"
+
+[[walkforward.grid]]
+kind = "fixed_weight"
+rebalance_days = 20
+targets = { "510300" = 0.25, "511010" = 0.25, "518880" = 0.25 }
+
+[[walkforward.grid]]
+kind = "fixed_weight"
+rebalance_days = 60
+targets = { "510300" = 0.25, "511010" = 0.25, "518880" = 0.25 }
+
+[[walkforward.grid]]
+kind = "fixed_weight"
+rebalance_days = 120
+targets = { "510300" = 0.25, "511010" = 0.25, "518880" = 0.25 }
+
+[significance]
+bootstrap_samples = 2000
+bootstrap_seed = 42

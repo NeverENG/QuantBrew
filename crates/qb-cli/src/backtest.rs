@@ -114,8 +114,7 @@ pub fn run_backtest(
         stamp_bps: cfg.cost.stamp_bps,
     });
 
-    let symbol_count = cfg.data.files.len();
-    let mut strategy = validate::build_strategy(strat_cfg, label, symbol_count)
+    let mut strategy = validate::build_strategy(strat_cfg, label, &cfg.data.files)
         .with_context(|| format!("构造 {label} 策略失败（kind={}）", strat_cfg.kind))?;
 
     let mut engine = Engine::new(market_data, rules, cost, cfg.engine.slippage_bps);

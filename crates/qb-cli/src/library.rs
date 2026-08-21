@@ -275,6 +275,11 @@ const PARAM_DISPLAY_ORDER: &[&str] = &[
     "top_k",
     "rebalance_days",
     "weight",
+    // SPEC-M29-增量.md §1：`fixed_weight` 唯一新增字段，排在末尾——新增，不影响任何
+    // 既有 kind 的既有摘要（零回归）。`format_scalar` 已经支持渲染任意 object（无
+    // `name` 字段时按 `{k=v,...}` 展示，见该函数），`targets: BTreeMap<String,f64>`
+    // 序列化后天然是键按字典序排列的 JSON object，不需要专门代码。
+    "targets",
 ];
 
 /// 数组元素若是"含 `name` 字段的对象"（目前只有 `factors: Vec<FactorEntryConfig>`
@@ -515,6 +520,7 @@ mod tests {
                 sizing_kind: None,
                 sizing_lookback: None,
                 symbol: None,
+                targets: None,
             }),
             data: DataSummary {
                 files: symbols
@@ -640,6 +646,7 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         };
         let summary = summarize_params(&p);
         assert!(
@@ -675,6 +682,7 @@ mod tests {
             sizing_kind: Some("inverse_volatility".to_string()),
             sizing_lookback: Some(60),
             symbol: None,
+            targets: None,
         };
         let summary = summarize_params(&p);
         assert!(
@@ -702,8 +710,41 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         };
         assert_eq!(summarize_params(&p), "weight=1");
+    }
+
+    /// SPEC-M29-增量.md §1：`targets` 是 BTreeMap，序列化后键天然按字典序排列——
+    /// "518880" < "AAA" < "BBB" 字典序（数字字符 < 大写字母），断言展示顺序确定、
+    /// 不依赖插入顺序。
+    #[test]
+    fn fixed_weight_params_are_summarized() {
+        let mut targets = BTreeMap::new();
+        targets.insert("BBB".to_string(), 0.4);
+        targets.insert("AAA".to_string(), 0.6);
+        let p = StrategyConfig {
+            kind: "fixed_weight".to_string(),
+            fast: None,
+            slow: None,
+            weight: None,
+            lookback: None,
+            top_k: None,
+            rebalance_days: Some(60),
+            factors: None,
+            entry_z: None,
+            exit_z: None,
+            rank_buffer: None,
+            min_hold_days: None,
+            sizing_kind: None,
+            sizing_lookback: None,
+            symbol: None,
+            targets: Some(targets),
+        };
+        assert_eq!(
+            summarize_params(&p),
+            "rebalance_days=60,targets={AAA=0.6,BBB=0.4}"
+        );
     }
 
     #[test]
@@ -725,6 +766,7 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         };
         assert_eq!(
             summarize_params(&p),
@@ -751,6 +793,7 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         }
     }
 
@@ -853,6 +896,7 @@ mod tests {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         };
         let ewh = StrategyConfig {
             kind: "equal_weight_hold".to_string(),

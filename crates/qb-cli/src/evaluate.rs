@@ -237,6 +237,7 @@ fn evaluation_battery_config(code: &str) -> Config {
         sizing_kind: None,
         sizing_lookback: None,
         symbol: None,
+        targets: None,
     };
 
     Config {
@@ -277,6 +278,7 @@ fn evaluation_battery_config(code: &str) -> Config {
             sizing_kind: None,
             sizing_lookback: None,
             symbol: None,
+            targets: None,
         },
         walkforward: Some(WalkForwardConfig {
             train_days: TRAIN_DAYS,
