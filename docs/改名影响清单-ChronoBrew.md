@@ -1,9 +1,9 @@
-# 改名影响清单：ChronoBrew / Kairos / Kair / BrewCli
+# 改名影响清单：ChronoBrew / KairosFlux / Kair / BrewCli
 
 状态：研究结论 v0.1（2026-08-23，供 fable 与实现者阅读）
 
 本文档列出从旧名（QuantBrew/QuantScout/BanDB/BANLV/qb-*）迁移到新品牌
-（ChronoBrew/Kairos/Kair/BrewCli）的全部影响面，按“立即改 / 开源前改 / 保留”
+（ChronoBrew/KairosFlux/Kair/BrewCli）的全部影响面，按“立即改 / 开源前改 / 保留”
 三档分类，并给出迁移顺序与验收标准。
 
 ---
@@ -13,7 +13,7 @@
 | 角色 | 旧名 | 新名 | 备注 |
 |---|---|---|---|
 | 开源组织 | — | **ChronoBrew**（辰酿） | GitHub org |
-| 时态数据流引擎 | BanDB | **Kairos** | repo：`ChronoBrew/Kairos` |
+| 时态数据流引擎 | BanDB | **KairosFlux** | repo：`ChronoBrew/KairosFlux` |
 | 引擎协议 | BANLV / bannet | **Kair** | 协议品牌名；线格式不变 |
 | 数据侦察 | QuantScout | **ChronoScout** | repo：`ChronoBrew/ChronoScout` |
 | 回测内核 | QuantBrew | **QuantBrew**（保留） | repo：`ChronoBrew/QuantBrew` |
@@ -24,7 +24,7 @@
 
 ### Tier 1：现在改（品牌/文档/仓库层）
 
-- GitHub 组织 `ChronoBrew`，仓库名 `Kairos` / `ChronoScout` / `QuantBrew`；
+- GitHub 组织 `ChronoBrew`，仓库名 `KairosFlux` / `QuantScout` / `QuantBrew`；
 - README 标题与项目描述；
 - 新调研/方案文档中 BanDB 的称呼；
 - 对外品牌叙事（辰酿 / 时机 / Kair 协议）。
@@ -46,14 +46,14 @@
 
 | 旧 | 新 | 类型 |
 |---|---|---|
-| `BanDB`（产品名） | `Kairos` | Tier 1/2 |
+| `BanDB`（产品名） | `KairosFlux` | Tier 1/2 |
 | `BANLV`（协议名） | `Kair` | Tier 2 |
 | `bannet`（Go 包） | `kairnet`（或 `kair`） | Tier 2 |
-| `github.com/NeverENG/BanDB` | `github.com/ChronoBrew/Kairos` | Tier 2 |
-| `cmd/ban-server` | `cmd/kairos-server` | Tier 2 |
-| `cmd/ban-cli` | `cmd/kairos-cli` | Tier 2 |
-| `client/python/bandb_client.py` | `client/python/kairos_client.py` | Tier 2 |
-| `BANDB_ADDR` / `BANDB_CLIENT_PATH` | `KAIROS_ADDR` / `KAIROS_CLIENT_PATH` | Tier 2 |
+| `github.com/NeverENG/BanDB` | `github.com/ChronoBrew/KairosFlux` | Tier 2 |
+| `cmd/ban-server` | `cmd/kairosflux-server` | Tier 2 |
+| `cmd/ban-cli` | `cmd/kairosflux-cli` | Tier 2 |
+| `client/python/bandb_client.py` | `client/python/kairosflux_client.py` | Tier 2 |
+| `BANDB_ADDR` / `BANDB_CLIENT_PATH` | `KAIROSFLUX_ADDR` / `KAIROSFLUX_CLIENT_PATH` | Tier 2 |
 | `com.quantbrew.paper-daily` | `com.chronobrew.brew-daily` | Tier 2 |
 | `com.quantscout.scout-daily` | `com.chronobrew.scout-daily` | Tier 2 |
 | `qb-cli` / `quantbrew` | `brew-cli`（包名）/ `qb`（命令名） | Tier 2 |
@@ -85,27 +85,27 @@
 |---|---|
 | 仓库名 | `QuantScout` → `ChronoScout`（GitHub 转移/重命名） |
 | `README.md` / `docs/PRD-选股侦察.md` / `docs/数据源笔记.md` | 产品名与 BanDB 引用 |
-| `scout/export_bandb.py` | `BANDB_ADDR`/`BANDB_CLIENT_PATH`/`bandb_client` → `KAIROS_*`/`kairos_client` |
+| `scout/export_bandb.py` | `BANDB_ADDR`/`BANDB_CLIENT_PATH`/`bandb_client` → `KAIROSFLUX_*`/`kairosflux_client` |
 | `tests/test_export_bandb.py` | 同上 |
-| `scripts/scout_daily.sh` | `BANDB_WARNING`/`BANDB_ADDR` → `KAIROS_*` |
-| `docs/BanDB导出.md` | 标题与内容 → `Kairos导出.md` |
+| `scripts/scout_daily.sh` | `BANDB_WARNING`/`BANDB_ADDR` → `KAIROSFLUX_*` |
+| `docs/BanDB导出.md` | 标题与内容 → `KairosFlux导出.md` |
 | `scripts/com.quantscout.scout-daily.plist.template` | label → `com.chronobrew.scout-daily` |
 | `data/**` 归档 | **不改**（Tier 3） |
 
-### 4.3 BanDB → Kairos（引擎）
+### 4.3 BanDB → KairosFlux（引擎）
 
 | 位置 | 改动 |
 |---|---|
-| `go.mod` | module → `github.com/ChronoBrew/Kairos`；全部 import 同步（机械替换） |
+| `go.mod` | module → `github.com/ChronoBrew/KairosFlux`；全部 import 同步（机械替换） |
 | `bannet/**` | 包名 → `kairnet`（或 `kair`）；全部 import 与测试 |
 | `docs/BANLV-协议规范.md` | → `docs/Kair-协议规范.md`（内容里的 BANLV → Kair） |
 | `docs/rfc/BANLV-2.md` | → `docs/rfc/Kair-2.md` |
 | `docs/banlv/vectors*.json` | 目录/文件改名 → `docs/kair/`；**文件字节不变**（线格式未变） |
-| `client/python/bandb_client.py` | → `kairos_client.py`；`test_bandb_client*.py` 同步 |
-| `cmd/ban-*` | → `cmd/kairos-*` |
+| `client/python/bandb_client.py` | → `kairosflux_client.py`；`test_bandb_client*.py` 同步 |
+| `cmd/ban-*` | → `cmd/kairosflux-*` |
 | `README.md` / `README.zh-CN.md` | 产品名/协议名 |
 | `.github/workflows/bangd-review.yml` | 文件改名 + 内部引用 |
-| `config/config.json` | `Name` 字段 → `"Kairos"` |
+| `config/config.json` | `Name` 字段 → `"KairosFlux"` |
 | `docs/iteration-*`、`docs/research/*`、`docs-step/*` | **保留原文**（Tier 3），仅新文档用新名 |
 | `internal/temporal`、`internal/metrics`、`proto`、`storage`、`service` | 仅 module path 前缀变化；包名/标识符可不动 |
 
@@ -138,5 +138,5 @@
 - `rg` 旧名只剩 Tier 3 允许项（数据归档、历史文档、git 历史）；
 - `cargo test --workspace` 全绿；
 - `go test ./...` 全绿（含跨语言向量）；
-- QuantScout 测试全绿，`export-bandb` 指向 `KAIROS_ADDR` 后与 Kairos 互通；
+- QuantScout 测试全绿，`export-bandb` 指向 `KAIROSFLUX_ADDR` 后与 KairosFlux 互通；
 - GitHub 旧地址自动重定向，README 徽章/链接可用。
