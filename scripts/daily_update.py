@@ -39,7 +39,8 @@ SPEC-M6-增量.md §1 —— 数据侧增量更新管道。
    标的的新事件时，显式只点名那一个标的：
        python3 scripts/daily_update.py 510500 --confirm-events
    一次性对一批标的裸批准（`daily_update.py --confirm-events`，不点名）会把
-   "宁可停更一天，不可错账一笔"的闸门变成一次性对全部10个标的的橡皮图章。
+   "宁可停更一天，不可错账一笔"的闸门变成一次性对全部标的（数量随 data/ashare/
+   目录动态变化）的橡皮图章。
 
 输出：JSON 打印到 stdout（每标的一条结果），供 scripts/paper_daily.sh 消费。
 退出码：0 = 全部标的成功更新或本来就没有新数据；
@@ -52,6 +53,7 @@ SPEC-M6-增量.md §1 —— 数据侧增量更新管道。
 import argparse
 import json
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -65,13 +67,49 @@ from process_m3_target import (  # noqa: E402
 
 START_DATE = '2015-01-01'
 
-# 代码 -> 腾讯 symbol（sh/sz 前缀）。见 docs/P2-数据源笔记.md 附表。
-SYMBOL_MAP = {
-    '510300': 'sh510300', '600519': 'sh600519',
-    '510500': 'sh510500', '600036': 'sh600036', '601318': 'sh601318',
-    '601988': 'sh601988', '000858': 'sz000858', '000001': 'sz000001',
-    '002594': 'sz002594', '600276': 'sh600276',
-}
+# 标的间节流（批量礼貌值）：`fetch_series` 内部已经对"年度分段请求"做了 0.6~1.5s 的
+# 节流（见 process_m3_target.py），这里额外加的是**标的之间**的节流——池子从 10 只
+# 硬编码扩到 data/ashare/ 下全部标的（110+）后，不加这道闸门会在几分钟内对腾讯接口
+# 打出上百个标的 × 多个年度分段的请求，比原先 10 标的的量级高一个数量级。
+INTER_SYMBOL_THROTTLE_SECONDS = 2.0
+
+
+def infer_market_prefix(code):
+    """6 位代码 -> 腾讯接口市场前缀（sh/sz），推断规则跟
+    `crates/qb-cli/src/add_symbol.rs::normalize_code`（SPEC-M29-增量.md §2）保持一致：
+    先看两位前缀是不是 15/16（深交所场内基金），命中就是 sz；否则看首位数字
+    （6→sh，0/3→sz，5→sh，沪市场内基金 510/511/518 等 ETF 段）；都不中返回 None
+    （8/4/9 等未支持市场，跟 add_symbol.rs 的拒绝语义一致）。
+    本脚本内自含这份映射规则（不 import add_symbol.rs——两边是 Python/Rust 各自的
+    运行时，规则相同但不共享代码），修改任一边的规则时要记得同步另一边。"""
+    if code[:2] in ('15', '16'):
+        return 'sz'
+    leading = code[0]
+    if leading == '6':
+        return 'sh'
+    if leading in ('0', '3'):
+        return 'sz'
+    if leading == '5':
+        return 'sh'
+    return None
+
+
+def discover_symbol_map(data_dir):
+    """扫描 `data_dir` 下全部 `{code}_daily.csv`，动态推导 code -> 腾讯 symbol 映射，
+    替代原先硬编码的 10 标的 `SYMBOL_MAP`——数据池已经通过 `quantbrew add-symbol` 扩容到
+    100+ 只标的（候选二号 109 池、候选三号 511010/518880 等），硬编码清单不会自动跟着长。
+    对每标的的抓取逻辑/质检/退出码语义没有任何影响，只是"要更新哪些代码"这份清单的
+    来源从写死的字典换成了目录扫描。"""
+    symbol_map = {}
+    for daily_file in sorted(data_dir.glob('*_daily.csv')):
+        code = daily_file.name[: -len('_daily.csv')]
+        if len(code) != 6 or not code.isdigit():
+            continue  # 目录里不应该有这种命名，跳过而不是报错——不是本脚本的职责
+        prefix = infer_market_prefix(code)
+        if prefix is None:
+            continue  # 未知市场前缀（当前数据集里不会发生，见 add_symbol.rs 同款拒绝规则）
+        symbol_map[code] = f'{prefix}{code}'
+    return symbol_map
 
 
 def _load_existing(code, data_dir):
@@ -207,7 +245,8 @@ def update_target(code, sym, confirm_events=False, end_date=None, data_dir=None)
 
 def main():
     parser = argparse.ArgumentParser(description='SPEC-M6 §1 数据侧增量更新管道')
-    parser.add_argument('codes', nargs='*', help='要更新的标的代码（默认：SYMBOL_MAP 全部10个）')
+    parser.add_argument('codes', nargs='*',
+                         help='要更新的标的代码（默认：data/ashare/ 目录下扫描到的全部标的）')
     parser.add_argument('--confirm-events', action='store_true',
                          help='放行本次检出的新公司行为事件（默认不放行，中止等待人工确认）')
     parser.add_argument('--end-date', default=None,
@@ -218,13 +257,17 @@ def main():
     args = parser.parse_args()
 
     data_dir = Path(args.data_dir) if args.data_dir else DATA_DIR
-    codes = args.codes or sorted(SYMBOL_MAP.keys())
+    symbol_map = discover_symbol_map(data_dir)
+    codes = args.codes or sorted(symbol_map.keys())
     results = {}
-    for code in codes:
-        sym = SYMBOL_MAP.get(code)
+    for i, code in enumerate(codes):
+        if i > 0:
+            time.sleep(INTER_SYMBOL_THROTTLE_SECONDS)
+        sym = symbol_map.get(code)
         if not sym:
             results[code] = {'code': code, 'status': 'error',
-                              'reason': f'未知标的代码 {code}，SYMBOL_MAP 里没有登记'}
+                              'reason': f'未知标的代码 {code}，{data_dir} 下没有扫描到 '
+                                        f'{code}_daily.csv，或代码前缀不属于已知市场'}
             continue
         try:
             results[code] = update_target(code, sym, confirm_events=args.confirm_events,
