@@ -1,0 +1,66 @@
+# 候选三号模拟盘：全天候候选三号（SPEC-M29-增量.md §3）股/债/金三腿场内 ETF 固定权重
+# 再平衡（FixedWeight），M29 首验通过。配置内容原样照抄 configs/all_weather_etf.toml
+# （数据/data.sanity/engine/cost/strategy/benchmark/significance 段完全一致），只新增
+# [paper] 块用于建立模拟盘。用户原始心智模型：不挑股票、不做时序判断，靠低相关性资产
+# 的固定配比 + 定期再平衡换回目标权重来降回撤——全天候的卖点是回撤和稳定性，不是收益
+# 率，读台账/报告时请按这个维度看。
+#
+# 诚实边界（同 all_weather_etf.toml，务必读完）：
+# 1. 契约原本要求四腿（股/债/金/商品），商品腿（159985 豆粕ETF、备选 161226 国投白银
+#    LOF）经 `quantbrew add-symbol` 实测均失败——腾讯 `fqkline` 接口对这两个标的从不
+#    返回 `hfqday`（后复权）键，导致"原始价∩复权价"交集恒为空。额外抽查 159981、
+#    159980 两个商品期货类 ETF 复现同一问题，159919/159901（普通股票型 ETF）则正常。
+#    当前数据管线下没有可用的商品 ETF，本配置是三腿版本（股/债/金），不是原始设想的
+#    四腿。
+# 2. 三条腿股/债/金各 25%，合计 75%，剩余 25% 为现金留存（不是四腿刚好补满 100%）。
+# 3. 样本区间覆盖了中国债券十年长期慢牛 + 黄金 2015 年以来的大牛市——回测里债/金两条
+#    腿的正贡献有强烈的体制依赖，不能外推到"债市转熊/金价转熊"的未来区间。
+#
+# 运行：
+#   cargo run -p qb-cli -- paper init configs/paper_candidate3.toml
+#   cargo run -p qb-cli -- paper step configs/paper_candidate3.toml
+#   cargo run -p qb-cli -- paper status configs/paper_candidate3.toml
+
+[data]
+files = { "510300" = "data/ashare/510300_daily.csv", "511010" = "data/ashare/511010_daily.csv", "518880" = "data/ashare/518880_daily.csv" }
+
+[data.sanity]
+# 三腿都是 ETF，波动通常比个股温和；511010（国债ETF）尤其平稳，510300/518880 用常规
+# ETF 锚点（跟 sma_510300.toml 一致）。三腿价格区间跨度很大（2~145 元），不配
+# last_close_range（同 momentum_10.toml 的已知局限：单一区间不适用于跨度悬殊的标的池）。
+max_daily_move = 0.21
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+# ETF 无印花税（跟 sma_510300.toml 同一惯例，三条腿都是 ETF）。
+stamp_bps = 0.0
+
+[strategy]
+kind = "fixed_weight"
+# 基础版：季度再平衡（约 60 个交易日）。网格候选见
+# configs/all_weather_etf_walkforward.toml（20/60/120 三档对照）。
+rebalance_days = 60
+targets = { "510300" = 0.25, "511010" = 0.25, "518880" = 0.25 }
+
+[benchmark]
+# 对照：纯持有 510300（沪深300 ETF）——全天候配置真正要回答的问题是"跟只买股票相比，
+# 加了债/金两条腿、放弃一部分股票仓位，回撤和稳定性有没有变好"，不是跟另一个多资产
+# 基准比收益率。
+kind = "buy_and_hold"
+weight = 1.0
+symbol = "510300"
+
+[significance]
+bootstrap_samples = 2000
+bootstrap_seed = 42
+
+# ===== 候选三号模拟盘（M29 首验通过：股/债/金三腿全天候） =====
+[paper]
+inception_date = "2026-07-01"
+ledger_dir = "paper_ledger_candidate3"
