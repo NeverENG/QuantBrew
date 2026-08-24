@@ -26,6 +26,9 @@
 
 ## 3. 数据契约
 
+（字段名修订 2026-08-25：净利增速输出列定名 `netprofit_yoy_growth`——sjltz 为同比
+非环比，实施方发现误称，须在内核侧 FundamentalField 枚举铸造前统一。）
+
 - 编译（单季度差分/派生）归 QuantScout：新脚本 compile_fundamentals，从
   data/fundamentals/ 快照归档产出 `data/fundamentals_compiled/{symbol}_fundamentals.csv`
   （symbol=裸 security_code 非 secucode——Symbol 全仓库裸代码约定），表头
