@@ -165,10 +165,25 @@ pub struct DataConfig {
     /// `[data.files]` 里单个标的的文件命名是同一套约定）。`mode = "files"` 时忽略。
     #[serde(default)]
     pub data_dir: Option<PathBuf>,
-    /// `mode = "universe"` 必填：清单快照目录（沿用 QuantScout `YYYY-MM-DD.csv`
-    /// 归档命名约定）。`mode = "files"` 时忽略。
+    /// `mode = "universe"` 时二选一之一（跟 `history_manifest_dir` 互斥，见该字段
+    /// 文档）：清单快照目录（沿用 QuantScout `YYYY-MM-DD.csv` 归档命名约定），只取
+    /// *文件名最新*的一份，套用到数据集的整个历史区间（SPEC-M26-增量.md §8 阶段1
+    /// 简化，如实披露入场前视偏差，不是"点位重构"）。`mode = "files"` 时忽略。
     #[serde(default)]
     pub universe_manifest_dir: Option<PathBuf>,
+    /// `mode = "universe"` 时二选一之一（跟 `universe_manifest_dir` 互斥，见
+    /// `validate::validate_common`）：清单快照*目录*，但消费的是目录里*全部*
+    /// `YYYY-MM-DD.csv` 月度清单快照（QuantScout 历史宇宙生成工具产出，本仓库真实
+    /// 数据 141 份，2015-01~2026-08），逐回测日取"≤该日最近的一份月度清单"确定当日
+    /// 成员（SPEC-M26-增量.md §8 阶段3：逐清单时点解析，覆盖 2015-01 起的全部历史
+    /// 区间，不再只对"最新快照日之后"这一小段消除入场前视偏差）。跟
+    /// `universe_manifest_dir` 语义/命名约定完全一样（同一套 QuantScout 归档格式），
+    /// 只是消费方式从"挑一份"变成"全都要"——两者是同一种数据的两种装配策略，不能
+    /// 同时设置（`validate_common` 结构化拒绝，避免"两条路径都能装配、悄悄选一个"
+    /// 的歧义）。**没有解决**退市幸存者偏差，见 SPEC-M26-增量.md §2，披露边界跟
+    /// `universe_manifest_dir` 完全一样。`mode = "files"` 时忽略。
+    #[serde(default)]
+    pub history_manifest_dir: Option<PathBuf>,
     /// SPEC-M2 §2 锚点质检，`[data.sanity]`，可选（不写则跳过锚点质检）。
     #[serde(default)]
     pub sanity: Option<qb_data::SanityConfig>,

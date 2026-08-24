@@ -207,12 +207,14 @@ fn compute_hypothesis_fingerprint(cfg: &Config, dataset_fingerprint: &str) -> St
         files,
         data_dir,
         universe_manifest_dir,
+        history_manifest_dir,
         sanity,
     } = &cfg.data;
     // `validate_hypothesis_spec` -> `validate_walkforward_config` 已经拒绝了
-    // `universe` 模式，这两项在 experiment 场景下恒 `None`，显式忽略而不是悄悄漏掉。
+    // `universe` 模式，这几项在 experiment 场景下恒 `None`，显式忽略而不是悄悄漏掉。
     debug_assert!(data_dir.is_none());
     debug_assert!(universe_manifest_dir.is_none());
+    debug_assert!(history_manifest_dir.is_none());
 
     let (sanity_max_daily_move, sanity_last_close_range) = match sanity {
         Some(qb_data::SanityConfig {

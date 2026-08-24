@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use qb_core::{Bar, CorporateEvent, Symbol};
@@ -170,6 +170,72 @@ impl MarketData {
             exit_dates: self.exit_dates.clone(),
         }
     }
+
+    /// 逐清单时点解析（SPEC-M26-增量.md §8 阶段3）：`manifests` 是按日期升序排列的
+    /// `(该月清单生效日, 该月成员集合)` 列表（`qb_data::universe::load_point_in_time_universe_market_data`
+    /// 的调用点负责保证升序，这里不重新排序——不是"防御性"缺失，是"谁构造谁保证前置
+    /// 条件"的既有分工，跟 `slice_by_date_range` 对 `self.dates` 已经升序的假设是同一
+    /// 惯例）。
+    ///
+    /// 语义：某个品种在某一天的 bar 是否保留，取决于"≤ 该天最近的一份清单"是否把这个
+    /// 品种列为成员——不是全局 `bars_on`/`bar_on` 加一层运行期开关，而是直接产出一份
+    /// 已经按点位过滤好的 `MarketData`，下游（引擎、既有 `bars_on`/`prev_close` 等只读
+    /// 查询方法）零改动就能拿到正确的时点视图（架构纪律：引擎零业务智能，"哪天该看见
+    /// 哪些标的"这件事的判断逻辑只应该存在于装配层一处）。
+    ///
+    /// 早于所有清单日期的 bar（现实数据里不应该出现——本仓库清单最早 2015-01，日线
+    /// 数据同一天起——但不假设调用方已经保证这一点）没有任何清单可以作证它的时点成员
+    /// 身份，按"没有证据不能认定"处理，直接丢弃，不是回退到"最早一份清单"这种隐式
+    /// 假设（跟 SPEC §3 "禁止隐式推断"的红线是同一条原则的另一处应用）。
+    ///
+    /// 不假设 `manifests` 里的成员集合单调递增（生成侧当前确实单调递增，但这里按"每个
+    /// 月度区间各自独立判断成员资格"实现，不依赖这条生成侧契约——万一未来生成侧允许
+    /// 成员退出，这里不需要跟着改）。
+    pub fn filter_by_point_in_time_membership(
+        &self,
+        manifests: &[(NaiveDate, BTreeSet<Symbol>)],
+    ) -> MarketData {
+        let mut series: BTreeMap<Symbol, BTreeMap<NaiveDate, Bar>> = BTreeMap::new();
+        let mut date_set: BTreeSet<NaiveDate> = BTreeSet::new();
+
+        for (symbol, per_symbol) in &self.series {
+            let mut kept: BTreeMap<NaiveDate, Bar> = BTreeMap::new();
+            for (idx, (manifest_date, members)) in manifests.iter().enumerate() {
+                if !members.contains(symbol) {
+                    continue;
+                }
+                let window = match manifests.get(idx + 1) {
+                    Some((next_date, _)) => per_symbol.range(*manifest_date..*next_date),
+                    None => per_symbol.range(*manifest_date..),
+                };
+                for (date, bar) in window {
+                    kept.insert(*date, *bar);
+                    date_set.insert(*date);
+                }
+            }
+            if !kept.is_empty() {
+                series.insert(symbol.clone(), kept);
+            }
+        }
+
+        let mut corporate_events: BTreeMap<NaiveDate, Vec<CorporateEvent>> = BTreeMap::new();
+        for (date, evs) in &self.corporate_events {
+            if date_set.contains(date) {
+                corporate_events.insert(*date, evs.clone());
+            }
+        }
+
+        MarketData {
+            dates: date_set.into_iter().collect(),
+            series,
+            corporate_events,
+            // 退出记录跟点位过滤是两条独立的红线（§3 vs §8 阶段3），互不覆盖：一个标的
+            // 即使某个月不在清单成员里也可能仍有显式退出记录（现阶段 `universe` 装配
+            // 路径尚未接入真实退出归档，这份表恒为空，见 `load_point_in_time_universe_market_data`
+            // 文档），原样保留不受这次过滤影响。
+            exit_dates: self.exit_dates.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -303,5 +369,97 @@ mod tests {
 
         let sliced_in = md.slice_by_date_range(d(2020, 1, 1), d(2020, 1, 2));
         assert_eq!(sliced_in.corporate_events_on(d(2020, 1, 2)).len(), 1);
+    }
+
+    // --- filter_by_point_in_time_membership（SPEC-M26-增量.md §8 阶段3）---
+
+    #[test]
+    fn point_in_time_filter_excludes_symbol_before_its_manifest_entry() {
+        // A 从 2020-01-01 起就有真实日线数据，但只在 2020-01-15 之后才进入某一份清单
+        // （模拟"listing_date 在 2020-01-15 之后才被清单纳入"这类场景，即使碰巧数据
+        // 提供方给了更早的行情）——2020-01-15 之前的截面不应该看到 A。
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            Symbol::from("A"),
+            vec![
+                bar(d(2020, 1, 1), 1.0),
+                bar(d(2020, 1, 10), 1.1),
+                bar(d(2020, 1, 20), 1.2),
+            ],
+        );
+        let md = MarketData::from_series(raw);
+
+        let mut jan15_members = BTreeSet::new();
+        jan15_members.insert(Symbol::from("A"));
+        let manifests = vec![(d(2020, 1, 15), jan15_members)];
+
+        let filtered = md.filter_by_point_in_time_membership(&manifests);
+        assert!(filtered.bar_on(&Symbol::from("A"), d(2020, 1, 1)).is_none());
+        assert!(
+            filtered
+                .bar_on(&Symbol::from("A"), d(2020, 1, 10))
+                .is_none()
+        );
+        assert!(
+            filtered
+                .bar_on(&Symbol::from("A"), d(2020, 1, 20))
+                .is_some()
+        );
+        assert_eq!(filtered.dates(), &[d(2020, 1, 20)]);
+    }
+
+    #[test]
+    fn point_in_time_filter_switches_membership_month_to_month() {
+        // B 在 1 月清单里，2 月清单里被剔除（哪怕生成侧现状单调递增，过滤实现本身不
+        // 依赖这条假设——见方法文档），3 月清单里又重新出现。
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            Symbol::from("B"),
+            vec![
+                bar(d(2020, 1, 5), 1.0),
+                bar(d(2020, 2, 5), 2.0),
+                bar(d(2020, 3, 5), 3.0),
+            ],
+        );
+        let md = MarketData::from_series(raw);
+
+        let mut has_b = BTreeSet::new();
+        has_b.insert(Symbol::from("B"));
+        let manifests = vec![
+            (d(2020, 1, 1), has_b.clone()),
+            (d(2020, 2, 1), BTreeSet::new()),
+            (d(2020, 3, 1), has_b),
+        ];
+
+        let filtered = md.filter_by_point_in_time_membership(&manifests);
+        assert!(filtered.bar_on(&Symbol::from("B"), d(2020, 1, 5)).is_some());
+        assert!(filtered.bar_on(&Symbol::from("B"), d(2020, 2, 5)).is_none());
+        assert!(filtered.bar_on(&Symbol::from("B"), d(2020, 3, 5)).is_some());
+    }
+
+    #[test]
+    fn point_in_time_filter_drops_corporate_events_on_excluded_dates() {
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            Symbol::from("A"),
+            vec![bar(d(2020, 1, 1), 1.0), bar(d(2020, 2, 1), 2.0)],
+        );
+        let events = vec![qb_core::CorporateEvent {
+            symbol: Symbol::from("A"),
+            ex_date: d(2020, 1, 1),
+            cash_per_share: 0.1,
+            share_ratio: 1.0,
+        }];
+        let md = MarketData::from_series(raw).with_corporate_events(events);
+
+        let mut has_a = BTreeSet::new();
+        has_a.insert(Symbol::from("A"));
+        // 清单从 2020-02-01 起才纳入 A——1 月的分红事件对应的那天已经不在过滤后的
+        // 交易日轴上，事件也应该一并消失（不然引擎会在一个"根本看不见这个标的"的
+        // 时点上尝试消费它的公司行为，属于矛盾状态）。
+        let manifests = vec![(d(2020, 2, 1), has_a)];
+
+        let filtered = md.filter_by_point_in_time_membership(&manifests);
+        assert!(filtered.corporate_events_on(d(2020, 1, 1)).is_empty());
     }
 }

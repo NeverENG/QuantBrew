@@ -35,7 +35,11 @@ pub const SCHEMA_JSON: &str = r##"{
         },
         "universe_manifest_dir": {
           "type": "string",
-          "description": "mode=\"universe\" 必填：清单快照目录（QuantScout `YYYY-MM-DD.csv` 归档约定）。mode=\"files\" 时忽略。"
+          "description": "mode=\"universe\" 时二选一之一（跟 history_manifest_dir 互斥）：清单快照目录（QuantScout `YYYY-MM-DD.csv` 归档约定），只取文件名最新的一份，套用到数据集整个历史区间（SPEC-M26-增量.md §8 阶段1，如实披露入场前视偏差）。mode=\"files\" 时忽略。"
+        },
+        "history_manifest_dir": {
+          "type": "string",
+          "description": "mode=\"universe\" 时二选一之一（跟 universe_manifest_dir 互斥）：清单快照目录，但消费目录里全部 `YYYY-MM-DD.csv` 月度清单快照，逐回测日取“≤该日最近的一份月度清单”确定当日成员（SPEC-M26-增量.md §8 阶段3：逐清单时点解析，覆盖 2015-01 起全部历史区间）。仍然只消除入场前视偏差，退市幸存者偏差 0 消除。mode=\"files\" 时忽略。"
         },
         "sanity": {
           "type": "object",
@@ -58,7 +62,17 @@ pub const SCHEMA_JSON: &str = r##"{
             "required": ["mode"]
           },
           "then": {
-            "required": ["data_dir", "universe_manifest_dir"]
+            "required": ["data_dir"],
+            "oneOf": [
+              {
+                "required": ["universe_manifest_dir"],
+                "not": { "required": ["history_manifest_dir"] }
+              },
+              {
+                "required": ["history_manifest_dir"],
+                "not": { "required": ["universe_manifest_dir"] }
+              }
+            ]
           },
           "else": {
             "required": ["files"],
@@ -359,18 +373,43 @@ mod tests {
                 .unwrap(),
             1
         );
-        // universe 模式下 data_dir/universe_manifest_dir 必填（跟
-        // `validate::validate_common` 的分支校验绑在一起，不是各自演化）。
-        let universe_required = schema["properties"]["data"]["allOf"][0]["then"]["required"]
+        // universe 模式下 data_dir 无条件必填（跟 `validate::validate_common` 的分支
+        // 校验绑在一起，不是各自演化）；universe_manifest_dir/history_manifest_dir
+        // 是 SPEC-M26-增量.md §8 阶段1/阶段3 的二选一（`oneOf` 两支各自要求其中一个、
+        // 排斥另一个），这里逐支断言字段名，不是只看顶层 `required`。
+        let then_clause = &schema["properties"]["data"]["allOf"][0]["then"];
+        let universe_required: Vec<&str> = then_clause["required"]
             .as_array()
-            .unwrap();
-        let universe_required_strs: Vec<&str> = universe_required
+            .unwrap()
             .iter()
             .map(|v| v.as_str().unwrap())
             .collect();
+        assert_eq!(universe_required, vec!["data_dir"]);
+
+        let one_of = then_clause["oneOf"].as_array().unwrap();
+        assert_eq!(one_of.len(), 2);
+        fn str_array(v: &serde_json::Value) -> Vec<&str> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap())
+                .collect()
+        }
         assert_eq!(
-            universe_required_strs,
-            vec!["data_dir", "universe_manifest_dir"]
+            str_array(&one_of[0]["required"]),
+            vec!["universe_manifest_dir"]
+        );
+        assert_eq!(
+            str_array(&one_of[0]["not"]["required"]),
+            vec!["history_manifest_dir"]
+        );
+        assert_eq!(
+            str_array(&one_of[1]["required"]),
+            vec!["history_manifest_dir"]
+        );
+        assert_eq!(
+            str_array(&one_of[1]["not"]["required"]),
+            vec!["universe_manifest_dir"]
         );
 
         assert_eq!(

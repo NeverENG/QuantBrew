@@ -586,57 +586,135 @@ fn run_cmd(
                 (md, None)
             }
             config::DataMode::Universe => {
-                // `validate_config` 已经确认这两项在 universe 模式下必填。
+                // `validate_config` 已经确认 data_dir 必填、universe_manifest_dir/
+                // history_manifest_dir 二选一恰好一个。
                 let data_dir = cfg
                     .data
                     .data_dir
                     .as_ref()
                     .expect("validate_config 已确认 universe 模式下 data_dir 存在");
-                let manifest_dir =
-                    cfg.data.universe_manifest_dir.as_ref().expect(
-                        "validate_config 已确认 universe 模式下 universe_manifest_dir 存在",
-                    );
 
-                let assembly = qb_data::load_universe_market_data(
-                    manifest_dir,
-                    data_dir,
-                    CheckMode::Strict,
-                    cfg.data.sanity.as_ref(),
-                )
-                .with_context(|| {
-                    format!(
-                        "universe 装配失败（清单目录 {}，日线目录 {}）",
-                        manifest_dir.display(),
-                        data_dir.display()
-                    )
-                })?;
+                match cfg.data.history_manifest_dir.as_ref() {
+                    // SPEC-M26-增量.md §8 阶段3：逐清单时点解析——消费清单目录里
+                    // *全部*月度快照，逐回测日取"≤该日最近的一份月度清单"确定当日
+                    // 成员，不再"单快照套全历史"。
+                    Some(history_dir) => {
+                        let assembly = qb_data::load_point_in_time_universe_market_data(
+                            history_dir,
+                            data_dir,
+                            CheckMode::Strict,
+                            cfg.data.sanity.as_ref(),
+                        )
+                        .with_context(|| {
+                            format!(
+                                "universe 逐清单时点解析装配失败（清单目录 {}，日线目录 {}）",
+                                history_dir.display(),
+                                data_dir.display()
+                            )
+                        })?;
 
-                // SPEC-M26-增量.md §2/§4 披露要求：装配用的是哪一天的清单快照、
-                // 缺失了多少标的，必须显式打印，不能悄悄选定（阶段1简化：只取*文件名
-                // 最新*的一份快照当"全期成员"，对更早的历史区间存在入场前视偏差——
-                // 时点重构是 SPEC §8 阶段3 的范围，这里如实披露而不是佯装已解决）。
-                println!(
-                    "宇宙装配：清单快照 {}（{}） | 清单标的 {} | 有日线文件 {} | 实际参与 {} | 缺失 {}",
-                    assembly.manifest_path.display(),
-                    assembly.manifest_date,
-                    assembly.manifest_symbol_count,
-                    assembly.matched_symbol_count,
-                    assembly.matched_symbol_count,
-                    assembly.missing_symbol_count,
-                );
-                println!(
-                    "注意：本次快照被套用到数据集的整个历史区间（阶段1简化，非逐日时点重构），\
-                    对更早的历史存在入场前视偏差，不代表幸存者偏差已解决（详见 SPEC-M26-增量.md §2）。"
-                );
+                        // SPEC-M26-增量.md §2/§8 阶段3 披露要求：措辞必须明确"逐月
+                        // 时点重构"而不是"单快照套全历史"，且必须重申退市幸存者偏差
+                        // 依然是 0 消除——两条披露缺一不可。
+                        println!(
+                            "宇宙装配：逐月时点重构（{} 份清单，{}~{}，来源 {}） | 清单标的并集 {} | \
+                            有日线文件 {} | 实际参与 {} | 缺失 {}",
+                            assembly.manifest_count,
+                            assembly.earliest_manifest_date,
+                            assembly.latest_manifest_date,
+                            assembly.history_manifest_dir.display(),
+                            assembly.union_symbol_count,
+                            assembly.matched_symbol_count,
+                            assembly.matched_symbol_count,
+                            assembly.missing_symbol_count,
+                        );
+                        println!(
+                            "注意：每个回测日取≤该日最近一份月度清单确定当日成员（月内成员不变），\
+                            仅消除入场前视偏差；退市幸存者偏差仍为 0 消除（数据源结构性限制，\
+                            详见 SPEC-M26-增量.md §2）。"
+                        );
 
-                let summary = library::UniverseSummary {
-                    manifest_path: assembly.manifest_path.clone(),
-                    manifest_date: assembly.manifest_date,
-                    manifest_symbol_count: assembly.manifest_symbol_count,
-                    matched_symbol_count: assembly.matched_symbol_count,
-                    missing_symbol_count: assembly.missing_symbol_count,
-                };
-                (assembly.market_data, Some(summary))
+                        // SPEC-M26-增量.md §8 阶段3 验收项：早期清单成员数应明显少于
+                        // 近期（同一批日线数据，随着更多标的过了各自的 listing_date
+                        // 陆续进入清单）。用"这份清单自己的成员数 ∩ 有日线文件"对照，
+                        // 不是某一个具体交易日的截面 bar 计数——后者会混入"这一天恰好
+                        // 停牌/未成立"的噪声，不是纯粹的清单口径。
+                        println!(
+                            "早期 vs 近期清单成员数（并集 ∩ 有日线文件共 {} 只可参与，不同月份清单各自口径）：\
+                            {} 只 ∩ 有日线文件 {} 只（{}） → {} 只 ∩ 有日线文件 {} 只（{}）",
+                            assembly.matched_symbol_count,
+                            assembly.earliest_manifest_symbol_count,
+                            assembly.earliest_manifest_matched_count,
+                            assembly.earliest_manifest_date,
+                            assembly.latest_manifest_symbol_count,
+                            assembly.latest_manifest_matched_count,
+                            assembly.latest_manifest_date,
+                        );
+
+                        let summary = library::UniverseSummary {
+                            manifest_path: assembly.latest_manifest_path.clone(),
+                            manifest_date: assembly.latest_manifest_date,
+                            manifest_symbol_count: assembly.union_symbol_count,
+                            matched_symbol_count: assembly.matched_symbol_count,
+                            missing_symbol_count: assembly.missing_symbol_count,
+                            history: Some(library::HistoryManifestSummary {
+                                history_manifest_dir: assembly.history_manifest_dir.clone(),
+                                manifest_count: assembly.manifest_count,
+                                earliest_manifest_date: assembly.earliest_manifest_date,
+                                latest_manifest_date: assembly.latest_manifest_date,
+                                union_symbol_count: assembly.union_symbol_count,
+                            }),
+                        };
+                        (assembly.market_data, Some(summary))
+                    }
+                    None => {
+                        let manifest_dir = cfg.data.universe_manifest_dir.as_ref().expect(
+                            "validate_config 已确认二选一时至少 universe_manifest_dir 存在",
+                        );
+
+                        let assembly = qb_data::load_universe_market_data(
+                            manifest_dir,
+                            data_dir,
+                            CheckMode::Strict,
+                            cfg.data.sanity.as_ref(),
+                        )
+                        .with_context(|| {
+                            format!(
+                                "universe 装配失败（清单目录 {}，日线目录 {}）",
+                                manifest_dir.display(),
+                                data_dir.display()
+                            )
+                        })?;
+
+                        // SPEC-M26-增量.md §2/§4 披露要求：装配用的是哪一天的清单快照、
+                        // 缺失了多少标的，必须显式打印，不能悄悄选定（阶段1简化：只取*文件名
+                        // 最新*的一份快照当"全期成员"，对更早的历史区间存在入场前视偏差——
+                        // 时点重构是 SPEC §8 阶段3 的范围，这里如实披露而不是佯装已解决）。
+                        println!(
+                            "宇宙装配：清单快照 {}（{}） | 清单标的 {} | 有日线文件 {} | 实际参与 {} | 缺失 {}",
+                            assembly.manifest_path.display(),
+                            assembly.manifest_date,
+                            assembly.manifest_symbol_count,
+                            assembly.matched_symbol_count,
+                            assembly.matched_symbol_count,
+                            assembly.missing_symbol_count,
+                        );
+                        println!(
+                            "注意：本次快照被套用到数据集的整个历史区间（阶段1简化，非逐日时点重构），\
+                            对更早的历史存在入场前视偏差，不代表幸存者偏差已解决（详见 SPEC-M26-增量.md §2）。"
+                        );
+
+                        let summary = library::UniverseSummary {
+                            manifest_path: assembly.manifest_path.clone(),
+                            manifest_date: assembly.manifest_date,
+                            manifest_symbol_count: assembly.manifest_symbol_count,
+                            matched_symbol_count: assembly.matched_symbol_count,
+                            missing_symbol_count: assembly.missing_symbol_count,
+                            history: None,
+                        };
+                        (assembly.market_data, Some(summary))
+                    }
+                }
             }
         };
 

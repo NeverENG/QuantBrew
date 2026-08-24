@@ -37,6 +37,15 @@ pub struct DataSummary {
 /// 交集统计数字，跟 `qb_data::UniverseAssembly` 的字段一一对应（这里单独定义而不是
 /// 直接复用那个类型，是因为 `qb_data` 不该反向依赖 `qb-cli` 的序列化需求——`qb-cli`
 /// 这层只负责把已经算好的统计数字誊抄进可序列化的展示结构）。
+///
+/// `history` 是 SPEC-M26-增量.md §8 阶段3 新增的可选字段（`#[serde(default)]`，
+/// additive，旧 index.jsonl 记录反序列化时补 `None`，读旧库不受影响）：阶段1单快照
+/// 路径下恒 `None`；阶段3 逐清单时点解析路径下 `Some`，携带"用了多少份清单/跨了
+/// 多长时间"这份阶段1不存在的额外披露信息。`manifest_path`/`manifest_date`/
+/// `manifest_symbol_count` 在阶段3 路径下填的是"最新一份清单"的等价值（跟阶段1同一
+/// 组字段语义尽量对齐，方便 `render_library_table` 不用为两条路径分别写展示逻辑），
+/// 但真正区分"这是不是逐清单时点解析"的判断依据是 `history.is_some()`，不是靠这三个
+/// 字段的取值猜。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UniverseSummary {
     pub manifest_path: PathBuf,
@@ -44,6 +53,20 @@ pub struct UniverseSummary {
     pub manifest_symbol_count: usize,
     pub matched_symbol_count: usize,
     pub missing_symbol_count: usize,
+    #[serde(default)]
+    pub history: Option<HistoryManifestSummary>,
+}
+
+/// `UniverseSummary::history`（SPEC-M26-增量.md §8 阶段3）：逐清单时点解析用了
+/// 多少份清单、跨了多长时间、并集标的数是多少——阶段1单快照路径没有这几个数字
+/// （阶段1只有单一一份快照，没有"多少份""跨多久"的概念）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryManifestSummary {
+    pub history_manifest_dir: PathBuf,
+    pub manifest_count: usize,
+    pub earliest_manifest_date: NaiveDate,
+    pub latest_manifest_date: NaiveDate,
+    pub union_symbol_count: usize,
 }
 
 /// `index.jsonl` 里的一行记录（SPEC-M3-增量.md §3.5-A 给出的字段集合）。
@@ -199,7 +222,16 @@ fn render_library_table(records: &[IndexRecord]) -> String {
             // 或者数量是否超过某个阈值这类内容嗅探）。`files` 模式沿用原逻辑：symbols
             // 为空是异常情况（配置里 data.files 总要有至少一个），兜底成 "N/A"。
             let symbols = if let Some(u) = &r.data.universe {
-                format!("{} 只（清单目录）", u.matched_symbol_count)
+                match &u.history {
+                    // SPEC-M26-增量.md §8 阶段3：逐清单时点解析路径额外披露用了多少
+                    // 份月度清单——跟阶段1单快照路径共用"N 只（清单目录）"这半句，不
+                    // 是两套完全独立的措辞，方便一眼看出两条路径的关联。
+                    Some(h) => format!(
+                        "{} 只（清单目录，逐月时点重构 {} 份）",
+                        u.matched_symbol_count, h.manifest_count
+                    ),
+                    None => format!("{} 只（清单目录）", u.matched_symbol_count),
+                }
             } else if r.symbols.is_empty() {
                 "N/A".to_string()
             } else {
@@ -616,6 +648,7 @@ mod tests {
             manifest_symbol_count: 5243,
             matched_symbol_count: 15,
             missing_symbol_count: 5228,
+            history: None,
         });
         let table = render_library_table(&[record]);
         let row = table

@@ -1,0 +1,57 @@
+# universe 装配模式·逐清单时点解析端到端冒烟（SPEC-M26-增量.md §8 阶段3）：截面动量
+# CsMomentum 在"逐月清单并集 ∩ 日线目录"标的池上跑，每个回测日按"≤该日最近的一份
+# 月度清单"确定当日成员——不再是阶段1"单快照套全历史"。运行：
+#   cargo run -p qb-cli -- run configs/momentum_universe_history_smoke.toml --out r.json
+#
+# 跟 momentum_universe_smoke.toml（阶段1）的唯一区别：`universe_manifest_dir`
+# （../QuantScout/data/universe，只读最新一份"当前挂牌"快照）换成
+# `history_manifest_dir`（../QuantScout/data/universe_history，读全部 141 份
+# "listing_date<=该月"月度重构清单，2015-01~2026-08）——两个字段结构化互斥
+# （`validate::validate_common`），不能同时出现在同一份配置里：它们是同一种数据的
+# 两种装配策略，不是可以叠加的两个选项，共存会留下一个永不被读取的必填字段。
+#
+# 真实数据验证过的差异（不是臆测）：本仓库 data/ashare 111 个真实标的（不含
+# ETF：510300/510500/511010/518880 这四个本来就不在"沪深全市场股票"清单范围内，
+# 阶段1/阶段3 都一样排除）里，跟 2015-01-05 那份最早月度清单的交集只有 63 个，跟
+# 2026-08-21 最新月度清单的交集有 107 个——早期截面明显少于近期截面，逐清单时点解析
+# 在真实数据上确实改变了候选池，不是"跑通了但数字没变化"的空转。
+#
+# 诚实边界（SPEC-M26-增量.md §2，跟阶段1完全一样，未增未减）：只消除入场前视偏差
+# （2015 年截面不会出现晚于 2015 年才进清单的标的）；退市幸存者偏差仍是 0 消除
+# （数据源结构性限制：交易所现挂牌名单永远不含已退市代码）。
+
+[data]
+mode = "universe"
+# 日线目录：跟阶段1冒烟同一份数据，方便直接对比两条装配路径在同样的日线数据上跑
+# 出的差异。
+data_dir = "data/ashare"
+# 清单快照目录：QuantScout 历史宇宙重构工具的产出目录（只读引用，跨仓库依赖——本
+# 仓库不拷贝这份数据）。相对路径，假定 QuantScout 与 QuantBrew 是同级兄弟目录。
+history_manifest_dir = "../QuantScout/data/universe_history"
+
+[data.sanity]
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[strategy]
+kind = "cs_momentum"
+lookback = 120
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+
+[benchmark]
+# SPEC-M26-增量.md §5：universe 模式默认对照A——宽基指数 ETF（510300）买入持有。
+# 装配跟清单/history_manifest_dir 无关（单独从 data_dir 按标的代码直接加载，不经过
+# 清单成员校验——ETF 从来就不在"沪深全市场股票"清单范围内，见上面的诚实边界说明）。
+kind = "buy_and_hold"
+weight = 0.95

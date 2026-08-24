@@ -54,8 +54,11 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
             }
         }
         // SPEC-M26-增量.md §4：universe 模式不写 [data.files]（标的池由清单+日线目录
-        // 动态装配），但 data_dir/universe_manifest_dir 两项必须显式给出——这两项没有
-        // 合理的缺省值可以退化（缺一个都无法定位磁盘上的数据）。
+        // 动态装配），但 data_dir 必须显式给出——没有合理的缺省值可以退化（无法定位
+        // 磁盘上的日线数据）。清单来源（`universe_manifest_dir` 单快照 | `history_
+        // manifest_dir` 逐清单时点解析，SPEC §8 阶段1/阶段3）二选一，恰好一个：都不给
+        // 无法定位清单，都给是"两条装配路径都能跑、悄悄选一个"的歧义，两种情形都结构化
+        // 拒绝，不是靠调用方（main.rs）自己约定优先级来"悄悄选定"。
         crate::config::DataMode::Universe => {
             if cfg.data.data_dir.is_none() {
                 return Err(ConfigError {
@@ -64,12 +67,30 @@ fn validate_common(cfg: &Config) -> Result<(), ConfigError> {
                     expected: "mode = \"universe\" 时必须给出日线目录".to_string(),
                 });
             }
-            if cfg.data.universe_manifest_dir.is_none() {
-                return Err(ConfigError {
-                    field: "data.universe_manifest_dir".to_string(),
-                    value: "<missing>".to_string(),
-                    expected: "mode = \"universe\" 时必须给出清单快照目录".to_string(),
-                });
+            match (
+                &cfg.data.universe_manifest_dir,
+                &cfg.data.history_manifest_dir,
+            ) {
+                (None, None) => {
+                    return Err(ConfigError {
+                        field: "data.universe_manifest_dir".to_string(),
+                        value: "<missing>".to_string(),
+                        expected: "mode = \"universe\" 时必须给出 universe_manifest_dir（单快照，\
+                            SPEC-M26-增量.md §8 阶段1）或 history_manifest_dir（逐清单时点解析，\
+                            §8 阶段3）二者之一"
+                            .to_string(),
+                    });
+                }
+                (Some(_), Some(_)) => {
+                    return Err(ConfigError {
+                        field: "data.history_manifest_dir".to_string(),
+                        value: "<both set>".to_string(),
+                        expected: "universe_manifest_dir 与 history_manifest_dir 互斥（前者单快照\
+                            套全历史，后者逐清单时点解析），只能设置一个"
+                            .to_string(),
+                    });
+                }
+                _ => {}
             }
         }
     }
@@ -903,6 +924,7 @@ mod tests {
                 files,
                 data_dir: None,
                 universe_manifest_dir: None,
+                history_manifest_dir: None,
                 sanity: None,
             },
             engine: EngineConfig {
@@ -1008,6 +1030,37 @@ mod tests {
         cfg.data.data_dir = Some(PathBuf::from("data/ashare"));
         let err = validate_config(&cfg).unwrap_err();
         assert_eq!(err.field, "data.universe_manifest_dir");
+    }
+
+    // --- SPEC-M26-增量.md §8 阶段3：`data.history_manifest_dir` 二选一 ---
+
+    #[test]
+    fn universe_mode_with_history_manifest_dir_only_is_accepted() {
+        let mut cfg = base_config();
+        cfg.data.mode = crate::config::DataMode::Universe;
+        cfg.data.files.clear();
+        cfg.data.data_dir = Some(PathBuf::from("data/ashare"));
+        cfg.data.history_manifest_dir = Some(PathBuf::from("data/universe_history"));
+        assert!(
+            validate_config(&cfg).is_ok(),
+            "只设置 history_manifest_dir（不设 universe_manifest_dir）应该是合法的，\
+            SPEC §8 阶段3二选一的另一支"
+        );
+    }
+
+    #[test]
+    fn universe_mode_with_both_manifest_dirs_set_is_rejected() {
+        let mut cfg = base_config();
+        cfg.data.mode = crate::config::DataMode::Universe;
+        cfg.data.files.clear();
+        cfg.data.data_dir = Some(PathBuf::from("data/ashare"));
+        cfg.data.universe_manifest_dir = Some(PathBuf::from("data/universe"));
+        cfg.data.history_manifest_dir = Some(PathBuf::from("data/universe_history"));
+        let err = validate_config(&cfg).unwrap_err();
+        assert_eq!(
+            err.field, "data.history_manifest_dir",
+            "两个清单来源同时设置是歧义，必须结构化拒绝，不能悄悄选一个"
+        );
     }
 
     #[test]

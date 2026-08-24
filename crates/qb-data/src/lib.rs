@@ -15,7 +15,10 @@ pub use events::load_events_csv;
 pub use loader::{CheckMode, load_bars_csv};
 pub use market_data::MarketData;
 pub use sanity::{SanityConfig, check_sanity};
-pub use universe::{UniverseAssembly, load_universe_market_data};
+pub use universe::{
+    PointInTimeUniverseAssembly, UniverseAssembly, load_point_in_time_universe_market_data,
+    load_universe_market_data,
+};
 
 // `derive_events_path`/`check_symbol_files`/`CheckSummary` 已经是本模块（`lib.rs`）
 // 自己定义的 `pub` 项，不需要额外 `pub use`——它们在 crate 根命名空间已经可见

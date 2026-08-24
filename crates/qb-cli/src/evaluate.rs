@@ -252,6 +252,7 @@ fn evaluation_battery_config(code: &str) -> Config {
             files,
             data_dir: None,
             universe_manifest_dir: None,
+            history_manifest_dir: None,
             sanity: None,
         },
         engine: EngineConfig {
