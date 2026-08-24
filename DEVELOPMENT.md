@@ -806,3 +806,19 @@ buffer）从旧 17 蓝筹池的 OOS 年化超额 +3.51%/P=75.5%，变为新 109 
 （109 池 33/33 只成长股共 300+ 天暴露）平均为亏损单——放行后成绩更诚实。
 **判决不变：pass_raw（仍过 70% 线），边际收窄如实记录。** 候选二号在
 修正规则下开始观察计时（无新旧规则混计时风险，首 step 前落账）。
+
+### 6.26 三系统耦合审计裁决（2026-08-25）
+
+审计结论采纳。A级两处（export_bandb 的 sys.path 跨仓 import + deploy_all.sh
+内嵌同款冒烟——第二处易漏改）；B级一处已验证失效（query/paper.py 硬编码
+本机绝对路径,deploy_all 从未注入该变量）；契约弱点=ledger.jsonl 无独立
+schema（dict.get 静默退化）；实锤不一致=export_bandb 0.20 vs quote.go 0.21
+（影响仅诊断文案,已精确定性）。
+**裁决**：①立即做批次=A2(读 ex.reason 删本地预测器)/paper.py 路径修复/
+deploy_all 补注入/README:368 文档bug/冒烟配置注释——排 P3-v3 后一个 agent
+清完；②A1(自建瘦 Kair v1 客户端+vectors v1子集复制+版本标注+向量测试)
+并入 Tier-2 改名一次执行,改名清单删除(非改名)BANDB_CLIENT_PATH/
+bandb_client.py 两行——顺序铁律:先清除后改名,防两遍迁移；③向量复制裁决:
+冻结一致性数据非演化代码,复制+向量测试即防分叉机制,不违"禁分叉"原意；
+④端口化诚实三分:KairosFlux已有真口/查询核心HTTP是传输层工作不解耦合/
+QuantBrew CLI 范本=显式传参+stdin黑盒,照此扩展不加HTTP。
