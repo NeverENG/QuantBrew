@@ -7,6 +7,17 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 pub struct Config {
+    /// `quantbrew experiment` 需要（SPEC-M31-增量.md §1）；`run`/`walkforward`/`paper`
+    /// 不需要——跟 `[walkforward]`/`[paper]` 同样的"整段（这里是单个标量字段）可选、
+    /// 只有对应命令要求它存在"模式。一份"假设规格"在字段形状上就是一份完整的
+    /// `Config`（`[data]`/`[engine]`/`[cost]`/`[benchmark]`/`[walkforward]`/
+    /// `[significance]` 等），额外多这一个顶层标量区分"这是被测的假设，以及测的
+    /// 是哪一类"——不为假设规格另开一套 TOML 形状（否则 `quantbrew experiment` 就要
+    /// 自己维护一份平行的解析/校验逻辑，`run`/`walkforward` 已经验证过的字段
+    /// 语义又要在第二个地方重新过一遍，属于本项目要清除的那种"两条装配路径悄悄
+    /// 分叉"风险）。
+    #[serde(default)]
+    pub kind: Option<ExperimentKind>,
     pub data: DataConfig,
     pub engine: EngineConfig,
     pub cost: CostConfig,
@@ -102,6 +113,35 @@ pub enum DataMode {
 // bin target）看不到测试模块，会误报"从未使用"。
 #[allow(dead_code)]
 pub const DATA_MODE_NAMES: [&str; 2] = ["files", "universe"];
+
+/// `quantbrew experiment` 的假设种类（SPEC-M31-增量.md §1）：
+/// - `factor_gate`：单因子证据关（对应 DEVELOPMENT.md §6.19 三关制的②）——网格
+///   恰好一项，且这一项恰好一个因子（`crate::experiment::validate_hypothesis_spec`
+///   校验，不在这里，因为需要看 `[walkforward].grid` 才能判断形状，这个枚举本身
+///   只是标签）。
+/// - `param_scan`：有界参数扫描——网格 2~10 项。
+/// - `strategy_gate`：完整候选（"五关"前四关，见 DEVELOPMENT.md §6.11/§6.15）——
+///   网格恰好一项，代表一份完整策略参数（可以带 `[risk]`/`[exit]` 叠加层）。
+///
+/// 三种 kind 复用同一条编排路径（`walkforward::compute_walkforward_report`），
+/// 差异只在网格形状的结构性校验，不引入新的统计方法（SPEC-M31-增量.md §5 边界）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExperimentKind {
+    FactorGate,
+    ParamScan,
+    StrategyGate,
+}
+
+impl ExperimentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExperimentKind::FactorGate => "factor_gate",
+            ExperimentKind::ParamScan => "param_scan",
+            ExperimentKind::StrategyGate => "strategy_gate",
+        }
+    }
+}
 
 /// universe 模式下对照A（基准）默认标的（SPEC-M26-增量.md §5 协调者裁决：全市场规模
 /// 下 `EqualWeightHold(N=全市场)` 失真——5000 标的×100万本金，每标的分不到 200 元，

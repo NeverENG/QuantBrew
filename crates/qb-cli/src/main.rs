@@ -7,6 +7,7 @@ mod color;
 mod compare;
 mod config;
 mod evaluate;
+mod experiment;
 mod library;
 mod notify;
 mod paper;
@@ -270,6 +271,36 @@ N/A（不是伪造成 0）；--paper 数据源会额外加载一次行情取最�
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// 实验台（SPEC-M31-增量.md）：自动化假设验证的标准插座——人类假设与 Agent 假设
+    /// 走同一入口，编排既有 walk-forward/显著性能力，指纹注册表防重复验证。
+    #[command(after_help = "示例：
+  quantbrew experiment configs/experiment_amihud_gate2.toml --out verdict.json
+  quantbrew experiment configs/experiment_amihud_gate2.toml --out verdict.json \\
+    --force-rerun --reason \"数据已更新到最新一天，重新过一次证据关\"
+
+假设规格（TOML）字段形状跟 `quantbrew run`/`walkforward` 的配置完全一样（[data]/
+[engine]/[cost]/[benchmark]/[walkforward]/[significance]，[significance] 在这里是
+必填的），额外多一个顶层 `kind = \"factor_gate\" | \"param_scan\" | \"strategy_gate\"`。
+`walkforward.grid` 网格上限 10 项（factor_gate/strategy_gate 恰好 1 项，param_scan
+2~10 项）。指纹（假设规格+数据集）命中注册表（experiments/registry.jsonl）直接返回
+归档判决（cached:true），不重跑；--force-rerun 必须带 --reason，留痕入账。")]
+    Experiment {
+        /// 假设规格 TOML 路径（`[kind]` + 完整 walk-forward 配置形状，见上面示例）。
+        hypothesis: PathBuf,
+        /// 把判决 JSON 写到这个路径。
+        #[arg(long)]
+        out: PathBuf,
+        /// 强制重跑（即使指纹命中已有归档判决），必须配合 --reason。
+        #[arg(long)]
+        force_rerun: bool,
+        /// `--force-rerun` 的理由（留痕入 experiments/registry.jsonl）。
+        #[arg(long)]
+        reason: Option<String>,
+        /// 数据截止日（默认=假设规格加载出的数据里最新的一天）；同时是数据集指纹的
+        /// 截止参数——替代系统时钟时间戳，见 `experiment` 模块文档"时间戳确定性处理"。
+        #[arg(long)]
+        as_of: Option<NaiveDate>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -423,6 +454,20 @@ fn main() -> ExitCode {
             json,
         ),
         Command::Compare { a, b, out } => compare::compare_cmd(&a, &b, out.as_deref()),
+        Command::Experiment {
+            hypothesis,
+            out,
+            force_rerun,
+            reason,
+            as_of,
+        } => experiment::experiment_cmd(
+            Path::new("."),
+            &hypothesis,
+            &out,
+            force_rerun,
+            reason.as_deref(),
+            as_of,
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

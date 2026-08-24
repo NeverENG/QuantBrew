@@ -70,7 +70,10 @@ const IMPACT_CAP_BPS: f64 = 100.0;
 /// ★★ 候选 = P(超额>0) >= 85% 且校正后 p <= 15%；★ 观察 = P(超额>0) >= 70%；✗ 淘汰 = 其余。
 const TIER_STRONG_P_MIN: f64 = 0.85;
 const TIER_STRONG_CORRECTED_P_MAX: f64 = 0.15;
-const TIER_WATCH_P_MIN: f64 = 0.70;
+/// `pub(crate)`：SPEC-M31-增量.md §6.19 证据关②的判据（"单因子...P(超额>0)过线"）
+/// 复用这同一个数字，不为 `quantbrew experiment` 另开一个 0.70——见
+/// `crate::experiment` 里对 `pass_raw` 的判定。
+pub(crate) const TIER_WATCH_P_MIN: f64 = 0.70;
 
 fn evaluation_data_dir() -> &'static Path {
     Path::new("evaluations")
@@ -241,6 +244,9 @@ fn evaluation_battery_config(code: &str) -> Config {
     };
 
     Config {
+        // SPEC-M31-增量.md §1：`kind` 只有 `quantbrew experiment` 消费；评估电池是
+        // `quantbrew evaluate` 自己的编排，不经过 `experiment` 入口，恒 `None`。
+        kind: None,
         data: DataConfig {
             mode: crate::config::DataMode::Files,
             files,

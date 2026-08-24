@@ -1,0 +1,55 @@
+# SPEC-M31-增量.md 回归锚点：`quantbrew experiment` 复刻 DEVELOPMENT.md §6.21
+# "amihud 证据关复测定案"的人工 walk-forward 流程——同一份假设（109 只扩池、
+# amihud_illiq(20) 纯单因子、510300 单标的干净基准、17 窗同协议），只是这次
+# 走 `quantbrew experiment` 这个自动化入口而不是手工跑 `quantbrew walkforward`。
+# 判决核心数字应与 §6.21 一致：P(超额>0)≈81.5%，OOS 年化超额≈+8.84%（OOS 年化
+# 11.19% vs 基准 3.30%），OOS Sharpe≈0.54 vs 基准 0.26。
+#
+# 内容与 scratchpad/gate2b/gate2_pure_amihud20_510300bench.toml 逐字段一致，只多了
+# 顶层 `kind = "factor_gate"`（SPEC-M31-增量.md §1：假设规格在字段形状上就是一份
+# 完整的 walk-forward 配置，额外多这一个标签）。
+
+kind = "factor_gate"
+
+[data]
+files = { "000001" = "data/ashare/000001_daily.csv", "000002" = "data/ashare/000002_daily.csv", "000006" = "data/ashare/000006_daily.csv", "000007" = "data/ashare/000007_daily.csv", "000008" = "data/ashare/000008_daily.csv", "000010" = "data/ashare/000010_daily.csv", "000657" = "data/ashare/000657_daily.csv", "000681" = "data/ashare/000681_daily.csv", "000717" = "data/ashare/000717_daily.csv", "000816" = "data/ashare/000816_daily.csv", "000858" = "data/ashare/000858_daily.csv", "000897" = "data/ashare/000897_daily.csv", "000963" = "data/ashare/000963_daily.csv", "002005" = "data/ashare/002005_daily.csv", "002006" = "data/ashare/002006_daily.csv", "002021" = "data/ashare/002021_daily.csv", "002064" = "data/ashare/002064_daily.csv", "002149" = "data/ashare/002149_daily.csv", "002196" = "data/ashare/002196_daily.csv", "002313" = "data/ashare/002313_daily.csv", "002326" = "data/ashare/002326_daily.csv", "002332" = "data/ashare/002332_daily.csv", "002381" = "data/ashare/002381_daily.csv", "002446" = "data/ashare/002446_daily.csv", "002556" = "data/ashare/002556_daily.csv", "002568" = "data/ashare/002568_daily.csv", "002585" = "data/ashare/002585_daily.csv", "002594" = "data/ashare/002594_daily.csv", "002681" = "data/ashare/002681_daily.csv", "002811" = "data/ashare/002811_daily.csv", "002848" = "data/ashare/002848_daily.csv", "002897" = "data/ashare/002897_daily.csv", "002956" = "data/ashare/002956_daily.csv", "003022" = "data/ashare/003022_daily.csv", "003042" = "data/ashare/003042_daily.csv", "300013" = "data/ashare/300013_daily.csv", "300022" = "data/ashare/300022_daily.csv", "300077" = "data/ashare/300077_daily.csv", "300137" = "data/ashare/300137_daily.csv", "300155" = "data/ashare/300155_daily.csv", "300271" = "data/ashare/300271_daily.csv", "300398" = "data/ashare/300398_daily.csv", "300481" = "data/ashare/300481_daily.csv", "300510" = "data/ashare/300510_daily.csv", "300535" = "data/ashare/300535_daily.csv", "300586" = "data/ashare/300586_daily.csv", "300656" = "data/ashare/300656_daily.csv", "300667" = "data/ashare/300667_daily.csv", "300720" = "data/ashare/300720_daily.csv", "300759" = "data/ashare/300759_daily.csv", "300859" = "data/ashare/300859_daily.csv", "300897" = "data/ashare/300897_daily.csv", "300929" = "data/ashare/300929_daily.csv", "301024" = "data/ashare/301024_daily.csv", "301055" = "data/ashare/301055_daily.csv", "301130" = "data/ashare/301130_daily.csv", "301148" = "data/ashare/301148_daily.csv", "301173" = "data/ashare/301173_daily.csv", "301257" = "data/ashare/301257_daily.csv", "301376" = "data/ashare/301376_daily.csv", "301408" = "data/ashare/301408_daily.csv", "301429" = "data/ashare/301429_daily.csv", "301526" = "data/ashare/301526_daily.csv", "510300" = "data/ashare/510300_daily.csv", "510500" = "data/ashare/510500_daily.csv", "600036" = "data/ashare/600036_daily.csv", "600072" = "data/ashare/600072_daily.csv", "600100" = "data/ashare/600100_daily.csv", "600117" = "data/ashare/600117_daily.csv", "600121" = "data/ashare/600121_daily.csv", "600232" = "data/ashare/600232_daily.csv", "600276" = "data/ashare/600276_daily.csv", "600329" = "data/ashare/600329_daily.csv", "600371" = "data/ashare/600371_daily.csv", "600391" = "data/ashare/600391_daily.csv", "600501" = "data/ashare/600501_daily.csv", "600519" = "data/ashare/600519_daily.csv", "600547" = "data/ashare/600547_daily.csv", "600579" = "data/ashare/600579_daily.csv", "600649" = "data/ashare/600649_daily.csv", "600760" = "data/ashare/600760_daily.csv", "600790" = "data/ashare/600790_daily.csv", "600900" = "data/ashare/600900_daily.csv", "600928" = "data/ashare/600928_daily.csv", "601000" = "data/ashare/601000_daily.csv", "601218" = "data/ashare/601218_daily.csv", "601238" = "data/ashare/601238_daily.csv", "601318" = "data/ashare/601318_daily.csv", "601588" = "data/ashare/601588_daily.csv", "601800" = "data/ashare/601800_daily.csv", "601952" = "data/ashare/601952_daily.csv", "601988" = "data/ashare/601988_daily.csv", "603017" = "data/ashare/603017_daily.csv", "603160" = "data/ashare/603160_daily.csv", "603209" = "data/ashare/603209_daily.csv", "603368" = "data/ashare/603368_daily.csv", "603385" = "data/ashare/603385_daily.csv", "603393" = "data/ashare/603393_daily.csv", "603637" = "data/ashare/603637_daily.csv", "603730" = "data/ashare/603730_daily.csv", "603879" = "data/ashare/603879_daily.csv", "603966" = "data/ashare/603966_daily.csv", "603977" = "data/ashare/603977_daily.csv", "603995" = "data/ashare/603995_daily.csv", "688056" = "data/ashare/688056_daily.csv", "688102" = "data/ashare/688102_daily.csv", "688128" = "data/ashare/688128_daily.csv", "688133" = "data/ashare/688133_daily.csv", "688135" = "data/ashare/688135_daily.csv" }
+
+[data.sanity]
+max_daily_move = 0.25
+
+[engine]
+initial_cash = 1_000_000.0
+rules = "ashare"
+slippage_bps = 2.0
+
+[cost]
+commission_bps = 2.5
+min_commission = 5.0
+stamp_bps = 5.0
+
+[benchmark]
+kind = "buy_and_hold"
+weight = 1.0
+symbol = "510300"
+
+[walkforward]
+train_days = 504
+test_days = 126
+warmup_days = 257
+embargo_days = 20
+metric = "sharpe"
+
+[[walkforward.grid]]
+kind = "factor_combo"
+top_k = 3
+rebalance_days = 20
+weight = 0.95
+rank_buffer = 2
+[[walkforward.grid.factors]]
+name = "amihud_illiq"
+lookback = 20
+weight = 1.0
+
+[significance]
+bootstrap_samples = 2000
+bootstrap_seed = 42

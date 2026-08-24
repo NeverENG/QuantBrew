@@ -345,19 +345,11 @@ pub fn walkforward_cmd(
     // 市场数据，不是跟网格候选共用的全量 `market_data`——跟 `main.rs::run_cmd` 的
     // `universe_benchmark_data` 同一个思路（`crate::backtest::load_single_symbol_market_data`）。
     // 未设置时 = 现状零回归：`None` 分支，基准继续跟策略共用同一份 `market_data`。
-    let owned_benchmark_market_data: Option<qb_data::MarketData> = match &cfg.benchmark.symbol {
-        None => None,
-        Some(sym) => {
-            println!(
-                "对照A/基准：{sym} 买入持有（files 模式单标的基准，#26 amihud 复测任务书第一步）。"
-            );
-            Some(crate::backtest::load_single_symbol_market_data(
-                &files,
-                sym,
-                cfg.data.sanity.as_ref(),
-            )?)
-        }
-    };
+    let owned_benchmark_market_data = crate::backtest::load_benchmark_market_data_files_mode(
+        &files,
+        &cfg.benchmark,
+        cfg.data.sanity.as_ref(),
+    )?;
     let benchmark_market_data: &qb_data::MarketData =
         owned_benchmark_market_data.as_ref().unwrap_or(&market_data);
 

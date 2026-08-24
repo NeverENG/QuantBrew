@@ -49,6 +49,30 @@ pub(crate) fn load_single_symbol_market_data(
     })
 }
 
+/// files 模式下装配"对照A/基准专用" `MarketData`（#26 amihud 复测任务书第一步）：
+/// `[benchmark].symbol` 未设置时返回 `None`（调用方回退到跟策略共用的市场数据，
+/// 零回归）；设置时单独装配一份只含这一个标的的数据（理由见
+/// [`load_single_symbol_market_data`] 文档）。`walkforward::compute_walkforward_report`
+/// 的调用方（`walkforward_cmd`/`experiment::experiment_cmd`）共用这一个函数，不是
+/// 各自维护一份"要不要单独装配基准数据"的判断逻辑——这段逻辑原先只在
+/// `walkforward.rs` 里写过一次，SPEC-M31-增量.md 的 `experiment` 需要同样的装配，
+/// 抽出来避免第三次原地复制（CLAUDE.md 零胶水纪律：不造第二套装配）。
+pub(crate) fn load_benchmark_market_data_files_mode(
+    files: &BTreeMap<Symbol, PathBuf>,
+    benchmark: &StrategyConfig,
+    sanity: Option<&qb_data::SanityConfig>,
+) -> anyhow::Result<Option<qb_data::MarketData>> {
+    match &benchmark.symbol {
+        None => Ok(None),
+        Some(sym) => {
+            println!(
+                "对照A/基准：{sym} 买入持有（files 模式单标的基准，#26 amihud 复测任务书第一步）。"
+            );
+            Ok(Some(load_single_symbol_market_data(files, sym, sanity)?))
+        }
+    }
+}
+
 /// 回测角色：决定 `[risk]` 要不要对这次回测生效（coordinator 裁决，M5 收尾：`[risk]`
 /// 默认只作用于 `[strategy]`，除非 `risk.apply_to_benchmark == true`）。
 ///

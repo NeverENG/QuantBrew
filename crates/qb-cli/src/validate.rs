@@ -558,6 +558,106 @@ pub fn validate_walkforward_config(cfg: &Config) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// 网格上限（SPEC-M31-增量.md §1："网格上限硬编码 ≤10 项，§6.18 纪律入法"）——只
+/// `quantbrew experiment` 检查，`quantbrew walkforward` 本身不受限（零回归：既有的
+/// `walkforward` 配置/测试用不到这条新规则）。
+pub const MAX_EXPERIMENT_GRID_SIZE: usize = 10;
+/// `param_scan` 至少要有两组参数才谈得上"扫描"（单项网格退化成 `strategy_gate`）。
+pub const MIN_PARAM_SCAN_GRID_SIZE: usize = 2;
+
+/// 校验一份"假设规格"（SPEC-M31-增量.md §1）：`quantbrew experiment` 用。假设规格在
+/// 字段形状上就是一份完整的 walk-forward 配置（`[data]`/`[engine]`/`[cost]`/
+/// `[benchmark]`/`[walkforward]`），复用 [`validate_walkforward_config`] 做那部分的
+/// 校验（train_days/test_days/metric/grid 非空且每项合法/warmup_days 下界/universe
+/// 模式拒绝）——不重新写一遍这些规则。这里只加 M31 特有的三条：
+/// 1. `[kind]` 必须存在；
+/// 2. `[significance]` 必须存在（experiment 的核心判据数字全部来自这一段，跟
+///    `run`/`walkforward` 里"整段可选"不同——没有它,判决台没有数字可判）；
+/// 3. 网格形状按 `kind` 分别约束（`factor_gate`/`strategy_gate` 恰好一项，
+///    `param_scan` 2~10 项；`≤10` 的硬上限对全部三种 kind 都生效）。
+pub fn validate_hypothesis_spec(cfg: &Config) -> Result<(), ConfigError> {
+    let kind = cfg.kind.ok_or_else(|| ConfigError {
+        field: "kind".to_string(),
+        value: "<missing>".to_string(),
+        expected: "factor_gate | param_scan | strategy_gate（SPEC-M31-增量.md §1）".to_string(),
+    })?;
+
+    validate_walkforward_config(cfg)?;
+
+    if cfg.significance.is_none() {
+        return Err(ConfigError {
+            field: "significance".to_string(),
+            value: "<missing>".to_string(),
+            expected: "quantbrew experiment 需要 [significance]（判决台的核心指标\
+                P(超额>0)/多重检验校正都来自这一段，不像 run/walkforward 那样整段可选）"
+                .to_string(),
+        });
+    }
+
+    let wf = cfg
+        .walkforward
+        .as_ref()
+        .expect("validate_walkforward_config 已确认 [walkforward] 存在");
+    let grid_len = wf.grid.len();
+
+    if grid_len > MAX_EXPERIMENT_GRID_SIZE {
+        return Err(ConfigError {
+            field: "walkforward.grid".to_string(),
+            value: grid_len.to_string(),
+            expected: format!("<= {MAX_EXPERIMENT_GRID_SIZE}（SPEC-M31-增量.md §1 硬上限）"),
+        });
+    }
+
+    match kind {
+        crate::config::ExperimentKind::FactorGate => {
+            if grid_len != 1 {
+                return Err(ConfigError {
+                    field: "walkforward.grid".to_string(),
+                    value: grid_len.to_string(),
+                    expected: "factor_gate 恰好一项（单因子证据关，测的是一个因子的信号，\
+                        不是网格扫描）"
+                        .to_string(),
+                });
+            }
+            let candidate = &wf.grid[0];
+            let factor_count = candidate.factors.as_ref().map(|f| f.len()).unwrap_or(0);
+            if candidate.kind != "factor_combo" || factor_count != 1 {
+                return Err(ConfigError {
+                    field: "walkforward.grid[0]".to_string(),
+                    value: format!("kind=\"{}\", factors 数=[{factor_count}]", candidate.kind),
+                    expected: "kind=\"factor_combo\" 且恰好一个 [[walkforward.grid.factors]]\
+                        （单因子）"
+                        .to_string(),
+                });
+            }
+        }
+        crate::config::ExperimentKind::ParamScan => {
+            if !(MIN_PARAM_SCAN_GRID_SIZE..=MAX_EXPERIMENT_GRID_SIZE).contains(&grid_len) {
+                return Err(ConfigError {
+                    field: "walkforward.grid".to_string(),
+                    value: grid_len.to_string(),
+                    expected: format!(
+                        "[{MIN_PARAM_SCAN_GRID_SIZE}, {MAX_EXPERIMENT_GRID_SIZE}]\
+                        （参数扫描至少要有两组参数可比，否则退化成 strategy_gate）"
+                    ),
+                });
+            }
+        }
+        crate::config::ExperimentKind::StrategyGate => {
+            if grid_len != 1 {
+                return Err(ConfigError {
+                    field: "walkforward.grid".to_string(),
+                    value: grid_len.to_string(),
+                    expected: "strategy_gate 恰好一项（一份完整候选策略参数，不是网格扫描）"
+                        .to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// `warmup_days` 下界公式里的安全余量（SPEC-M4-增量.md §5："网格中最大 lookback + 5"）。
 const WARMUP_SAFETY_MARGIN: usize = 5;
 
@@ -797,6 +897,7 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert("AAA".to_string(), PathBuf::from("data/AAA_daily.csv"));
         Config {
+            kind: None,
             data: DataConfig {
                 mode: crate::config::DataMode::Files,
                 files,

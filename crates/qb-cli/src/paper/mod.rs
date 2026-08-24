@@ -19,6 +19,10 @@ pub use ledger::LedgerEntry;
 // SPEC-M17-增量.md："trades --paper 读 ledger 全史 fills"——复用既有的台账读取/路径
 // 推导函数，不在 `crates/qb-cli/src/trades.rs` 里重新写一遍"怎么找到台账文件"。
 pub(crate) use ledger::read_ledger;
+// SPEC-M31-增量.md §2：实验指纹 = 规范化序列化(假设规格 + 数据集指纹)——数据集指纹
+// 这一半复用 `quantbrew paper` 已经写好的累积式 FNV-1a 数据指纹（同一份哈希实现，
+// 不重新写一遍"怎么给一份 MarketData 算指纹"），不是巧合的相似，是刻意的复用。
+pub(crate) use fingerprint::compute_fingerprint;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
