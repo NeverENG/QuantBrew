@@ -4,12 +4,59 @@
 和一份策略参数配置，跑出一份"策略 vs 基准"的对比报告，帮你判断一个交易想法在历史上
 是否真的有效——不是自动交易系统，不接券商，不下单。
 
+QuantBrew 是 **ChronoBrew**（辰酿）组织下的确定性计算内核：数据侦察交给姊妹项目
+ChronoScout（原 QuantScout），数据/记忆平面交给 KairosFlux（原 BanDB，时态数据流引擎），
+QuantBrew 只做一件事——把一个交易想法在历史上是否有效这件事验证得足够诚实。三件套的
+整体架构、数据流与自进化闭环愿景见 [`docs/架构总览-ChronoBrew.md`](docs/架构总览-ChronoBrew.md)。
+
+> 命令示例本文档里仍是现状命令 `quantbrew` / `cargo run -p qb-cli`——组织改名清单里
+> `qb-cli` 未来会迁移为 `brew-cli`（命令 `qb`），这是代码层的 Tier 2 工作，尚未执行，
+> 本文档里所有可运行命令都是今天能直接跑通的真实命令。
+
+## 为什么不是又一个回测框架
+
+开源生态里不缺回测引擎（backtrader、vn.py、Qlib、NautilusTrader……），缺的是
+**A 股规则内核 + PIT 纪律 + 反过拟合证据体系 + 可重放审计**四者合一——这个组合当前
+是空的（详见文末"跟市面框架的关系"）。QuantBrew 的差异化不是形容词，是下面这张表：
+每一行的"结果"背后都跟着这份记录本来就写着的"诚实边界"，不是选择性地只印好看的
+那一半。
+
+| 维度 | 结果（真实实测数字） | 诚实边界（同一份记录里的另一半） |
+|---|---|---|
+| 逐字节确定性 | 同一份配置两次运行，`report.json` 逐字节相同；账务守恒 property 测试覆盖 20 个随机种子核对 cash≥0/T+1 从不超卖 | 确定性是工程纪律，能保证"这次跑出的数字没被随机数污染"，不能证明策略本身有效——有效性要看下面每一行 |
+| walk-forward 过拟合缺口 | `momentum_10` demo 加 20 日 `embargo_days` 隔离带后，OOS 总收益 130.17% vs 对照B（全样本挑最优参数）133.88%，缺口从 -33.41% 收窄到 -3.70% | "缺口收窄"不能直接读成"训练/测试边界渗漏被堵住了"——不挑参数的对照A（基准）同期收益也从 115.89% 掉到 86.32%，说明两次评估的实际日期区间本身变了，这个因果结论已经在开发记录里被明确撤回，只能说"embargo 按设计生效了，OOS 表现按预期方向变化" |
+| 因子证据关（M31 实验台首个过关因子） | amihud_illiq(20) 换成 510300 单标的干净基准复测：P(超额>0) 81.5%，年化超额 +8.84%（OOS 年化 11.19% vs 基准 3.30%，Sharpe 0.54 vs 0.26） | reality_check p=0.17 仍不显著；跨因子族系的 Bonferroni 校正后 ≈0.7；下一关"组合关"的组合对象还未定，**没有进入任何生产/模拟盘配置** |
+| 全天候候选三号（M29：股/债/金三腿场内 ETF） | 2015 年至今（约 11 年，三腿数据完整重叠区间）最大回撤 12.82% vs 纯持股 510300 的 44.86%，Sharpe 0.78 vs 0.28，walk-forward OOS 回撤 9.7% vs 42.4% | 收益超额统计不显著（P=48.6%，置信区间含 0）——卖点是"回撤小、活得久"不是"赚得多"；收益优势本质是金牛期黄金腿贡献（体制依赖，金价转熊不成立）；契约本要求四腿，商品期货 ETF 因数据源（腾讯接口）系统性缺复权数据，如实只跑了三腿；25% 现金留存未计息，是收益的下界 |
+| 全市场因子扩展的反例（系统自我纠错的真实记录） | 候选一号动量锚点参数在 10 只手挑蓝筹池上 OOS 年化超额 +3.51%/P=75.5%；换成 109 只全市场池后变成 **-19.00%/P=6.0%**（OOS 总收益 -76.83%） | 不是"变弱"是"反号"，跟 A 股文献"散户主导市场动量弱、反转强"一致——"动量策略扩展到全市场"这条路线已被正式判定死亡；这也是当前系统最大已知效度威胁（10 标的手挑池的幸存者偏差）的直接证据，解法（时点宇宙）还在路线图上，尚未实现 |
+| 隔夜执行差量化（要不要改尾盘成交） | 446 笔真实成交实测（`momentum_10` 全历史 11.6 年）：T+1 开盘执行反而历史占优约 -38.8bp/年 | 差异统计不显著（\|t\|<1，单笔波动远大于均值）——裁决"不建尾盘执行模式"，理由是**证据不足以支撑改动**，不是"证明了开盘执行更优" |
+
+*(以上数字均逐条核对自 `DEVELOPMENT.md` §6.12/6.20/6.21 与相应 git 提交记录，
+非事后转述；对应的原始跑批产物、单测、协调者复核记录均在仓库历史里可查。)*
+
+### 已实现的验证纪律（不是形容词，是可以跑的命令）
+
+- **责任链风控**：集中度钳制 → 波动率目标 → 回撤熔断三环，按顺序处理、可独立开关。
+- **实验台 + 全局多重比较总账**（M31，已实现）：`quantbrew experiment` 是人类假设和
+  未来研究员 Agent 共用的同一个入口——假设指纹（规格+数据集哈希）命中注册表
+  （`experiments/registry.jsonl`，append-only）直接返回归档判决，不重跑，防止"换个
+  措辞重新跑一次碰运气"；每份判决同时给出 `p_raw`（当次检验的原始 p 值）和
+  `p_global`（对全部历史检验次数做 Bonferroni 校正），报告里强制写明"这是系统第 N
+  次检验"——让"碰巧显著"的代价随检验历史累计可见，不是一次性、可以被遗忘的显著性。
+- **"五关验证"**：团队内部对完整候选评估流程的称呼——信任层级是"不信 AI 的话 → 也不信
+  策略历史成绩 → 只信验证程序判决"，具体判据分散在各 `SPEC-M*.md` 与 `DEVELOPMENT.md`
+  的阶段记录里，本文档不重新编号定义，只引用这个术语。
+- **时点宇宙**（路线图，未实现）：当前候选池是手挑的 10~109 只标的，上面表格第 5 行
+  已经证明这是最大的已知效度威胁；解法是让标的池本身随历史时点变化（包含真实退市过的
+  股票），调研已完成、尚未排期实现。
+
 ## 能做什么 / 不做什么
 
-**能做**：T+1、涨跌停、整手、A股成本模型（佣金+印花税）、分红送转、两个独立策略家族——
-截面动量/反转/低波动/z-score 因子组合选股，以及均值回归择时（每票独立状态机）、可选的
-风控叠加层（集中度钳制/波动率目标/回撤熔断）、walk-forward 样本外验证（防止"挑历史
-最优参数"式过拟合）、策略库存档对比、A股模拟盘（每日收盘后重跑+台账对账，不接行情推送）。
+**能做**：T+1、涨跌停、整手、A股成本模型（佣金+印花税+可选冲击滑点）、分红送转、多个
+独立策略家族——截面动量/反转/低波动/z-score 因子组合选股、均值回归择时（每票独立状态
+机）、固定权重再平衡（全天候式多资产配置）——可选的风控叠加层（集中度钳制/波动率目标/
+回撤熔断）、walk-forward 样本外验证（防止"挑历史最优参数"式过拟合）+ 显著性检验（循环
+块自助法 + 多重检验校正）、策略库存档对比、实验台（假设指纹注册表 + 全局多重比较总账）、
+A股模拟盘（每日收盘后重跑+台账对账，不接行情推送）。
 
 **不做**：不生成策略逻辑（因子怎么算是内核里审过的代码，你只组合配置）、不做实盘下单、
 不做盘中实时/分钟级行情（模拟盘是"每日收盘后重跑一次"，不是流式）、不做 Web/GUI。
@@ -67,6 +114,10 @@ Beta                                       0.740                           N/A
 `report.json` 是完整的机读报告（含逐日权益曲线、逐笔成交、月度收益表等，终端只打印
 摘要）。两次跑同一份配置，`report.json` 逐字节相同——这是内核的确定性保证，不是巧合。
 
+**这份 demo 的池子是 10 只手挑蓝筹**：上面差异化表格第 5 行已经证明，同一套参数换到
+109 只全市场池会反号变负——这份 348.13% 是"在这个特定 10 标的池子上"的真实数字，
+不代表"这个策略在全市场有效"，读这份数字时请带着这个边界。
+
 ### 3. 把这次运行记进策略库、看历史对比表
 
 ```bash
@@ -103,23 +154,8 @@ walk-forward: train_days=504 test_days=126 warmup_days=255 embargo_days=20 metri
 ```
 
 "过拟合缺口"是这份报告的灵魂：负值越大，说明"挑历史最优参数"的账面表现里，有多少是
-拿未来数据作弊换来的。
-
-**`embargo_days`（M19，可选，缺省 0）**：训练窗尾与测试窗头之间空出的交易日数——防止
-训练/测试边界附近的信息渗漏（比如某组参数的指标/调仓周期恰好横跨边界，测试段开头
-几天其实还在吃训练段尾部的残留信号）。上面这份配置从 `embargo_days` 未设（等价于 0）
-改成 20 之后重新跑过一次真实对比：测试段起点整体后移 20 个交易日，OOS 总收益从
-161.38% 降到 130.17%（Sharpe 0.6549→0.5829），过拟合缺口从 -33.41% 变为 -3.70%。
-
-**这组数字不能直接读成"过拟合被 embargo 治好了"**：测试段起点后移导致 17 个窗口
-覆盖的实际日期区间整体变了（末尾窗口也被截断），能证明这一点的是**不挑参数、
-不存在过拟合概念的对照A（被动基准）同期收益也从 115.89% 掉到 86.32%**——基准
-的大幅变动说明两次跑的是不同的评估区间，不是同一段历史"去渗漏前后"的对比，
-所以 OOS、对照B、过拟合缺口这三者各自变了多少是"隔离带生效"、多少只是"评估
-窗口换了"，这组对照拆不开，不能归因。能确认、且不依赖这个归因的结论只有两条：
-`embargo_days` 本身按设计生效了（窗口切分单元测试单独验证过边界数字，不依赖
-这次业务重跑）；OOS 表现按预期方向变化（变差），这是"渗漏被堵住本来就该略降"
-预期内的结果，不是回归。
+拿未来数据作弊换来的。**读这组数字前请先看上面差异化表格第 2 行**——"缺口收窄"不能
+直接归因于"渗漏被堵住"，这条边界这份文档已经写在前面了，不在这里重复整段推导。
 
 ### 5. A股模拟盘（Paper Trading）
 
@@ -329,7 +365,7 @@ echo "任意一段文本" | python3 scripts/paper_notify.py text --title "自定
 - `QuantScout/scripts/scout_daily.sh`（screen 归档成功后）：把当日 Top-5 候选
   （代码/名称/综合分）+ 候选池大小/历史窗口/因子列表格式化成简报，管道给
   `paper_notify.py text` 推送。跨仓调用方式是环境变量 `NOTIFY_SCRIPT` 指向本仓库
-  的 `scripts/paper_notify.py`（默认 `../QuantBrew/scripts/paper_notify.py`，
+  的 `scripts/paper_notify.py`（默认 `../QuantScout/scripts/paper_notify.py`，
   `scripts/deploy.sh` 的双仓并排部署布局下天然成立）——这是"调用一个文档化的
   命令行工具"，不是跨仓库的代码依赖，QuantScout 不 import 本仓库任何 Python
   模块。脚本缺失或未配置任何 webhook 渠道都静默跳过，不影响 QuantScout 自己的
@@ -365,77 +401,23 @@ quantbrew trades report.json --json                   # 全量回合结构，供
 `quantbrew run`/`walkforward` 报告表的既有字段）内部直接调用本节的回合配对逻辑
 （`build_round_trips` + `round_trip_win_rate`），`quantbrew trades` 展示的胜率
 跟报告表里的胜率永远是同一份代码算出来的同一个数字——不是两处独立实现"恰好
-相等"。历史记录：M17 阶段 `compute_win_rate` 还是自己另一套不处理送转的份额
-累计，标的持仓期间发生送转会导致它此后漏计该标的所有回合（`momentum_10.toml`
-真实数据：应有 113 个回合，旧实现只数出 81 个）；M17.5 授权修复，废弃旧实现，
-统一到这里的配对逻辑，`momentum_10`/`meanrev_10`/`factor_10` 等既有配置的
-`win_rate` 数字因此发生了一次性修正（详见 `DEVELOPMENT.md` §6.4 的记录）。
+相等"。
 
 ### 16. 全栈一键部署（M18）
 
 ```bash
 ./scripts/deploy_all.sh --repo-dir ~/quant --local-src /path/to/QuantBrew源码 \
-  --scout-local-src /path/to/QuantScout源码 --bandb-local-src /path/to/BanDB源码 --yes
+  --scout-local-src /path/to/QuantScout源码 --bandb-local-src /path/to/KairosFlux源码 --yes
 ```
 
 `scripts/deploy.sh`（§11）只部署 QuantBrew+QuantScout 双仓、用 crontab 定时。
-`deploy_all.sh` 是更完整的编排者，面向"2 核 4G Ubuntu 服务器 + ClickHouse + BanDB"
-这套更重的目标形态，复用 §11 的检查逻辑（数据源可达性探测放最前、`--local-src`
-rsync 模板/`--repo-url` git 双模式、`bash -n`/`shellcheck` 语法级验证）并新增：
-
-1. **前置**：apt 依赖（git/python3/curl/build-essential）→ rustup → Go 官方
-   tarball（BanDB 编译需要）→ 2G swap 检测，未检测到时提示创建（2 核 4G 机器上
-   `cargo build --release` 的编译内存尖峰是真实风险）。
-2. **三仓库**拉取构建：QuantBrew（`cargo build --release -p qb-cli`）、
-   QuantScout（纯 Python，无编译步骤）、BanDB（`go build ./cmd/ban-server`）。
-   **本机实际编译运行过 ban-server 验证了一个 cwd 陷阱**：config.json 本身
-   两种 cwd（仓库根/`cmd/ban-server/`）都能找到，但里面的 WALPath/SSTablePath
-   是照着 `cwd=cmd/ban-server/` 写的相对路径——cwd=仓库根时这两个路径会解析到
-   仓库外两级目录，本机开发环境用启动日志验证过这个差异（`cwd=cmd/ban-server/`
-   时是 `files=55`，正确读到本机已有的开发数据；`cwd=仓库根` 时变成
-   `files=0` 且新 WAL 真写到了仓库外）——但这个具体数字是本机开发数据的
-   副产品，全新部署机上两种 cwd 都会显示 `files=0`，真正的判断依据是"路径
-   解析到哪"而不是这个数字；另外验证过目标目录不存在时 ban-server 会自己
-   建目录，不会因为 `log/` 不存在而拒绝启动，全新部署机上不用担心这一点。
-   所以 `ban-server.service` 的 `WorkingDirectory` 是
-   `${BANDB_DIR}/cmd/ban-server`，不是仓库根。
-3. **ClickHouse**：官方 apt 源安装 + 写入 4GB 调优配置（`max_server_memory_usage`
-   压到 2G、`mark_cache_size` 调低）+ 限时轮询 `SELECT 1` 等就绪（冷启动到能
-   接受连接需要几秒到十几秒，不等待直接建库建表在真机第一次跑几乎必现连接
-   失败）+ 执行 BanDB 侧提供的建库建表 DDL（若存在）。
-4. **systemd 化**（服务器场景不用 cron 更不用 launchd）：`ban-server.service`、
-   ClickHouse 用官方自带的 systemd unit、`quant-daily.timer`/`.service`
-   （工作日 16:20 单次触发，包装脚本内部**顺序**执行 QuantScout 的
-   `scout_daily.sh` 再 QuantBrew 的 `paper_daily.sh`——`BANDB_ADDR`/
-   `BANDB_CLIENT_PATH`/`NOTIFY_SCRIPT` 作为环境变量注入，其中
-   `BANDB_ADDR`/`BANDB_CLIENT_PATH` 是 QuantScout `scout/export_bandb.py`
-   已经在读的真实环境变量，同 `NOTIFY_SCRIPT` 一样"未设置就静默跳过"；
-   `Type=oneshot` 不配自动重试，失败当天认栽等下一次日常触发，日志走
-   journald）。两个 service 都用 `User=`/`Group=` 设成部署用户本人而不是
-   root——root 写出的 WAL/`paper_ledger*/`/`data/ashare/*.csv` 会让部署用户
-   之后自己 `git pull`/手动跑脚本因为属主不对而失败，本脚本因此**要求以
-   普通用户身份运行**（内部命令按需自己 `sudo` 提权，见脚本头部说明，不要
-   整体 `sudo ./deploy_all.sh`）。
-5. **验收即冒烟**：`quantbrew --version`、真实回测（`configs/momentum_10.toml`）、
-   有归档时读 `scout universe`、ban-server 起动后用 BanDB 自带的 Python 客户端
-   `bandb_client.py` 做一次真实 BANLV PUT/GET 往返比对（**本机用真实编译出的
-   ban-server 二进制验证过这段代码确实能通过 BanDB 的 ingesthook 过滤器**，
-   不是没跑过的占位符）、ClickHouse `SELECT 1`、有归档快照时跑
-   `scout export-bandb --limit 10` 真实导出、`systemctl list-timers` 确认、
-   `notify test`（已配置时）——`[✗]` 标记的项让脚本以非零退出码结束，`[ ]`
-   标记的是真实存在的时序依赖/未接线部分（比如全新部署机还没有归档、BanDB 的
-   ClickHouse sink 还没接入），不计入失败判定。
-
-**已知需要真机验证的项**（脚本写作时已经读过 BanDB 与 QuantScout 的真实源码
-核实过调用方式，不是凭空猜测——仍然没有条件在 macOS 上闭环验证的部分）：
-ClickHouse 官方 apt 源的 GPG key/包名是否仍然有效、Go tarball 版本号是否需要
-更新、systemd unit 文件本身（macOS 没有 systemd 可供语法验证）、
-`scout universe`/`export-bandb` 在真机网络环境下的实际表现。另外两点是已确认
-的**已知缺口而非未验证项**：BanDB 建库 DDL（`schema/*.sql`）与 ClickHouse
-sink 都还没有落地（BanDB 自己 README 原话「待分析仓实例就位后接入」——这次
-部署刚好是那句话里的触发条件，DDL/sink 补上后重跑本脚本即可，不是本脚本的
-责任范围）。第一次上生产建议不带 `--yes`、逐步确认，也可以先
-`--skip-smoke-test` 跑到 systemd 装好为止分段核实。
+`deploy_all.sh` 是更完整的编排者，面向"2 核 4G Ubuntu 服务器 + ClickHouse + KairosFlux"
+这套更重的目标形态：apt 依赖 → rustup → Go tarball（KairosFlux/BanDB 编译需要）→
+2G swap 检测 → 三仓库拉取构建 → ClickHouse 安装调优 → systemd 化（服务器场景不用 cron
+更不用 launchd）→ 验收即冒烟（真实回测 + BANLV/Kair 协议 PUT/GET 往返 + ClickHouse
+`SELECT 1` 等）。已知需要真机验证的项（ClickHouse apt 源、Go tarball 版本、systemd
+unit 本身）如实留档，第一次上生产建议不带 `--yes` 逐步确认。完整细节见
+`DEVELOPMENT.md` §6.12 附近的记录（本 README 只给结论，避免与实现文档重复维护）。
 
 ### 17. 冲击滑点（M19，小票流动性风险）
 
@@ -453,28 +435,46 @@ impact_cap_bps = 100.0  # impact_k > 0 时必填（校验强制），封顶，�
 越高，多付的滑点越多，这对流动性远逊于大盘蓝筹/ETF 的小票是更真实的近似（固定滑点
 对小票会明显低估交易成本）。`quantbrew evaluate` 的标准评估电池已经启用
 （`impact_k=100.0, impact_cap_bps=100.0`——首发校准值，不是从真实小票成交明细
-回归拟合出来的经验值，后续有真实数据应该回来校准，见 `DEVELOPMENT.md` §6.4
-第 2 条）。`impact_k`/`impact_cap_bps` 都不配时行为逐字节不变（零回归）；
-`impact_k > 0` 但没配封顶会在加载配置时直接报错——不允许"开了冲击但没有上限"
-这种容易在极端小票+大单组合下产生离谱滑点却无人发现的配置。
+回归拟合出来的经验值，后续有真实数据应该回来校准）。`impact_k`/`impact_cap_bps`
+都不配时行为逐字节不变（零回归）；`impact_k > 0` 但没配封顶会在加载配置时直接
+报错——不允许"开了冲击但没有上限"这种容易在极端小票+大单组合下产生离谱滑点却
+无人发现的配置。
 
-**披露**：`evaluate` 标准评估电池默认启用 impact 之后，同一份推荐清单在这次改动
-前后跑出来的裁决表数字**不再逐字节一致**（收益率/超额/判级都可能因为多算了这项
-滑点而变化）——这是本次改动有意为之的效果（"小票评估的主战场"本来就是启用它的
-目的），但意味着历史归档（`evaluations/` 下 M19 之前生成的裁决记录）和今后的裁决
-表不能直接横向比较。本次改动只用单元/集成/黄金测试验证了 `ImpactConfig` 本身和
-它接入 `Engine`/`backtest`/`walkforward` 的路径，**没有**实际跑一遍
-`quantbrew evaluate`（需要一份真实推荐清单 JSON + 网络访问 QuantScout 的产出，
-不在本次改动范围内），`evaluation_battery_config` 的单元测试只断言配置字段被
-正确写入、能通过校验，不代表已经拿真实候选跑过一次端到端裁决表。
+### 18. 结构化报告对比（SPEC-M22-增量.md §2）
+
+```bash
+quantbrew compare a.json b.json                  # 两份 run 的 report.json
+quantbrew compare wf_a.json wf_b.json            # 两份 walkforward 输出
+quantbrew compare a.json b.json --out diff.json  # 额外落一份结构化对比 JSON
+```
+
+按结构特征自动识别两份输入是 `run` 报告还是 `walkforward` 输出（不靠文件名），带
+Δ 列并排展示；两份输入类型必须一致，否则报错。老版本报告缺新字段（如
+`rejections_by_reason`）时对应格子显示 `—`，不报错——升级内核不会让历史归档的
+报告变得无法比较。
+
+### 19. 实验台与全局多重比较总账（SPEC-M31-增量.md）
+
+```bash
+quantbrew experiment configs/experiment_amihud_gate2.toml --out verdict.json
+quantbrew experiment configs/experiment_amihud_gate2.toml --out verdict.json \
+  --force-rerun --reason "数据已更新到最新一天，重新过一次证据关"
+```
+
+假设规格（TOML）字段跟 `run`/`walkforward` 配置形状完全一样，多一个顶层
+`kind = "factor_gate" | "param_scan" | "strategy_gate"`。指纹（假设规格 + 数据集
+指纹的规范化序列化哈希）命中注册表（`experiments/registry.jsonl`，append-only）
+直接返回归档判决（`cached: true`），不重跑；`--force-rerun` 必须带 `--reason`，
+留痕入账，防止"静默刷显著性"。这是人类假设和未来研究员 Agent 共用的同一个标准
+插座——判决结构里同时给 `p_raw`/`p_global`，具体机制见文首差异化表格第 3 行。
 
 ## 配置从哪抄
 
 - `configs/TEMPLATE-注释版.toml`——全字段带中文注释的教学模板，直接复制改造。
 - `configs/` 下的既有文件（`momentum_10.toml`/`factor_10.toml`/`meanrev_10.toml`/
-  `momentum_10_rank_buffer.toml`/`sma_510300.toml`/`*_walkforward.toml`）——每份都带
-  段落注释，覆盖单因子/多因子组合/均值回归择时/排名缓冲带、风控开关、walk-forward
-  网格等常见场景。
+  `momentum_10_rank_buffer.toml`/`sma_510300.toml`/`all_weather_etf.toml`/
+  `*_walkforward.toml`）——每份都带段落注释，覆盖单因子/多因子组合/均值回归择时/
+  排名缓冲带/固定权重多资产配置、风控开关、walk-forward 网格等常见场景。
 - `cargo run -p qb-cli -- schema`——机读 JSON Schema，字段/类型/范围/枚举跟校验代码
   绑定测试过，不会出现"schema 说合法但实际会被拒绝"的情况。
 - 每个子命令自带示例：`cargo run -p qb-cli -- run --help`（其余子命令同理）。
@@ -487,12 +487,73 @@ impact_cap_bps = 100.0  # impact_k > 0 时必填（校验强制），封顶，�
 | `quantbrew run <config> [--out] [--library]` | 跑一次回测，打印/落盘报告 |
 | `quantbrew library <dir>` | 读策略库历史运行，按策略分组对比 |
 | `quantbrew walkforward <config> [--out]` | 样本外验证，报告过拟合缺口与参数稳定性 |
+| `quantbrew compare <a.json> <b.json> [--out]` | 两份报告（run 或 walkforward）并排对比 + Δ 列 |
+| `quantbrew experiment <hypothesis.toml> --out <verdict.json>` | 实验台：假设指纹注册表 + 全局多重比较总账 |
 | `quantbrew paper init/step/status <config>` | A股模拟盘：建立/每日重跑对账/查看台账摘要 |
 | `quantbrew add-symbol <代码>... [--confirm-events]` | 一键接入新标的（抓取+四项验证+写数据文件） |
 | `quantbrew notify set/show/test/off` | webhook 通知配置管理（打码显示，权限 600） |
 | `quantbrew evaluate <清单.json> [--top N] [--confirm-events] [--library]` | 侦察清单→接入→标准评估→裁决表 |
 | `quantbrew trades <report.json>\|--paper <cfg> [--symbol] [--last] [--json]` | 交易流水表 + 回合（round trip）分析 |
 | `quantbrew schema` | 输出配置 JSON Schema |
+
+## 架构一览
+
+QuantBrew 内部按"数据 → 引擎 → 策略 → 报告 → CLI 装配"分层，`run`/`walkforward`/
+`paper`/`evaluate`/`experiment` 全部复用同一条 `run_backtest()` 装配路径，不允许
+另抄一份：
+
+```
+qb-core        领域类型：Bar/Symbol/Side/Order/Fill/Position/Portfolio/ConfigError
+qb-data        CSV 加载、质检、CorporateEvent、MarketData（多标的按日期合并/切片）
+qb-engine      同步事件循环撮合内核：T+1/涨跌停/整手/A股成本模型/公司行动/停牌/
+               可选冲击滑点/可选预热期（trade_start_date）
+qb-strategies  BuyAndHold/SmaCross/CsMomentum/EqualWeightHold/MeanReversion/
+               FixedWeight/FactorCombo——每个策略自带参数校验
+qb-report      Metrics、round trip 配对、report 渲染
+qb-testkit     手算黄金测试用的合成数据构造工具
+qb-cli         quantbrew 二进制：run/check/schema/library/walkforward/paper/
+               add-symbol/notify/evaluate/trades/compare/experiment 子命令
+```
+
+在 ChronoBrew 三件套里的位置（完整数据流图见
+[`docs/架构总览-ChronoBrew.md`](docs/架构总览-ChronoBrew.md)）：
+
+```
+ChronoScout（侦察，产出候选清单） ──文件契约──▶ QuantBrew（本仓库，验证）
+                                                      │
+                                          quantbrew evaluate / experiment
+                                                      │
+                                                      ▼
+                                      策略库 / 实验台注册表 / 模拟盘台账
+                                                      │
+                                              （可选）镜像写入
+                                                      ▼
+                                       KairosFlux（时态数据流引擎，Kair 协议）
+```
+
+## 跟市面框架的关系
+
+不是竞品对照，是诚实定位——每个项目都在做正确的事，只是做的不是同一件事：
+
+| 项目 | 覆盖 | 跟 QuantBrew 的关系 |
+|---|---|---|
+| backtrader | 经典事件驱动回测库（已停止维护，2024 EOL） | 同为事件驱动范式，但没有 PIT/反过拟合证据体系；是前代参考，不是竞品 |
+| vn.py | 中国开源量化平台，事件驱动 + gateway 适配器，偏重实盘执行/网关 | 定位互补：vn.py 强在执行与交易所网关，QuantBrew 不做实盘下单，强在 A 股规则内核 + 证据纪律 |
+| Qlib | 微软 AI 量化研究平台，PIT DB + Alpha158 因子库 + workflow | Qlib 的 PIT 只覆盖季度基本面，且没有确定性回测内核/可重放审计账本；QuantBrew 更窄但更硬 |
+| NautilusTrader | Rust 原生确定性事件驱动引擎，回测/实盘同构 | 架构理念高度一致（确定性、Rust），但没有 A 股规则级支持（涨跌停/T+1/复权/公司行为）——这正是 QuantBrew 存在的理由 |
+
+结论：**A 股规则内核 + PIT 纪律 + 反过拟合证据体系 + 可重放审计**，四者合一的位置，
+当前公开生态里是空的——这不是自我标榜，是逐项核对过上述项目能力矩阵后的调研结论。
+
+## 历史名称说明
+
+本仓库属于 ChronoBrew（辰酿）开源组织。姊妹项目 QuantScout 正在迁移为 ChronoScout，
+数据/记忆引擎 BanDB 正在迁移为 KairosFlux（协议品牌名 Kair，前身 BANLV）——这些改名
+只发生在品牌/文档层（Tier 1），代码层的 crate 名、命令名（`qb-cli`/`quantbrew`）、
+协议字节格式尚未变更（Tier 2，开源前一次性迁移，不会中途改两遍）。`data/**` 归档、
+历史文档（`docs/PROCESSING.md`、各 `SPEC-*.md`/`DEVELOPMENT.md` 里的历史记录）里
+出现的旧名是当时的事实，不做回溯性改写——改写等于篡改审计轨迹，这条纪律本身也是
+QuantBrew 差异化的一部分。
 
 ## 数据从哪来
 
@@ -506,6 +567,8 @@ CLI 集成）。
 
 ## 文档地图
 
+- `docs/架构总览-ChronoBrew.md`：ChronoBrew 三件套（ChronoScout/KairosFlux/QuantBrew）
+  的整体架构、数据流与自进化闭环愿景。
 - `docs/PRD-量化内核.md`：最初的产品需求文档。
 - `docs/SPEC-M*-*.md`：各阶段的功能契约，唯一的权威来源——改代码前先看这里，
   不要凭空推测行为。
