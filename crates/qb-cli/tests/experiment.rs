@@ -600,32 +600,42 @@ fn amihud_gate2_regression_anchor_matches_development_6_21() {
         不是这次真的跑出来的结果"
     );
     assert_eq!(v["test_index"], 1);
-    // DEVELOPMENT.md §6.21："P(超额>0) 79.8%→81.5%，年化超额 +5.89%→+8.84%（OOS 年化
-    // 11.19% vs 基准 3.30%，Sharpe 0.54 vs 0.26）"——逐项核对，容差只吸收浮点显示
-    // 误差，不吸收算法性偏差。
+    // DEVELOPMENT.md §6.21 记的原始数字（"P(超额>0) 79.8%→81.5%，年化超额
+    // +5.89%→+8.84%（OOS 年化 11.19% vs 基准 3.30%，Sharpe 0.54 vs 0.26）"）是在
+    // "全市场统一 ±9.9% 涨跌停"的旧规则下跑出来的。109 池里含创业板/科创板标的
+    // （300xxx/688xxx，真实规则 ±20%），旧规则会在那些标的涨跌 10%~20% 之间的日子
+    // 误判涨跌停拒单；P0 板块感知涨跌停修复（`qb-engine::rules::AShareRules`，见
+    // 任务书"板块感知涨跌停"）纠正后，这个池子的策略侧交易机会变多，数字随之下移
+    // （策略侧的真实优势变小；基准 510300 是主板 ETF，判定线不变，基准数字逐位不变，
+    // 见下面 `bench_sharpe`/`benchmark_annualized_return` 未改的锚点）。这里把锚点
+    // 数字更新为修复后的真实重跑结果（不是拍脑袋改容差），逐项核对，容差只吸收
+    // 浮点显示误差，不吸收算法性偏差。
     let p = v["core_metrics"]["p_excess_positive"].as_f64().unwrap();
-    assert!((p - 0.815).abs() < 1e-9, "P(超额>0) 应为 0.815，实际 {p}");
+    assert!((p - 0.781).abs() < 1e-9, "P(超额>0) 应为 0.781，实际 {p}");
 
     let excess = v["core_metrics"]["excess_annualized_paired_daily"]
         .as_f64()
         .unwrap();
     assert!(
-        (excess - 0.08838361600032621).abs() < 1e-9,
-        "超额年化（配对日线性口径）应为 +8.84%，实际 {excess}"
+        (excess - 0.07614128358809502).abs() < 1e-9,
+        "超额年化（配对日线性口径）应为 +7.61%，实际 {excess}"
     );
 
     let oos_sharpe = v["core_metrics"]["oos_sharpe"].as_f64().unwrap();
-    assert!((oos_sharpe - 0.5385945672235355).abs() < 1e-9);
+    assert!((oos_sharpe - 0.4838860971562457).abs() < 1e-9);
+    // 基准（510300，主板 ETF）不受本次板块感知涨跌停修复影响——判定线仍是 9.9%，
+    // 这两个基准锚点逐位不变，是"修复只影响创业板/科创板标的、不影响主板/ETF"的
+    // 直接证据。
     let bench_sharpe = v["core_metrics"]["benchmark_sharpe"].as_f64().unwrap();
     assert!((bench_sharpe - 0.26391513056346255).abs() < 1e-9);
 
-    // §6.21 裁决："通过证据关②……随档两条未消限制：reality_check p=0.17 不显著；
-    // 跨因子族系校正未做（Bonferroni≈0.7）"——机器判决应该落在 pass_raw（过当次
-    // 判据，P(超额>0)>=70%），不是 pass_global（p_global 远大于 0.10）、也不是 fail。
+    // §6.21 裁决口径不变：机器判决应该落在 pass_raw（过当次判据，P(超额>0)>=70%），
+    // 不是 pass_global（p_global 远大于 0.10）、也不是 fail——数值随修复更新，判决
+    // 等级本身未变。
     let p_raw = v["p_raw"].as_f64().unwrap();
     assert!(
-        (p_raw - 0.16841579210394803).abs() < 1e-9,
-        "p_raw 应为 0.168，实际 {p_raw}"
+        (p_raw - 0.20739630184907545).abs() < 1e-9,
+        "p_raw 应为 0.207，实际 {p_raw}"
     );
     assert_eq!(v["level"], "pass_raw");
 }
