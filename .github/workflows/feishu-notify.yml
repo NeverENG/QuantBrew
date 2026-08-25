@@ -1,0 +1,78 @@
+name: Feishu notification
+
+on:
+  push:
+    branches: [main]
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      # PR 使用目标分支代码，不检出不可信的 PR 分支；通知正文来自 GitHub 事件 JSON。
+      - name: Checkout base revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+
+      - name: Build notification
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PATH: ${{ github.event_path }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          event = json.loads(Path(os.environ["EVENT_PATH"]).read_text(encoding="utf-8"))
+          event_name = os.environ["EVENT_NAME"]
+          repository = os.environ["REPOSITORY"]
+          server_url = os.environ["SERVER_URL"]
+
+          if event_name == "pull_request_target":
+              pr = event["pull_request"]
+              action = event.get("action", "unknown")
+              title = f"QuantBrew PR #{pr['number']} {action}"
+              lines = [
+                  f"仓库：{repository}",
+                  f"标题：{pr['title']}",
+                  f"作者：{pr['user']['login']}",
+                  f"状态：{pr['state']}",
+                  f"变更：+{pr['additions']} / -{pr['deletions']}，文件 {pr['changed_files']} 个",
+                  f"链接：{pr['html_url']}",
+              ]
+          else:
+              commit = event.get("head_commit") or {}
+              sha = commit.get("id", os.environ.get("GITHUB_SHA", ""))
+              short_sha = sha[:7]
+              title = f"QuantBrew 提交 {short_sha}"
+              lines = [
+                  f"仓库：{repository}",
+                  f"作者：{commit.get('author', {}).get('name', 'unknown')}",
+                  f"提交：{commit.get('message', '').splitlines()[0] or '(无提交说明)'}",
+                  f"变更：+{commit.get('added', []) and len(commit['added']) or 0} / "
+                  f"-{commit.get('removed', []) and len(commit['removed']) or 0} / "
+                  f"~{commit.get('modified', []) and len(commit['modified']) or 0}",
+                  f"链接：{commit.get('url') or f'{server_url}/{repository}/commit/{sha}'}",
+              ]
+
+          Path("notify-body.txt").write_text("\n".join(lines), encoding="utf-8")
+          Path("notify-title.txt").write_text(title, encoding="utf-8")
+          PY
+
+      - name: Send to Feishu
+        env:
+          NOTIFY_TYPE: feishu
+          NOTIFY_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          NOTIFY_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+        run: |
+          python3 scripts/paper_notify.py text \
+            --title "$(cat notify-title.txt)" \
+            < notify-body.txt
